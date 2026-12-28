@@ -324,8 +324,16 @@ describe("Arena real battle finalize recovery", () => {
     }
   }
 
-  for (const outcome of ["published", "rejected", "interrupted", "cancelled", "dirty"] as const) {
-    test(`winner publication after the vote: ${outcome}`, async () => {
+  for (const [ballot, outcome] of [
+    ["a", "published"],
+    ["a", "rejected"],
+    ["a", "interrupted"],
+    ["a", "cancelled"],
+    ["a", "dirty"],
+    ["tie", "published"],
+    ["tie", "cancelled"],
+  ] as const) {
+    test(`winner publication after the vote: ${ballot} / ${outcome}`, async () => {
       const { directory, request, waitFor, canonicalHead, remote, runtime } = await startBattle(outcome === "dirty" ? "dirty-publish" : "publish")
       const ready = await waitFor((s) => s.turn?.state === "awaiting_vote", "vote with push choice")
       const turnID = ready.turn!.id
@@ -352,11 +360,13 @@ describe("Arena real battle finalize recovery", () => {
       }
       const publish = { vote: "a", pushChoiceId: winner.pushChoice!.id }
       expect(await vote(publish)).not.toBe(200)
-      expect(await vote({ vote: "a" })).toBe(200)
+      expect(await vote({ vote: ballot })).toBe(200)
       await waitFor((s) => !s.chat.activeTurnID, "completed vote")
       expect(await head(remote)).toBe(remoteBefore)
       expect(await vote({ ...publish, vote: "b" })).not.toBe(200)
       const applied = (await store.turn(turnID))!
+      expect(applied.vote).toBe(ballot)
+      expect(applied.appliedSide).toBe("a")
       if (outcome === "dirty") {
         expect(applied.gitApplication?.publishOffer?.commit).toBe(applied.resultingCanonicalSHA === expected ? expected : undefined)
         expect(await head(remote)).toBe(remoteBefore)
@@ -366,6 +376,7 @@ describe("Arena real battle finalize recovery", () => {
       if (outcome === "cancelled") {
         expect(await vote({ ...publish, dismissPush: true })).toBe(200)
         expect((await store.turn(turnID))?.gitApplication?.publishOffer).toBeUndefined()
+        expect((await store.turn(turnID))?.vote).toBe(ballot)
         expect(await vote(publish)).not.toBe(200)
         expect(await head(remote)).toBe(remoteBefore)
         return
@@ -376,7 +387,9 @@ describe("Arena real battle finalize recovery", () => {
       }
       expect(await vote(publish)).toBe(200)
       expect(await vote(publish)).toBe(200)
-      const application = (await store.turn(turnID))?.gitApplication
+      const completed = await store.turn(turnID)
+      expect(completed?.vote).toBe(ballot)
+      const application = completed?.gitApplication
       expect(application?.push).toMatchObject({ state: outcome === "rejected" ? "failed" : "published", branch: "main" })
       if (outcome === "rejected") expect(application?.push?.reason).toContain("rejected")
       else expect(application?.publishOffer).toBeUndefined()

@@ -14339,7 +14339,7 @@ export const layer: Layer.Layer<
         if (
           turn.resolution.kind !== "vote" ||
           selected === "tie" ||
-          turn.vote !== selected ||
+          turn.resolution.appliedSide !== selected ||
           turn.appliedSide !== selected ||
           applied?.state !== "applied" ||
           !turn.resultingCanonicalSHA

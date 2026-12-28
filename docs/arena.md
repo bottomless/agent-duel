@@ -988,7 +988,8 @@ refs, reflogs and stash equal to the checkout's, whatever a previous contestant 
 repository. During a battle, `origin` keeps its fetch URL but gets a disabled push URL in each
 contestant host. Fetch still works. Both vote buttons stay neutral. Once the vote is recorded
 and the winner is applied locally, a dialog appears if that contestant tried to push its
-committed tip to one or more named branches. The dialog shows the commit, the push destinations,
+committed tip to one or more named branches. A tie applies Agent A’s work and offers Agent A’s
+requested actions under the same conditions. The dialog shows the commit, the push destinations,
 and the head and base branches of any requested PR. It survives a reload. If applying the winner changes its commit, there is no publish offer.
 Run the listed actions together or cancel. Cancel dismisses the dialog and preserves the vote. A multi-branch push is atomic so a rejection
 on one branch leaves the others untouched. A supported `gh pr create` attempt appears after the pushes when its head is one of the requested destinations.
@@ -998,7 +999,7 @@ leaves the commit local. A PR failure after a successful push can be retried wit
 Arena shows a separate note below each contestant’s answer when it blocks a push or PR.
 The winner keeps its full answer in chat. The note lives outside the conversation transcript.
 A contestant that only attempted a push proposes only that push. A PR attempt alone, a dry run,
-a losing contestant’s push, a tie, or an early pick does not open the dialog. The origin and CLI
+a losing contestant’s push, or an early pick does not open the dialog. The origin and CLI
 guards cover normal Git workflows; contestant processes still have network access.
 
 Adopt never follows the slot's `.git` link to find the old host, since a contestant can

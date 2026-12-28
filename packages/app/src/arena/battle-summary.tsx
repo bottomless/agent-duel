@@ -256,7 +256,11 @@ export function WinnerPushResult({ item }: { item: ArenaHistoryItem }) {
           flushRow
         />
       ))}
-      {push.reason && <Text selectable>{push.reason}</Text>}
+      {push.reason && (
+        <Text selectable style={styles.pushReason}>
+          {push.reason}
+        </Text>
+      )}
       {prUrl && (
         <ExpandableBadge
           label={t("arena.viewWinnerPr")}
@@ -1219,6 +1223,10 @@ const styles = StyleSheet.create((theme) => ({
   },
   warning: {
     color: theme.colors.destructive,
+    fontSize: theme.fontSize.base,
+  },
+  pushReason: {
+    color: theme.colors.statusDanger,
     fontSize: theme.fontSize.base,
   },
 }));
