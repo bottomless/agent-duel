@@ -25,8 +25,8 @@ afterEach(async () => {
   else process.env.PASEO_HOME = originalHome
 })
 
-/** Stands in for the whole network. Only OpenRouter answers; a control-plane call fails the test. */
-function fakeNetwork(catalogAvailable = true) {
+/** Stands in for the whole network. By default only OpenRouter answers. Set preview to simulate a hosted draw. */
+function fakeNetwork(catalogAvailable = true, preview?: boolean) {
   const requests: NetworkRequest[] = []
   const execute = async (input: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]) => {
     const request = new Request(input, init)
@@ -36,6 +36,12 @@ function fakeNetwork(catalogAvailable = true) {
       authorization: request.headers.get("authorization"),
       body: text ? (JSON.parse(text) as Record<string, unknown>) : undefined,
     })
+    if (preview !== undefined && requests.at(-1)?.body?.action === "create") {
+      return Response.json(
+        { assignments: [{ assignmentID: "a" }, { assignmentID: "b" }], decided: false },
+        { headers: preview ? { "x-arena-prompt-preview": "1" } : {} },
+      )
+    }
     if (request.url === "https://openrouter.ai/api/v1/models/user") {
       if (!catalogAvailable) return new Response(null, { status: 503 })
       return Response.json({
@@ -220,6 +226,31 @@ describe("Arena backend", () => {
     await closeStore()
     expect(warn.mock.calls.filter(([message]) => String(message).startsWith("[arena-research]"))).toEqual([])
     expect(network).toHaveLength(3)
+  })
+
+  test("only a supporting hosted draw triggers a bounded prompt preview", async () => {
+    const network = fakeNetwork(true, true)
+    setArenaCredentials({
+      mode: "hosted",
+      researchPartition: "test-research-partition",
+      researchAccountID: "test-account",
+      token: "test-session",
+      controlPlaneUrl: "https://control.test",
+      controlTokenHash: hashArenaControlToken("local-control-token"),
+    })
+    const prefix = "x".repeat(16_384)
+    const draw = { action: "create", kind: "battle", scopeID: "turn-hosted" }
+    // The preview request fails. The original assignment must still succeed.
+    expect((await createBattleAssignments("turn-hosted", prefix + "omitted")).a.assignmentID).toBe("a")
+    await createBattleAssignments("turn-hosted")
+    expect(network.map((entry) => entry.body)).toEqual([
+      draw,
+      { action: "prepare_prompt", scopeID: "turn-hosted", promptPreview: prefix },
+      draw,
+    ])
+    const legacy = fakeNetwork(true, false)
+    await createBattleAssignments("turn-hosted", prefix)
+    expect(legacy.map((entry) => entry.body)).toEqual([draw])
   })
 
   test("hosted credentials send the account capability to the control plane", async () => {

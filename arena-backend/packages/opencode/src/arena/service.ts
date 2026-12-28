@@ -8433,12 +8433,12 @@ export const layer: Layer.Layer<
       }
       // The pair is drawn while the base freezes and the copy work below runs, so the send waits
       // once for all of them. The draw is account- and turn-scoped and idempotent on the control
-      // plane, so a send refused after this point leaves an unused set and nothing else. A restored
-      // store whose old refs are gone can still reuse an index the control plane already decided;
+      // plane. A refused send may leave an unused set and a prompt check in progress.
+      // A restored store can reuse an index the control plane already decided;
       // the draw's answer says so. Only a control plane that predates that answer costs the replay
       // probe's round trip.
       const owner = signedInAccount()
-      const pairDraw = createBattleAssignments(turnID).then(async (pair) => ({
+      const pairDraw = createBattleAssignments(turnID, prompt).then(async (pair) => ({
         pair,
         decided: pair.decided ?? (await battleAssignmentsDecided(turnID, pair.a.assignmentID)),
       }))
