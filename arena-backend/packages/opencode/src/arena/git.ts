@@ -4947,10 +4947,8 @@ export const promoteWinnerState = Effect.fn("ArenaGit.promoteWinnerState")(funct
   yield* git.run(["update-index", "-q", "--refresh"], { cwd: root })
 
   const verifiedHead = yield* read(git, root, "verify_winner_promotion_head", ["rev-parse", "HEAD"])
-  // The winner's .gitignore may hide public files that the merged tree still preserves.
-  // Track that tree in the scratch index so verification reads those bytes as well.
-  const verifiedTree = yield* readWorkingTree(git, root, { trackedTree: worktreeTree })
-  if (verifiedHead !== resultingHead || verifiedTree !== worktreeTree) {
+  const holds = yield* holdsApplied(git, root, publicWorkingTree, worktreeTree)
+  if (verifiedHead !== resultingHead || !holds) {
     return yield* Effect.fail(new OperationError("verify_winner_promotion", "Promoted winner state could not be verified"))
   }
   if (!input.retainSafetyRef) {
@@ -5603,6 +5601,62 @@ const writeTreeToWorktree = Effect.fn("ArenaGit.writeTreeToWorktree")(function* 
   )
 })
 
+/**
+ * Whether the checkout holds `to` now that it was written over `from`: every file of `to` as written, and
+ * none of `from` that should be gone and Git still lists. Other files are not the apply's. Git may list the
+ * developer's ignored ones as new, since the winner can drop the rule that hid them, as when a folder moves
+ * with its .gitignore. Files left in the folder of a submodule the winner removed or turned into files stay
+ * too.
+ */
+const holdsApplied = Effect.fn("ArenaGit.holdsApplied")(function* (
+  git: Git.Interface,
+  root: string,
+  from: string,
+  to: string,
+) {
+  const index = join(tmpdir(), `opencode-arena-index-${randomUUID()}`)
+  return yield* Effect.gen(function* () {
+    const env = { GIT_INDEX_FILE: index }
+    const before = yield* seedSnapshotIndex({ git, root, index, trackedTree: from })
+    const after = yield* seedSnapshotIndex({ git, root, index, trackedTree: to })
+    // Without a pathspec, which Git refuses when it matches no file, as after the winner deleted them all.
+    yield* run(git, root, "stage_applied_files", ["add", "-u"], { env: { ...env, ...MESSAGES_UNTRANSLATED } })
+    if ((yield* read(git, root, "write_applied_tree", ["write-tree"], { env })) !== to) return false
+    const listed = yield* run(git, root, "list_extra_files", ["ls-files", "-z", "--others", "--exclude-standard"], {
+      env,
+    })
+    const extra = new Set(listed.text().split("\0").filter(Boolean))
+    const removed = [...before.paths].filter((path) => !after.paths.has(path))
+    // By name first: the `lstat` below can't find a file whose name isn't UTF-8, since the name was decoded.
+    if (removed.some((path) => extra.has(path))) return false
+    // Git names an extra file as the disk spells it, and a repository by its folder alone.
+    const spelled = new Set([...extra].map(foldName))
+    const repositories = [...spelled].filter((name) => name.endsWith("/"))
+    const suspects = removed.filter((path) => {
+      const name = foldName(path)
+      return spelled.has(name) || repositories.some((folder) => name.startsWith(folder))
+    })
+    const left = yield* Effect.promise(() =>
+      Promise.all(
+        suspects.map((path) =>
+          lstat(join(root, path)).then(
+            (entry) => !entry.isDirectory(),
+            (cause) => !isMissingPath(cause),
+          ),
+        ),
+      ),
+    )
+    return !left.includes(true)
+  }).pipe(
+    Effect.ensuring(
+      Effect.promise(() =>
+        Promise.all([unlink(index).catch(() => undefined), unlink(`${index}.lock`).catch(() => undefined)]),
+      ),
+    ),
+    retrySnapshot,
+  )
+})
+
 /** Complete a successful promotion after its result has been durably persisted by the service. */
 export const finishWinnerPromotion = Effect.fn("ArenaGit.finishWinnerPromotion")(function* (input: {
   readonly canonical: string
@@ -5918,8 +5972,8 @@ const undoApply = Effect.fn("ArenaGit.undoApply")(function* (
     )
   }
 
-  // The paths the apply wrote, read as the apply verifies its own write: a path the winner's
-  // half-written rules ignore is still read, and so is a snapshot file they now ignore.
+  // The paths the apply wrote, read with both trees: a path the winner's half-written rules
+  // ignore is still read, and so is a snapshot file they now ignore.
   const current = yield* readWorkingTree(git, root, { trackedTree: appliedTree, keepFilesOf: snapshotTree })
   const currentIndex = yield* readIndexTree(git, root, "read_restore_index")
   // The paths two trees differ on, each with the second tree's entry; undefined where it has none.
