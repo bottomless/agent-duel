@@ -13,7 +13,7 @@ import { WindowsJob } from "@opencode/util/windows-job"
 import { define } from "@opencode/plugin/effect/plugin"
 import type { Context } from "@opencode/plugin/effect/plugin"
 import type { SessionRequest } from "@opencode/plugin/effect/session"
-import { PASTED_CHARS_HEADER, type Assignment } from "../proxy"
+import { PASTED_CHARS_HEADER, PROMPT_COMMAND_HEADER, type Assignment } from "../proxy"
 import type { Model } from "@opencode/schema/model"
 import type { Session } from "@opencode/schema/session"
 import { Tool } from "@opencode/schema/tool"
@@ -245,14 +245,20 @@ const ADVISED_TMP =
 // so the control plane charges them to the matching allowance.
 const deliveredFollowUps = new Map<string, { messageID: string; target: FollowUpTarget }>()
 const followUpKey = (assignment: Assignment) => `${assignment.scopeID}\0${assignment.assignmentID}`
-// Keyed like `deliveredFollowUps`. The length of the largest text paste in the prompt that opened the battle turn,
-// which every model request of the turn carries as paste-size metadata for the hosted service. Kept here because a
-// compacted history can drop the prompt.
-const pastedChars = new Map<string, number>()
+// Keyed like `deliveredFollowUps`. What the prompt that opened the battle turn says about itself: the length of its
+// largest text paste and whether it starts with a command or a skill. Every model request of the turn carries it as
+// metadata for the hosted service. Kept here because a compacted history can drop the prompt.
+type PromptFacts = { readonly turnID: string; readonly pastedChars?: number; readonly command?: boolean }
+const promptFacts = new Map<string, PromptFacts>()
 
-function isPaste(value: unknown): value is { readonly turnID: string; readonly chars: number } {
-  if (typeof value !== "object" || value === null || !("turnID" in value) || !("chars" in value)) return false
-  return typeof value.turnID === "string" && typeof value.chars === "number" && Number.isSafeInteger(value.chars)
+function isPromptFacts(value: unknown): value is PromptFacts {
+  if (typeof value !== "object" || value === null || !("turnID" in value) || typeof value.turnID !== "string") return false
+  const pasted = "pastedChars" in value ? value.pastedChars : undefined
+  const command = "command" in value ? value.command : undefined
+  return (
+    (pasted === undefined || (typeof pasted === "number" && Number.isSafeInteger(pasted))) &&
+    (command === undefined || typeof command === "boolean")
+  )
 }
 
 function install(context: Context, options: InstalledOptions) {
@@ -388,24 +394,24 @@ function install(context: Context, options: InstalledOptions) {
         return
       }
     }
-    // The turn's prompt names its turn (`arenaPaste` in `service.ts`): a later turn's fork still holds the prompts of
+    // The turn's prompt names its turn (`arenaPrompt` in `service.ts`): a later turn's fork still holds the prompts of
     // the battles before it.
-    const recordPaste = (sessionID: string, metadata: Record<string, unknown> | undefined) => {
+    const recordPromptFacts = (sessionID: string, metadata: Record<string, unknown> | undefined) => {
       const assignment = options.assignments.assignments.get(sessionID)
       if (!assignment?.telemetry || assignment.rootSessionID !== sessionID) return false
-      const paste = metadata?.arenaPaste
-      if (!isPaste(paste) || paste.turnID !== assignment.scopeID) return false
-      pastedChars.set(followUpKey(assignment), paste.chars)
+      const facts = metadata?.arenaPrompt
+      if (!isPromptFacts(facts) || facts.turnID !== assignment.scopeID) return false
+      promptFacts.set(followUpKey(assignment), facts)
       return true
     }
     // The prompt hook records it before the turn's first request, which can be a title request whose one message
     // carries no metadata. Reading the history covers a run an engine restart resumed without a new prompt.
-    const observePaste = (event: Pick<SessionRequest, "sessionID" | "messages">) => {
+    const observePromptFacts = (event: Pick<SessionRequest, "sessionID" | "messages">) => {
       const assignment = options.assignments.assignments.get(String(event.sessionID))
-      if (!assignment || pastedChars.has(followUpKey(assignment))) return
+      if (!assignment || promptFacts.has(followUpKey(assignment))) return
       for (let index = event.messages.length - 1; index >= 0; index--) {
         const message = event.messages[index]
-        if (message.role === "user" && recordPaste(String(event.sessionID), message.metadata)) return
+        if (message.role === "user" && recordPromptFacts(String(event.sessionID), message.metadata)) return
       }
     }
     const prepareContext = (event: {
@@ -416,7 +422,7 @@ function install(context: Context, options: InstalledOptions) {
     }) => {
       if (!arenaModel(event.model)) return
       observeFollowUp(event)
-      observePaste(event)
+      observePromptFacts(event)
       event.messages = replayToolCalls(
         reasoningContext(
           event.messages,
@@ -582,11 +588,12 @@ function install(context: Context, options: InstalledOptions) {
                 Effect.map((session) => {
                   const assignment = options.assignments?.assignments.get(sessionID)
                   const followUp = assignment && deliveredFollowUps.get(followUpKey(assignment))?.target
-                  const pasted = assignment && pastedChars.get(followUpKey(assignment))
+                  const facts = assignment && promptFacts.get(followUpKey(assignment))
                   event.headers = {
                     ...event.headers,
                     ...(followUp ? { "x-arena-follow-up": "1", "x-arena-follow-up-target": followUp } : {}),
-                    ...(pasted ? { [PASTED_CHARS_HEADER]: String(pasted) } : {}),
+                    ...(facts?.pastedChars ? { [PASTED_CHARS_HEADER]: String(facts.pastedChars) } : {}),
+                    ...(facts?.command ? { [PROMPT_COMMAND_HEADER]: "1" } : {}),
                     ...requestHeaders({
                       sessionID,
                       kind: event.kind,
@@ -619,7 +626,7 @@ function install(context: Context, options: InstalledOptions) {
         // A new prompt starts a new turn, and with it a new model-timeout budget (1.x counted from
         // the last real user message).
         resetIdleBudget(String(event.sessionID))
-        recordPaste(String(event.sessionID), event.metadata)
+        recordPromptFacts(String(event.sessionID), event.metadata)
         const session = yield* context.session.get({ sessionID: event.sessionID })
         if (session.parentID)
           ArenaEngineAssignment.registerChildAssignment(options.assignments, session.id, session.parentID)

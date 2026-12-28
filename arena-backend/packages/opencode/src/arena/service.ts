@@ -6227,7 +6227,7 @@ export const layer: Layer.Layer<
         prompts.prompt({
           sessionID: run.sessionID,
           messageID: promptMessageID,
-          ...(followUp || prompt.metadata || prompt.pastedChars
+          ...(followUp || prompt.metadata || prompt.pastedChars || prompt.command
             ? {
                 metadata: {
                   ...prompt.metadata,
@@ -6235,7 +6235,13 @@ export const layer: Layer.Layer<
                   ...(prompt.replyID && { arenaReplyID: prompt.replyID }),
                   ...(prompt.followUpTarget && { arenaFollowUpTarget: prompt.followUpTarget }),
                   // Names its turn: the next battle's forks hold this prompt too.
-                  ...(prompt.pastedChars && { arenaPaste: { turnID: run.turnID, chars: prompt.pastedChars } }),
+                  ...((prompt.pastedChars || prompt.command) && {
+                    arenaPrompt: {
+                      turnID: run.turnID,
+                      ...(prompt.pastedChars && { pastedChars: prompt.pastedChars }),
+                      ...(prompt.command && { command: true }),
+                    },
+                  }),
                 },
               }
             : {}),

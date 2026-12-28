@@ -185,6 +185,7 @@ import { normalizeNativePastedImages, type NativePastedFile } from "./native-pas
 import { PluginResourceAttachmentPill, usePluginAttachmentPicker } from "@/plugins";
 import { getAgentAttachmentPillContent } from "@/attachments/attachment-pill-content";
 import { resolveClientSlashCommand, type ClientSlashCommand } from "@/client-slash-commands";
+import { pastedCharsInMessage } from "./paste-size";
 import {
   appendWorkspaceFileAttachment,
   getWorkspaceFileAttachmentKey,
@@ -1459,18 +1460,19 @@ function ComposerContentImpl({
     },
     [onChangeText, textSource],
   );
-  // The largest text paste in the message being written, which a battle prompt carries as paste-size
-  // metadata for the hosted service. An empty draft starts the next message: sent, queued or cleared.
-  const largestPasteRef = useRef(0);
+  // The text pastes in the message being written. A battle prompt carries the largest one still in it
+  // as paste-size metadata for the hosted service. An empty draft starts the next message: sent,
+  // queued or cleared.
+  const pastesRef = useRef<string[]>([]);
   useEffect(
     () =>
       textSource.subscribe(() => {
-        if (textSource.getSnapshot() === "") largestPasteRef.current = 0;
+        if (textSource.getSnapshot() === "") pastesRef.current = [];
       }),
     [textSource],
   );
-  const recordTextPaste = useCallback((length: number) => {
-    largestPasteRef.current = Math.max(largestPasteRef.current, length);
+  const recordTextPaste = useCallback((text: string) => {
+    if (text) pastesRef.current = [...pastesRef.current, text];
   }, []);
   const isInputLive = useIsInputLive(messageInputRef);
   const isPanelActive = useRetainedPanelActive();
@@ -1824,8 +1826,9 @@ function ComposerContentImpl({
       forceSend?: boolean,
       actionId?: string,
     ) => {
-      // Read before the draft empties, which forgets it.
-      const pastedChars = largestPasteRef.current;
+      // Read before the draft empties, which forgets the pastes.
+      const pastes = pastesRef.current;
+      const pastedChars = pastedCharsInMessage(outgoingMessage, pastes);
       const finish = useDraftStore
         .getState()
         .beginDraftSubmit(buildDraftStoreKey({ serverId, agentId }));
@@ -1869,8 +1872,8 @@ function ComposerContentImpl({
         if (result === "queued" || result === "submitted") {
           recordFeedbackMessageSent();
         }
-        // A failed send puts the message back in the draft, and its paste size with it.
-        if (result === "failed") recordTextPaste(pastedChars);
+        // A failed send puts the message back in the draft, and its pastes with it.
+        if (result === "failed") pastesRef.current = pastes;
         completeSubmit({
           result,
           outgoingAttachments,
@@ -1889,7 +1892,6 @@ function ComposerContentImpl({
       hasExternalContent,
       isAgentRunning,
       queueMessage,
-      recordTextPaste,
       setSendError,
       setSelectedAttachments,
       replaceUserInput,
@@ -2216,7 +2218,11 @@ function ComposerContentImpl({
         commands: pluginClientSlashCommands,
       });
       if (pluginSlashCommand && runPluginClientSlashCommand(pluginSlashCommand)) return;
-      queueMessage(payload.text, outgoingAttachments, largestPasteRef.current);
+      queueMessage(
+        payload.text,
+        outgoingAttachments,
+        pastedCharsInMessage(payload.text, pastesRef.current),
+      );
     },
     [
       attachments,

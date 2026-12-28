@@ -816,6 +816,9 @@ export function pastedCharsHeader(value: string | null) {
   return String(Number(value))
 }
 
+/** "1" when the turn's prompt starts with a command or a skill, as metadata for the hosted service. */
+export const PROMPT_COMMAND_HEADER = "x-arena-prompt-command"
+
 // A cache read answers in seconds; a ping that lands on a cold provider writes the whole prompt.
 const PING_TIMEOUT_MS = 120_000
 
@@ -900,9 +903,11 @@ export async function proxy(request: Request, registry: AssignmentRegistry, opti
           }
         : {}
     const pastedChars = assignment.telemetry ? pastedCharsHeader(request.headers.get(PASTED_CHARS_HEADER)) : undefined
+    const promptCommand = assignment.telemetry && request.headers.get(PROMPT_COMMAND_HEADER) === "1"
     const turnHeaders: Record<string, string> = {
       ...followUpHeaders,
       ...(pastedChars ? { [PASTED_CHARS_HEADER]: pastedChars } : {}),
+      ...(promptCommand ? { [PROMPT_COMMAND_HEADER]: "1" } : {}),
     }
     const ping: Ping | undefined =
       classification === "generation" ? () => keepAlivePing(execute, url, assignment, outgoing, turnHeaders) : undefined

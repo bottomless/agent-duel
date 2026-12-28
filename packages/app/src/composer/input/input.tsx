@@ -188,8 +188,8 @@ export interface MessageInputProps {
   /** Files pasted into the input: images to attach as images, the rest as files. */
   onPasteFiles?: (files: ClipboardFiles) => void;
   onPasteImages?: (files: readonly NativePastedFile[]) => void;
-  /** Text pasted into the input, by its length; pasted files do not count. */
-  onPasteText?: (length: number) => void;
+  /** Text pasted into the input; pasted files, and text copied or cut from this input, do not count. */
+  onPasteText?: (text: string) => void;
   client: DaemonClient | null;
   /** Dictation start gate from host runtime (socket connected + directory ready). */
   isReadyForDictation?: boolean;
@@ -551,7 +551,7 @@ interface PasteEffectArgs {
   isConnected: boolean;
   disabled: boolean;
   onPasteFiles: ((files: ClipboardFiles) => void) | undefined;
-  onPasteText: ((length: number) => void) | undefined;
+  onPasteText: ((text: string) => void) | undefined;
 }
 
 function usePasteEffect(args: PasteEffectArgs): void {
@@ -562,15 +562,22 @@ function usePasteEffect(args: PasteEffectArgs): void {
 
     if (!textarea) return;
 
+    // Text the user copied or cut from this input: pasting it back moves their own words.
+    let ownCopy: string | undefined;
+    const handleCopy = () => {
+      const field = textarea as HTMLTextAreaElement;
+      ownCopy = field.value?.slice(field.selectionStart, field.selectionEnd) || undefined;
+    };
+
     const handlePaste = (event: ClipboardEvent) => {
       if (disabled) return;
 
       const files = collectFilesFromClipboardData(event.clipboardData);
       if (files.images.length === 0 && files.others.length === 0) {
+        const plain = event.clipboardData?.getData("text/plain") ?? "";
         const linked = pasteLinkedClipboardText(textarea, event.clipboardData);
         if (linked !== null) event.preventDefault();
-        // A paste over a selection still inserts all of the pasted text.
-        onPasteText?.((linked ?? event.clipboardData?.getData("text/plain") ?? "").length);
+        if (plain !== ownCopy) onPasteText?.(linked ?? plain);
         return;
       }
       if (!isConnected || !onPasteFiles) return;
@@ -580,8 +587,12 @@ function usePasteEffect(args: PasteEffectArgs): void {
     };
 
     textarea.addEventListener("paste", handlePaste);
+    textarea.addEventListener("copy", handleCopy);
+    textarea.addEventListener("cut", handleCopy);
     return () => {
       textarea.removeEventListener?.("paste", handlePaste);
+      textarea.removeEventListener?.("copy", handleCopy);
+      textarea.removeEventListener?.("cut", handleCopy);
     };
   }, [disabled, textarea, isConnected, onPasteFiles, onPasteText]);
 }
@@ -1228,7 +1239,7 @@ interface ResolvedMessageInputProps {
   onAttachButtonRef: ((node: View | null) => void) | undefined;
   onPasteFiles: ((files: ClipboardFiles) => void) | undefined;
   onPasteImages: ((files: readonly NativePastedFile[]) => void) | undefined;
-  onPasteText: ((length: number) => void) | undefined;
+  onPasteText: ((text: string) => void) | undefined;
   client: DaemonClient | null;
   isReadyForDictation: boolean | undefined;
   placeholder: string | undefined;

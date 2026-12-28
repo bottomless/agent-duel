@@ -10,6 +10,7 @@ import {
   AssignmentRegistry,
   ArenaWaitError,
   PASTED_CHARS_HEADER,
+  PROMPT_COMMAND_HEADER,
   proxy,
   rewriteBody,
   sanitizePayload,
@@ -153,6 +154,24 @@ describe("ArenaProxy", () => {
       })
     }
     expect(forwarded).toEqual(["1200", "0", "7", null, null, null, null, null, null])
+  })
+
+  test("forwards the prompt's command marker to the control plane only as 1", async () => {
+    const registry = new AssignmentRegistry()
+    registry.assign("session-root", assignment)
+    const forwarded: (string | null)[] = []
+    for (const value of ["1", "true", "0", undefined]) {
+      const sent = request()
+      if (value) sent.headers.set(PROMPT_COMMAND_HEADER, value)
+      await proxy(sent, registry, {
+        upstream: "https://unit.invalid",
+        fetch: async (_input, init) => {
+          forwarded.push(new Headers(init?.headers).get(PROMPT_COMMAND_HEADER))
+          return Response.json({ choices: [] })
+        },
+      })
+    }
+    expect(forwarded).toEqual(["1", null, null, null])
   })
 
   test("preserves output exhaustion when OpenRouter labels an unfinished call as tool_calls", () => {

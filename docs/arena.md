@@ -740,10 +740,14 @@ in order after voting. Keep tool work and its prompt in the chat. If the compose
 newer draft, wait until it is free, even if sending that draft starts another battle.
 
 A battle's prompt carries the length of the largest text paste in it (`pastedChars`), paste-size
-metadata for the hosted service. The composer measures clipboard text, linked text included, and
-not pasted files or images; an empty draft resets it. The engine stores it on the prompt as
-`arenaPaste` with its turn ID, and every model call of that turn, replies and keep-alive pings
-included, sends it as `x-arena-pasted-chars`. The plugin reads it in the prompt hook: the title
+metadata for the hosted service. The composer keeps each clipboard paste, linked text included, and
+not pasted files, images or text copied or cut from the composer itself. At send it counts only
+what the message still holds (`composer/paste-size.ts`): a paste that was deleted, undone or typed
+over counts for nothing. An empty draft forgets the pastes. A prompt that starts with a command or a
+skill also says so, because the engine expands it into the command's own text before the model
+sees it. The engine stores both on the prompt as `arenaPrompt` with its turn ID, and every model
+call of that turn, replies and keep-alive pings included, sends them as `x-arena-pasted-chars` and
+`x-arena-prompt-command: 1`. The plugin reads it in the prompt hook: the title
 request, often the turn's first call, carries none of the prompt's metadata. The turn ID keeps a
 later turn's fork, which holds this prompt too, from sending it again. The daemon router forwards
 only the headers on its list, so a new one goes there too.

@@ -178,6 +178,7 @@ const forwardedRequestHeaders = [
   "x-arena-follow-up",
   "x-arena-follow-up-target",
   "x-arena-pasted-chars",
+  "x-arena-prompt-command",
   "x-arena-compaction",
   "x-arena-media-type",
 ];

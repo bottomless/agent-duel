@@ -621,6 +621,7 @@ describe("Arena runtime proxy", () => {
           "X-Arena-Follow-Up": "1",
           "X-Arena-Follow-Up-Target": "both",
           "X-Arena-Pasted-Chars": "1200",
+          "X-Arena-Prompt-Command": "1",
         },
         body: JSON.stringify({ model: "contestant", stream: true }),
       },
@@ -648,6 +649,7 @@ describe("Arena runtime proxy", () => {
     expect(new Headers(init?.headers).get("x-arena-follow-up-target")).toBe("both");
     // Paste-size metadata of the battle's prompt, for the hosted service.
     expect(new Headers(init?.headers).get("x-arena-pasted-chars")).toBe("1200");
+    expect(new Headers(init?.headers).get("x-arena-prompt-command")).toBe("1");
   });
 
   it("stops the control-plane request when the Arena runtime disconnects mid-stream", async () => {
