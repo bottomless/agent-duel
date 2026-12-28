@@ -288,6 +288,7 @@ import { recordStoppedShells } from "./shell-restart"
 import { create as createTelemetry } from "./telemetry"
 import { workedMs } from "./user-wait"
 import { Recorder } from "./events"
+import { SleepWatch } from "./sleep-watch"
 import {
   createArenaOperationTracker,
   mergeOperationProgress,
@@ -1816,6 +1817,7 @@ export const layer: Layer.Layer<
     let telemetryStore: Store | undefined
     let telemetry: ReturnType<typeof createTelemetry> | undefined
     let recorder: Recorder | undefined
+    let sleepWatch: SleepWatch | undefined
     /**
      * A turn's queued events still being written after its battle went on without them. Battle
      * metrics read the tool count those events add, so they wait for this before reading.
@@ -2055,6 +2057,12 @@ export const layer: Layer.Layer<
           telemetry = createTelemetry(store)
           setTelemetry(telemetry)
           recorder = new Recorder(store)
+          sleepWatch?.close()
+          sleepWatch = new SleepWatch((sleep) =>
+            store.recordSleep(sleep).catch((cause) => {
+              console.warn("Arena could not record a sleep of the machine; its runs count it as worked", cause)
+            }),
+          )
         }),
       ),
     )
@@ -2062,6 +2070,7 @@ export const layer: Layer.Layer<
     yield* Effect.addFinalizer(() =>
       Effect.sync(() => {
         recorder?.close()
+        sleepWatch?.close()
         telemetry = undefined
         setTelemetry(undefined)
       }),
@@ -5371,6 +5380,8 @@ export const layer: Layer.Layer<
           )
         })
       return yield* Effect.gen(function* () {
+        // The run can end within a second of the machine waking, before the watch looks again.
+        yield* promise(async () => sleepWatch?.check())
         const stored = yield* promise(() => store.run(run.runID))
         const completedAt = stored?.completedAt ?? new Date()
         const assistant =
@@ -5441,7 +5452,7 @@ export const layer: Layer.Layer<
         const failure = runState === "error" ? settledFailure(promptExit, assistant?.error) : undefined
         const durationMs =
           runState === "complete" && stored?.startedAt
-            ? (stored.priorDurationMs ?? 0) + workedMs(stored.userWaits, stored.startedAt, completedAt)
+            ? (stored.priorDurationMs ?? 0) + workedMs(stored, stored.startedAt, completedAt)
             : null
         // A Stop leaves a pending permission without an event, and the run waits on nothing once it ends.
         yield* promise(() => store.endUserWaits(run.runID, completedAt))
