@@ -99,6 +99,7 @@ import { RenderProfile } from "@/utils/render-profiler";
 import { useComposerHeight } from "./height";
 import { ComposerInputPresentation } from "./presentation";
 import { resolveComposerInputMode, type ComposerInputMode } from "@/composer/input-mode";
+import type { PasteCoverage } from "@/composer/paste-coverage";
 import { pasteLinkedClipboardText } from "@/composer/pasted-text";
 import type { NativePastedFile } from "@/composer/native-pasted-image";
 import {
@@ -189,7 +190,7 @@ export interface MessageInputProps {
   onPasteFiles?: (files: ClipboardFiles) => void;
   onPasteImages?: (files: readonly NativePastedFile[]) => void;
   /** Text pasted into the input, by its length; pasted files do not count. */
-  onPasteText?: (length: number) => void;
+  pasteCoverage?: PasteCoverage;
   client: DaemonClient | null;
   /** Dictation start gate from host runtime (socket connected + directory ready). */
   isReadyForDictation?: boolean;
@@ -551,26 +552,30 @@ interface PasteEffectArgs {
   isConnected: boolean;
   disabled: boolean;
   onPasteFiles: ((files: ClipboardFiles) => void) | undefined;
-  onPasteText: ((length: number) => void) | undefined;
+  pasteCoverage: PasteCoverage | undefined;
 }
 
 function usePasteEffect(args: PasteEffectArgs): void {
-  const { textarea, isConnected, disabled, onPasteFiles, onPasteText } = args;
+  const { textarea, isConnected, disabled, onPasteFiles, pasteCoverage } = args;
 
   useEffect(() => {
     if (!isWeb) return;
 
     if (!textarea) return;
 
+    const input = textarea instanceof HTMLTextAreaElement ? textarea : undefined;
+    const stop = input && pasteCoverage?.observe(input);
     const handlePaste = (event: ClipboardEvent) => {
       if (disabled) return;
 
       const files = collectFilesFromClipboardData(event.clipboardData);
       if (files.images.length === 0 && files.others.length === 0) {
-        const linked = pasteLinkedClipboardText(textarea, event.clipboardData);
-        if (linked !== null) event.preventDefault();
-        // A paste over a selection still inserts all of the pasted text.
-        onPasteText?.((linked ?? event.clipboardData?.getData("text/plain") ?? "").length);
+        // Linked HTML is inserted by execCommand, whose input event looks like typing.
+        const apply = input && pasteCoverage?.capture(input);
+        if (pasteLinkedClipboardText(textarea, event.clipboardData) !== null) {
+          event.preventDefault();
+          apply?.(true);
+        }
         return;
       }
       if (!isConnected || !onPasteFiles) return;
@@ -581,9 +586,10 @@ function usePasteEffect(args: PasteEffectArgs): void {
 
     textarea.addEventListener("paste", handlePaste);
     return () => {
+      stop?.();
       textarea.removeEventListener?.("paste", handlePaste);
     };
-  }, [disabled, textarea, isConnected, onPasteFiles, onPasteText]);
+  }, [disabled, textarea, isConnected, onPasteFiles, pasteCoverage]);
 }
 
 function useAutoFocusOnWebEffect(
@@ -1228,7 +1234,7 @@ interface ResolvedMessageInputProps {
   onAttachButtonRef: ((node: View | null) => void) | undefined;
   onPasteFiles: ((files: ClipboardFiles) => void) | undefined;
   onPasteImages: ((files: readonly NativePastedFile[]) => void) | undefined;
-  onPasteText: ((length: number) => void) | undefined;
+  pasteCoverage: PasteCoverage | undefined;
   client: DaemonClient | null;
   isReadyForDictation: boolean | undefined;
   placeholder: string | undefined;
@@ -1279,7 +1285,7 @@ function resolveMessageInputProps(props: MessageInputProps): ResolvedMessageInpu
     onAttachButtonRef: props.onAttachButtonRef,
     onPasteFiles: props.onPasteFiles,
     onPasteImages: props.onPasteImages,
-    onPasteText: props.onPasteText,
+    pasteCoverage: props.pasteCoverage,
     client: props.client,
     isReadyForDictation: props.isReadyForDictation,
     placeholder: props.placeholder,
@@ -1358,7 +1364,7 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
       onAttachButtonRef,
       onPasteFiles,
       onPasteImages,
-      onPasteText,
+      pasteCoverage,
       client,
       isReadyForDictation,
       placeholder,
@@ -1899,7 +1905,7 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
       isConnected,
       disabled: disabled || isDictationInProgress,
       onPasteFiles,
-      onPasteText,
+      pasteCoverage,
     });
 
     const handleSelectionChange = useCallback(

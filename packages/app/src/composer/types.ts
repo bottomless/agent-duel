@@ -8,8 +8,7 @@ export interface MessagePayload {
   cwd: string;
   forceSend?: boolean;
   /**
-   * The length of the largest text paste in the message, which a battle prompt carries as
-   * paste-size metadata for the hosted service. Absent when nothing was pasted.
+   * The trimmed text length when the entire draft came from paste events.
    */
   pastedChars?: number;
 }

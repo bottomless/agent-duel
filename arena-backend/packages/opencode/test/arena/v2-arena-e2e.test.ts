@@ -140,7 +140,7 @@ describe("Arena v2 battle integration", () => {
             messages: body.messages ?? [],
             response,
             scopeID: completion.headers.get("x-arena-scope-id"),
-            pastedChars: completion.headers.get("x-arena-pasted-chars"),
+            pastedChars: completion.headers.get("x-arena-fully-pasted-chars"),
           })
           if (body.tools?.length && completion.headers.get("x-arena-follow-up") === "1") {
             limitedCalls++
@@ -254,7 +254,7 @@ describe("Arena v2 battle integration", () => {
     const started = await request(`/arena/chats/${attachedBody.chat.id}/turns`, {
       method: "POST",
       headers: { "x-opencode-directory": directory },
-      body: JSON.stringify({ prompt: "Run both contestants.", pastedChars: 1200 }),
+      body: JSON.stringify({ prompt: "Run both contestants.", pastedChars: 21 }),
     })
     expect(started.status).toBe(200)
     await started.text()
@@ -364,7 +364,7 @@ describe("Arena v2 battle integration", () => {
     // Every model request of the turn carries its prompt's paste size, the retried opening included.
     const turnRequests = completionRequests.filter((completion) => completion.scopeID === turnID)
     expect(turnRequests.length).toBeGreaterThanOrEqual(2)
-    expect(new Set(turnRequests.map((completion) => completion.pastedChars))).toEqual(new Set(["1200"]))
+    expect(new Set(turnRequests.map((completion) => completion.pastedChars))).toEqual(new Set(["21"]))
     // A draw that answers `decided` leaves the start with no round trip of its own.
     if (answersDecided) expect(replayProbes).toEqual([])
     else expect(replayProbes.slice(0, 2)).toEqual([decidedID, turnID])

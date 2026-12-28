@@ -8444,7 +8444,8 @@ export const layer: Layer.Layer<
       // the draw's answer says so. Only a control plane that predates that answer costs the replay
       // probe's round trip.
       const owner = signedInAccount()
-      const pairDraw = createBattleAssignments(turnID, command ? undefined : prompt).then(async (pair) => ({
+      const wholePaste = !command && pastedChars === prompt.length ? pastedChars : 0
+      const pairDraw = createBattleAssignments(turnID, command ? undefined : prompt, wholePaste).then(async (pair) => ({
         pair,
         decided: pair.decided ?? (await battleAssignmentsDecided(turnID, pair.a.assignmentID)),
       }))
@@ -8724,7 +8725,7 @@ export const layer: Layer.Layer<
         activeTurn,
         {
           ...contestantPrompt.prompt,
-          ...(pastedChars > 0 ? { pastedChars } : {}),
+          ...(wholePaste ? { pastedChars: wholePaste } : {}),
           ...(command ? { command } : {}),
           // A goal is each side's own; any other portable text serves both.
           ...(admitted && !admitted.goalID ? { expansions: { a: admitted, b: admitted } } : {}),

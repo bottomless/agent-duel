@@ -857,7 +857,7 @@ export const ArenaTurnStartRequestSchema = z.object({
   chatId: z.string(),
   prompt: z.string(),
   ...ArenaPromptAttachmentFields,
-  /** The length of the largest text paste in the prompt, as paste-size metadata for the hosted service. */
+  /** Trimmed prompt length, only when all submitted text came from paste events. */
   pastedChars: z.number().int().nonnegative().optional(),
 });
 export const ArenaTurnStartResponseSchema = z.object({

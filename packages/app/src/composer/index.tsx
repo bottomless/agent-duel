@@ -3,6 +3,7 @@ import {
   useComposerFullscreen,
   type ComposerEditingSession,
 } from "./editing-session";
+import { PasteCoverage } from "./paste-coverage";
 import type { ComposerTextSource } from "./text-source";
 import { ComposerSendError, type ComposerSendErrorStore } from "./send-error";
 import { createStore, type StoreApi } from "zustand/vanilla";
@@ -1459,19 +1460,13 @@ function ComposerContentImpl({
     },
     [onChangeText, textSource],
   );
-  // The largest text paste in the message being written, which a battle prompt carries as paste-size
-  // metadata for the hosted service. An empty draft starts the next message: sent, queued or cleared.
-  const largestPasteRef = useRef(0);
-  useEffect(
-    () =>
-      textSource.subscribe(() => {
-        if (textSource.getSnapshot() === "") largestPasteRef.current = 0;
-      }),
-    [textSource],
-  );
-  const recordTextPaste = useCallback((length: number) => {
-    largestPasteRef.current = Math.max(largestPasteRef.current, length);
-  }, []);
+  const [pasteCoverage] = useState(() => new PasteCoverage());
+  useEffect(() => {
+    pasteCoverage.reset();
+    return textSource.subscribe(() => {
+      if (textSource.getSnapshot() === "") pasteCoverage.reset();
+    });
+  }, [textSource, pasteCoverage]);
   const isInputLive = useIsInputLive(messageInputRef);
   const isPanelActive = useRetainedPanelActive();
   const { isActiveComposer } = useComposerKeyboardScope();
@@ -1825,7 +1820,7 @@ function ComposerContentImpl({
       actionId?: string,
     ) => {
       // Read before the draft empties, which forgets it.
-      const pastedChars = largestPasteRef.current;
+      const pastedChars = pasteCoverage.count(outgoingMessage);
       const finish = useDraftStore
         .getState()
         .beginDraftSubmit(buildDraftStoreKey({ serverId, agentId }));
@@ -1870,7 +1865,13 @@ function ComposerContentImpl({
           recordFeedbackMessageSent();
         }
         // A failed send puts the message back in the draft, and its paste size with it.
-        if (result === "failed") recordTextPaste(pastedChars);
+        if (
+          result === "failed" &&
+          pastedChars &&
+          textSource.getSnapshot().trim() === outgoingMessage.trim()
+        ) {
+          pasteCoverage.reset(outgoingMessage);
+        }
         completeSubmit({
           result,
           outgoingAttachments,
@@ -1889,7 +1890,8 @@ function ComposerContentImpl({
       hasExternalContent,
       isAgentRunning,
       queueMessage,
-      recordTextPaste,
+      pasteCoverage,
+      textSource,
       setSendError,
       setSelectedAttachments,
       replaceUserInput,
@@ -2216,12 +2218,13 @@ function ComposerContentImpl({
         commands: pluginClientSlashCommands,
       });
       if (pluginSlashCommand && runPluginClientSlashCommand(pluginSlashCommand)) return;
-      queueMessage(payload.text, outgoingAttachments, largestPasteRef.current);
+      queueMessage(payload.text, outgoingAttachments, pasteCoverage.count(payload.text));
     },
     [
       attachments,
       buildOutgoingAttachments,
       pluginClientSlashCommands,
+      pasteCoverage,
       queueMessage,
       runClientSlashCommand,
       runPluginClientSlashCommand,
@@ -2702,7 +2705,7 @@ function ComposerContentImpl({
                   onAttachButtonRef={handleAttachButtonRef}
                   onPasteFiles={handlePasteFiles}
                   onPasteImages={handleNativePasteImages}
-                  onPasteText={recordTextPaste}
+                  pasteCoverage={pasteCoverage}
                   client={client}
                   isReadyForDictation={isDictationReady}
                   placeholder={messagePlaceholder}

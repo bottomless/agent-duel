@@ -739,14 +739,11 @@ contestant accepted several replies before the allowance cut it off, restore its
 in order after voting. Keep tool work and its prompt in the chat. If the composer already holds a
 newer draft, wait until it is free, even if sending that draft starts another battle.
 
-A battle's prompt carries the length of the largest text paste in it (`pastedChars`), paste-size
-metadata for the hosted service. The composer measures clipboard text, linked text included, and
-not pasted files or images; an empty draft resets it. The engine stores it on the prompt as
-`arenaPaste` with its turn ID, and every model call of that turn, replies and keep-alive pings
-included, sends it as `x-arena-pasted-chars`. The plugin reads it in the prompt hook: the title
-request, often the turn's first call, carries none of the prompt's metadata. The turn ID keeps a
-later turn's fork, which holds this prompt too, from sending it again. The daemon router forwards
-only the headers on its list, so a new one goes there too.
+The composer tracks paste coverage locally. Only a fully pasted opening prompt carries its
+trimmed length (`pastedChars`). Mixed or uncertain edits take the ordinary detector path.
+The engine scopes that count to the opening turn and forwards `x-arena-fully-pasted-chars`.
+The former largest-paste header cannot establish full coverage. The daemon must forward both
+the command marker and the hosted preview capability so command templates stay out of detection.
 
 The composer stays available while a running or completed contestant can accept a reply, the vote
 included: the decision floats above it rather than replacing it. Putting it away behind an Ask a

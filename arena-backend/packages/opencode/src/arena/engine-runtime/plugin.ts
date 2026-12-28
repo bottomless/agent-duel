@@ -245,7 +245,7 @@ const ADVISED_TMP =
 // so the control plane charges them to the matching allowance.
 const deliveredFollowUps = new Map<string, { messageID: string; target: FollowUpTarget }>()
 const followUpKey = (assignment: Assignment) => `${assignment.scopeID}\0${assignment.assignmentID}`
-// Keyed like `deliveredFollowUps`. The length of the largest text paste in the prompt that opened the battle turn,
+// Keyed like `deliveredFollowUps`. The length of an entirely pasted opening prompt,
 // which every model request of the turn carries as paste-size metadata for the hosted service. Kept here because a
 // compacted history can drop the prompt.
 const pastedChars = new Map<string, number>()

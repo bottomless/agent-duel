@@ -808,8 +808,8 @@ function upstreamPath(request: Request) {
   throw new Error(`Arena proxy endpoint is not supported: ${path}`)
 }
 
-/** The length of the largest text paste in the turn's prompt, as paste-size metadata for the hosted service. */
-export const PASTED_CHARS_HEADER = "x-arena-pasted-chars"
+/** Only whole-prompt pastes use this header. Older clients sent the largest single paste. */
+export const PASTED_CHARS_HEADER = "x-arena-fully-pasted-chars"
 
 /** The header's value when it is a non-negative decimal integer; anything else is not forwarded. */
 export function pastedCharsHeader(value: string | null) {

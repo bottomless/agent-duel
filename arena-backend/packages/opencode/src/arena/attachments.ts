@@ -35,7 +35,7 @@ export type ContestantPrompt = {
   /** On a pre-vote reply: whether it went to one contestant or both, for the follow-up allowances. */
   readonly followUpTarget?: "one" | "both"
   /**
-   * On a battle's own prompt: the length of the largest text paste in it, paste-size metadata the
+   * On a battle's own prompt: its length when entirely pasted, paste-size metadata the
    * model requests of the turn carry to the hosted service (`engine-runtime/plugin.ts`).
    */
   readonly pastedChars?: number

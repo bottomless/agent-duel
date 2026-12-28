@@ -248,6 +248,10 @@ describe("Arena backend", () => {
       { action: "prepare_prompt", scopeID: "turn-hosted", promptPreview: prefix },
       draw,
     ])
+    await createBattleAssignments("turn-hosted", prefix, prefix.length)
+    expect(network.at(-1)?.body).toMatchObject({ action: "prepare_prompt", fullyPastedChars: prefix.length })
+    await createBattleAssignments("turn-hosted", prefix, 500)
+    expect(network.at(-1)?.body).not.toHaveProperty("fullyPastedChars")
     const legacy = fakeNetwork(true, false)
     await createBattleAssignments("turn-hosted", prefix)
     expect(legacy.map((entry) => entry.body)).toEqual([draw])
