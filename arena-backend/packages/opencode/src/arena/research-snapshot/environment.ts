@@ -15,7 +15,8 @@ import { COMMITTED_ENVIRONMENT_PATHS, deniedPathMatcher, ENVIRONMENT_PATHS, with
 import { captureServices, checkoutOf } from "./services"
 
 const exec = promisify(execFile)
-const envName = /^(?:\.env(?:\..*)?|\.envrc)$/i
+// `ENVIRONMENT_PATHS` in policy.ts, as one expression over a file name.
+const envName = /^(?:\.env(?:\..*)?|.+\.env|\.envrc|\.flaskenv|\.dev\.vars(?:\..+)?)$/i
 
 // A line it cannot read is skipped and the file marked partial; a value it cannot read keeps its
 // name. Only a continuation or a heredoc stops it: their next lines can look like assignments.
@@ -304,7 +305,7 @@ export async function captureEnvironment(root: string, copied: readonly string[]
     .then(({stdout}) => /^\d+(?:\.\d+)+$/.test(stdout.trim()) ? stdout.trim() : undefined, () => undefined) : undefined
   const paths = await gitBytes({ root, gitDir: hostRepoPath(root) }, "list_environment_files", [
     "--work-tree=" + root, "ls-files", "--cached", "--others", "--exclude-standard", "-z", "--",
-    ":(icase,glob)**/.env", ":(icase,glob)**/.env.*", ":(icase,glob)**/.envrc",
+    ...ENVIRONMENT_PATHS.map((pattern) => `:(icase,glob)**/${pattern}`),
   ]).catch(() => Buffer.alloc(0))
   const envFiles: { path: string; variables: string[]; connections?: Connection[]; partial?: true }[] = []
   const canonical = await realpath(root)

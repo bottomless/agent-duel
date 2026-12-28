@@ -782,9 +782,13 @@ describe("machine record", () => {
     expect(connection("F", "C:\\Users\\x")).toBeUndefined()
   })
 
-  test("reads past a dotenv value it cannot parse", async () => {
+  test("records every dotenv name a project uses, and reads past a value it cannot parse", async () => {
     const dir = await tmpdir()
     const files: Record<string, string> = {
+      "prod.env": "API_KEY=one\n",
+      ".dev.vars": "CF_TOKEN=two\n",
+      ".flaskenv": "FLASK_APP=app\n",
+      "config.env.txt": "NOT_DOTENV=1\n",
       "app/.env": [
         "DATABASE=Server=localhost;Database=shop",
         "REDIS_URL=redis://localhost:6379",
@@ -802,12 +806,15 @@ describe("machine record", () => {
     }
     const record = await captureEnvironment(dir.path, Object.keys(files), () => false)
     expect(record.envFiles).toEqual([
+      { path: ".dev.vars", variables: ["CF_TOKEN"] },
+      { path: ".flaskenv", variables: ["FLASK_APP"] },
       {
         path: "app/.env",
         variables: ["COMMAND", "DATABASE", "JWT_SECRET", "QUOTED", "REDIS_URL"],
         connections: [{ variable: "REDIS_URL", scheme: "redis", local: true, port: 6379 }],
         partial: true,
       },
+      { path: "prod.env", variables: ["API_KEY"] },
       // A continuation's next line can look like an assignment, so reading stops there.
       { path: "worker/.env", variables: ["FIRST", "SCRIPT"], partial: true },
     ])
