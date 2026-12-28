@@ -524,7 +524,7 @@ export const ko: TranslationResources = {
     runActions: "작업 실행",
     createDraftWinnerPr: "초안 풀 리퀘스트 만들기",
     createWinnerPr: "풀 리퀘스트 만들기",
-    viewWinnerPr: "풀 리퀘스트 보기",
+    winnerPrCreated: "풀 리퀘스트 생성됨:",
     acceptFailedTitle: "에이전트 {{side}}의 실패한 작업을 수락할까요?",
     acceptFailedHelp:
       "에이전트 {{side}}가 완료 전에 실패하여 작업이 불완전할 수 있습니다. 해당 파일과 대화가 이 채팅의 기록이 되고 다른 에이전트의 작업은 버려집니다. 투표로 집계되지 않습니다.",

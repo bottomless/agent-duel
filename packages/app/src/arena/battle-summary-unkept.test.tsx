@@ -6,8 +6,10 @@ import { cleanup, fireEvent, render } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ArenaHistoryItem } from "@getpaseo/protocol/arena/rpc-schemas";
+import { openExternalUrl } from "@/utils/open-external-url";
 
 vi.stubGlobal("React", React);
+vi.mock("@/utils/open-external-url", () => ({ openExternalUrl: vi.fn() }));
 
 // The shown battle loads its runs over the daemon; this suite is about the collapsed line.
 vi.mock("./run-thread", () => ({ ArenaRunThread: () => null }));
@@ -16,7 +18,7 @@ vi.mock("@/contexts/toast-context", () => ({
 }));
 
 import { WinnerPushActions } from "./winner-push-actions";
-import { ArenaBattleSummary } from "./battle-summary";
+import { ArenaBattleSummary, WinnerPushResult } from "./battle-summary";
 import { useArenaShownBattleStore } from "./shown-battle";
 
 function TestQueryProvider({ children }: { children: React.ReactNode }) {
@@ -127,7 +129,25 @@ const choice = {
   },
 };
 
+const pullRequestUrl = "https://github.com/example/release-notes/pull/17";
+const publishedPrItem: ArenaHistoryItem = {
+  ...keptEmpty,
+  gitApplication: {
+    state: "applied",
+    push: { state: "published", branch: "topic", pullRequestUrl },
+  },
+};
+
 describe("winner publication", () => {
+  it("opens the created pull request only when the URL is clicked", () => {
+    const view = render(<WinnerPushResult item={publishedPrItem} />);
+    fireEvent.click(view.getByText("Pull request created:"));
+    fireEvent.click(view.getByTestId("arena-push-result-turn-1"));
+    expect(openExternalUrl).not.toHaveBeenCalled();
+    fireEvent.click(view.getByRole("link", { name: pullRequestUrl }));
+    expect(openExternalUrl).toHaveBeenCalledTimes(1);
+    expect(openExternalUrl).toHaveBeenCalledWith(pullRequestUrl);
+  });
   it("shows only the action and branches in the PR row and initially focuses Cancel", () => {
     const view = render(
       <WinnerPushActions

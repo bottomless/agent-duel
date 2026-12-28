@@ -18,6 +18,7 @@ import type {
   ArenaSnapshot,
 } from "@getpaseo/protocol/arena/rpc-schemas";
 import { ExpandableBadge } from "@/components/message";
+import { PressHighlight } from "@/components/ui/press-highlight";
 import { Button } from "@/components/ui/button";
 import { Alert } from "@/components/ui/alert";
 import { LoadingSpinner } from "@/components/ui/loading-spinner";
@@ -68,6 +69,7 @@ import { ArenaShownBattleResult, shownBattleResult } from "./shown-battle-result
 
 const ThemedLoadingSpinner = withUnistyles(LoadingSpinner);
 const ThemedGitCompareArrows = withUnistyles(GitCompareArrows);
+const ThemedGitPullRequest = withUnistyles(GitPullRequest);
 const ThemedGitBranch = withUnistyles(GitBranch);
 const ThemedInfo = withUnistyles(Info);
 const mutedColorMapping = (theme: Theme) => ({ color: theme.colors.foregroundMuted });
@@ -227,13 +229,33 @@ function RevealedIdentity({
   );
 }
 
+function CreatedPullRequest({ url }: { url: string }) {
+  const { t } = useTranslation();
+  const [hovered, setHovered] = useState(false);
+  const enterLink = useCallback(() => setHovered(true), []);
+  const leaveLink = useCallback(() => setHovered(false), []);
+  const openLink = useCallback(() => void openExternalUrl(url), [url]);
+  return (
+    <View style={styles.createdPrRow}>
+      <View style={styles.createdPrIcon} aria-hidden>
+        <ThemedGitPullRequest size={ICON_SIZE.sm} uniProps={mutedColorMapping} />
+      </View>
+      <Text style={styles.createdPrText}>{t("arena.winnerPrCreated")}</Text>
+      <View style={styles.createdPrLink} onPointerEnter={enterLink} onPointerLeave={leaveLink}>
+        <PressHighlight accessibilityRole="link" onPress={openLink}>
+          <Text numberOfLines={1} style={[styles.createdPrText, hovered && styles.linkUnderline]}>
+            {url}
+          </Text>
+        </PressHighlight>
+      </View>
+    </View>
+  );
+}
+
 export function WinnerPushResult({ item }: { item: ArenaHistoryItem }) {
   const { t } = useTranslation();
   const push = item.gitApplication?.push;
   const prUrl = push?.pullRequestUrl;
-  const viewPr = useCallback(() => {
-    if (prUrl) void openExternalUrl(prUrl);
-  }, [prUrl]);
   if (!push) return null;
   const failed = push.state !== "published";
   const labels = {
@@ -261,17 +283,7 @@ export function WinnerPushResult({ item }: { item: ArenaHistoryItem }) {
           {push.reason}
         </Text>
       )}
-      {prUrl && (
-        <ExpandableBadge
-          label={t("arena.viewWinnerPr")}
-          icon={GitPullRequest}
-          isExpanded={false}
-          onToggle={viewPr}
-          disableOuterSpacing
-          compactLabel
-          flushRow
-        />
-      )}
+      {prUrl && <CreatedPullRequest url={prUrl} />}
     </View>
   );
 }
@@ -1226,6 +1238,23 @@ const styles = StyleSheet.create((theme) => ({
     color: theme.colors.destructive,
     fontSize: theme.fontSize.base,
   },
+  createdPrRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    minHeight: 22,
+    gap: theme.spacing[1],
+  },
+  createdPrIcon: { marginEnd: theme.spacing[1] },
+  createdPrText: {
+    color: theme.colors.foregroundMuted,
+    fontSize: theme.fontSize.base,
+    lineHeight: Math.round(theme.fontSize.base * 1.4),
+  },
+  createdPrLink: {
+    flexShrink: 1,
+    minWidth: 0,
+  },
+  linkUnderline: { textDecorationLine: "underline" },
   pushReason: {
     color: theme.colors.statusDanger,
     fontSize: theme.fontSize.base,

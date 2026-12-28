@@ -524,7 +524,7 @@ export const en = {
     runActions: "Run actions",
     createDraftWinnerPr: "Create draft pull request",
     createWinnerPr: "Create pull request",
-    viewWinnerPr: "View pull request",
+    winnerPrCreated: "Pull request created:",
     acceptFailedTitle: "Accept Agent {{side}}'s failed work?",
     acceptFailedHelp:
       "Agent {{side}} failed before it finished, so its work can be partial. Its files and conversation become this chat's history, and the other agent's work is discarded. This does not count as a vote.",

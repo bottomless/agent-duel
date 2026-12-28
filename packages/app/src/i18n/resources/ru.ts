@@ -527,7 +527,7 @@ export const ru: TranslationResources = {
     runActions: "Выполнить действия",
     createDraftWinnerPr: "Создать черновик pull request",
     createWinnerPr: "Создать пул-реквест",
-    viewWinnerPr: "Открыть пул-реквест",
+    winnerPrCreated: "Пул-реквест создан:",
     acceptFailedTitle: "Принять незавершённую работу агента {{side}}?",
     acceptFailedHelp:
       "Агент {{side}} завершился с ошибкой, поэтому его работа может быть неполной. Его файлы и переписка станут историей этого чата, а работа другого агента будет отброшена. Это не считается голосом.",

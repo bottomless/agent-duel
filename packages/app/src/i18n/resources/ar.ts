@@ -517,7 +517,7 @@ export const ar: TranslationResources = {
     runActions: "تنفيذ الإجراءات",
     createDraftWinnerPr: "إنشاء مسودة طلب سحب",
     createWinnerPr: "إنشاء طلب سحب",
-    viewWinnerPr: "عرض طلب السحب",
+    winnerPrCreated: "تم إنشاء طلب السحب:",
     acceptFailedTitle: "هل تقبل عمل الوكيل {{side}} الفاشل؟",
     acceptFailedHelp:
       "فشل الوكيل {{side}} قبل أن ينتهي، لذا قد يكون عمله جزئيًا. تصبح ملفاته ومحادثته سجل هذه الدردشة، ويُهمل عمل الوكيل الآخر. لا يُحتسب هذا تصويتًا.",

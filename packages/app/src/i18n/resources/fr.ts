@@ -544,7 +544,7 @@ export const fr: TranslationResources = {
     runActions: "Exécuter les actions",
     createDraftWinnerPr: "Créer une pull request en brouillon",
     createWinnerPr: "Créer une pull request",
-    viewWinnerPr: "Voir la pull request",
+    winnerPrCreated: "Pull request créée :",
     acceptFailedTitle: "Accepter le travail échoué de l'agent {{side}} ?",
     acceptFailedHelp:
       "L'agent {{side}} a échoué avant de terminer, son travail peut donc être partiel. Ses fichiers et sa conversation rejoignent l'historique de ce chat, et le travail de l'autre agent est abandonné. Cela ne compte pas comme un vote.",

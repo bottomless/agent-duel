@@ -528,7 +528,7 @@ export const ja: TranslationResources = {
     runActions: "操作を実行",
     createDraftWinnerPr: "ドラフトのプルリクエストを作成",
     createWinnerPr: "プルリクエストを作成",
-    viewWinnerPr: "プルリクエストを表示",
+    winnerPrCreated: "プルリクエストを作成しました：",
     acceptFailedTitle: "エージェント {{side}} の失敗した作業を受け入れますか？",
     acceptFailedHelp:
       "エージェント {{side}} は完了前に失敗したため、作業が不完全な可能性があります。そのファイルと会話がこのチャットの履歴になり、もう一方のエージェントの作業は破棄されます。これは投票として数えられません。",

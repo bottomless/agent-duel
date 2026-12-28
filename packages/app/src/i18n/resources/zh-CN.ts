@@ -499,7 +499,7 @@ export const zhCN: TranslationResources = {
     runActions: "执行操作",
     createDraftWinnerPr: "创建草稿拉取请求",
     createWinnerPr: "创建拉取请求",
-    viewWinnerPr: "查看拉取请求",
+    winnerPrCreated: "已创建拉取请求：",
     acceptFailedTitle: "接受智能体 {{side}} 失败的工作？",
     acceptFailedHelp:
       "智能体 {{side}} 在完成前失败，其工作可能不完整。它的文件和对话将成为此聊天的历史，另一个智能体的工作将被丢弃。这不计为投票。",

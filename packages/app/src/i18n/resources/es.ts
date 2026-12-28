@@ -536,7 +536,7 @@ export const es: TranslationResources = {
     runActions: "Ejecutar acciones",
     createDraftWinnerPr: "Crear pull request de borrador",
     createWinnerPr: "Crear solicitud de cambios",
-    viewWinnerPr: "Ver solicitud de cambios",
+    winnerPrCreated: "Solicitud de cambios creada:",
     acceptFailedTitle: "¿Aceptar el trabajo fallido del agente {{side}}?",
     acceptFailedHelp:
       "El agente {{side}} falló antes de terminar, por lo que su trabajo puede estar incompleto. Sus archivos y su conversación pasan al historial de este chat, y el trabajo del otro agente se descarta. Esto no cuenta como voto.",

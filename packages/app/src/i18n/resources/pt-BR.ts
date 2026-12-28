@@ -536,7 +536,7 @@ export const ptBR: TranslationResources = {
     runActions: "Executar ações",
     createDraftWinnerPr: "Criar pull request em rascunho",
     createWinnerPr: "Criar pull request",
-    viewWinnerPr: "Ver pull request",
+    winnerPrCreated: "Pull request criado:",
     acceptFailedTitle: "Aceitar o trabalho com falha do agente {{side}}?",
     acceptFailedHelp:
       "O agente {{side}} falhou antes de terminar, então o trabalho pode estar incompleto. Os arquivos e a conversa dele passam para o histórico deste chat, e o trabalho do outro agente é descartado. Isso não conta como voto.",
