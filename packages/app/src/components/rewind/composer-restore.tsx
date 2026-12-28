@@ -41,6 +41,8 @@ interface RewindComposerRestoreProviderProps {
   textSource: ComposerTextSource;
   setText: (text: string) => void;
   flushText: () => void;
+  /** Whether a message left the composer and is still being sent: it clears the draft once it is. */
+  isSending: () => boolean;
   attachments: readonly UserComposerAttachment[];
   setAttachments: (
     update: (attachments: UserComposerAttachment[]) => UserComposerAttachment[],
@@ -76,7 +78,7 @@ export function rewoundComposerAttachments(input: {
 // A shown image reads at once from the history cache; one that does not can sit through the
 // cache's retries, and the rewind waits on this read.
 const IMAGE_READ_LIMIT_MS = 10_000;
-// A refresh can hang until its request times out (60 s); the composer takes the message after this.
+// A refresh can hang until its request times out (60 s), and the rewind menu stays open meanwhile.
 const REFRESH_WAIT_MS = 5_000;
 
 function within<T>(read: Promise<T>, ms: number): Promise<T> {
@@ -90,7 +92,7 @@ function within<T>(read: Promise<T>, ms: number): Promise<T> {
 /**
  * The message read before the rewind removes it, with the chat history its images may be read
  * from. Each image is saved on this device and kept from garbage collection until `release`, since
- * nothing refers to it between the rewind and the composer taking it. An image that cannot be read,
+ * nothing refers to it before the composer takes it. An image that cannot be read,
  * or not within `limitMs`, is left out. In a message without words it stops the rewind, which could
  * leave nothing of the message. `leftOut` counts every attachment that cannot come back.
  */
@@ -146,9 +148,10 @@ function isUnanswered(error: unknown): boolean {
 /**
  * Rewinds without losing the message. The composer takes it before the rewind removes it from the
  * chat, so a reload, a lost connection or a closed chat meanwhile leaves it there. A composer
- * holding a draft stops the rewind, before the message is read and again once it is. Only a rewind
- * the daemon refused takes the message out again. One that got no answer may have gone through: a
- * copy of a message still in the chat can be cleared, a lost one cannot be written again.
+ * holding a draft stops the rewind, before the message is read and again once it is. A rewind that
+ * failed takes the message out again, since the chat still shows it. One that got no answer may have
+ * gone through: a copy of a message still in the chat can be cleared, a lost one cannot be written
+ * again.
  */
 export async function rewindKeepingMessage<Rewound extends { release: () => void }>(
   steps: {
@@ -207,6 +210,7 @@ export function RewindComposerRestoreProvider({
   textSource,
   setText,
   flushText,
+  isSending,
   attachments,
   setAttachments,
   onRewindComplete,
@@ -228,14 +232,14 @@ export function RewindComposerRestoreProvider({
     };
   };
   // Stable, so a change to the draft's attachments does not render every message again.
-  const hasDraft = useStableEvent(() => holdsDraft(readDraft()));
+  const hasDraft = useStableEvent(() => isSending() || holdsDraft(readDraft()));
   const takeBack = useStableEvent((message: RewoundMessage) => {
-    // Words typed since are the user's draft now, and the message stays with them.
-    if (readDraft().text !== message.text) return;
-    const isAdded = (attachment: UserComposerAttachment) =>
-      !message.attachments.some((its) => equal(its, attachment));
+    // Changed since, it is the user's draft now, and the message stays with what they added.
+    const draft = readDraft();
+    if (draft.text !== message.text || !equal(draft.attachments, message.attachments)) return;
     setText("");
-    setAttachments((current) => current.filter(isAdded));
+    // What was added since the last render comes after the message's own.
+    setAttachments((current) => current.slice(message.attachments.length));
   });
   const restore = useStableEvent((message: RewoundMessage) => {
     setText(message.text);

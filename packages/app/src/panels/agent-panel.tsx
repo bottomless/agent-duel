@@ -1334,12 +1334,12 @@ const ChatAgentReadyContent = memo(function ChatAgentReadyContent({
   const parentAgentId = useParentAgentId(serverId, agentId);
   // With a composer the parent is a pill above it; without one, the box takes the composer's place.
   const parentPillAgentId = showsComposer ? parentAgentId : null;
-  const rawAgentInputDraft = useAgentInputDraft({
-    draftKey: buildDraftStoreKey({
-      serverId,
-      agentId,
-    }),
-  });
+  const draftKey = buildDraftStoreKey({ serverId, agentId });
+  const rawAgentInputDraft = useAgentInputDraft({ draftKey });
+  const isSendingDraft = useCallback(
+    () => Boolean(useDraftStore.getState().submittingDrafts[draftKey]),
+    [draftKey],
+  );
   // Stabilize the agentInputDraft object identity so that memo(AgentComposerSection) can bail out
   // when only toast state changes (which does not affect any draft field).
   const {
@@ -1505,6 +1505,7 @@ const ChatAgentReadyContent = memo(function ChatAgentReadyContent({
       textSource={agentInputDraft.textSource}
       setText={agentInputDraft.replaceText}
       flushText={agentInputDraft.flushText}
+      isSending={isSendingDraft}
       attachments={agentInputDraft.attachments}
       setAttachments={agentInputDraft.setAttachments}
       onRewindComplete={handleRewindComplete}

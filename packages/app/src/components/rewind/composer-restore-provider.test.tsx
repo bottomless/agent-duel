@@ -36,6 +36,8 @@ const setText = (next: string) => {
   text = next;
 };
 const noop = () => undefined;
+let sending = false;
+const isSending = () => sending;
 const addFile = (id: string) => setAttachments((current) => [...current, uploadedFile(id)]);
 
 function Wrapper({ children }: { children: ReactNode }) {
@@ -45,6 +47,7 @@ function Wrapper({ children }: { children: ReactNode }) {
       textSource={textSource}
       setText={setText}
       flushText={noop}
+      isSending={isSending}
       attachments={attachments}
       setAttachments={setAttachments}
       onRewindComplete={noop}
@@ -56,6 +59,7 @@ function Wrapper({ children }: { children: ReactNode }) {
 
 beforeEach(() => {
   text = "";
+  sending = false;
 });
 
 describe("RewindComposerRestoreProvider", () => {
@@ -75,6 +79,14 @@ describe("RewindComposerRestoreProvider", () => {
     expect(result.current?.hasDraft()).toBe(false);
   });
 
+  test("counts a message still being sent, which clears the composer once it is", () => {
+    const { result } = renderHook(() => useRewindComposerRestore(), { wrapper: Wrapper });
+    sending = true;
+    expect(result.current?.hasDraft()).toBe(true);
+    sending = false;
+    expect(result.current?.hasDraft()).toBe(false);
+  });
+
   const rewound = { text: "message before rewind", attachments: [uploadedFile("rewound")] };
 
   test("puts the message in an empty composer, and takes it out again", () => {
@@ -89,7 +101,7 @@ describe("RewindComposerRestoreProvider", () => {
     expect({ text, attachments }).toEqual({ text: "", attachments: [] });
   });
 
-  test("leaves what the composer finished adding meanwhile alone", () => {
+  test("leaves the message in with what the composer added meanwhile", () => {
     const { result } = renderHook(() => useRewindComposerRestore(), { wrapper: Wrapper });
     let takeBack = () => {};
     act(() => {
@@ -98,10 +110,26 @@ describe("RewindComposerRestoreProvider", () => {
       takeBack = result.current!.restore(rewound);
       addFile("second");
     });
-    const added = [uploadedFile("first"), uploadedFile("second")];
-    expect(attachments).toEqual([...rewound.attachments, ...added]);
+    const draft = {
+      text: rewound.text,
+      attachments: [...rewound.attachments, uploadedFile("first"), uploadedFile("second")],
+    };
+    expect({ text, attachments }).toEqual(draft);
     act(() => takeBack());
-    expect({ text, attachments }).toEqual({ text: "", attachments: added });
+    expect({ text, attachments }).toEqual(draft);
+  });
+
+  test("takes the message out, not a file added since the last render", () => {
+    const { result } = renderHook(() => useRewindComposerRestore(), { wrapper: Wrapper });
+    let takeBack = () => {};
+    act(() => {
+      takeBack = result.current!.restore(rewound);
+    });
+    act(() => {
+      addFile("late");
+      takeBack();
+    });
+    expect({ text, attachments }).toEqual({ text: "", attachments: [uploadedFile("late")] });
   });
 
   test("leaves the message in once words were typed after it", () => {
