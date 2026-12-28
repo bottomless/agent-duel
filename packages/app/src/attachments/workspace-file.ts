@@ -72,10 +72,13 @@ export function appendWorkspaceFileAttachment(
   attachment: WorkspaceFileComposerAttachment,
 ): UserComposerAttachment[] {
   const attachmentKey = getWorkspaceFileAttachmentKey(attachment);
-  const alreadyAttached = current.some(
-    (candidate) =>
-      candidate.kind === "workspace_file" &&
-      getWorkspaceFileAttachmentKey(candidate) === attachmentKey,
+  // One a rewind gave back is held as the text it sent.
+  const { text } = workspaceFileAttachmentToAgentAttachment(attachment);
+  const alreadyAttached = current.some((candidate) =>
+    candidate.kind === "sent"
+      ? candidate.attachment.type === "text" && candidate.attachment.text === text
+      : candidate.kind === "workspace_file" &&
+        getWorkspaceFileAttachmentKey(candidate) === attachmentKey,
   );
   return alreadyAttached ? current : [...current, attachment];
 }
