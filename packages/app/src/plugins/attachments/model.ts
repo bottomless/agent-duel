@@ -5,6 +5,7 @@ import {
   type PluginAttachmentItem,
   type PluginSerializableIcon,
 } from "@getpaseo/plugin";
+import { isSentText } from "@/attachments/sent-attachment";
 import type { UserComposerAttachment } from "@/attachments/types";
 
 export const PluginResourceComposerAttachmentSchema = z.object({
@@ -44,10 +45,11 @@ export function togglePluginResourceAttachment(
   attachment: PluginResourceComposerAttachment,
 ): UserComposerAttachment[] {
   const matches = (candidate: UserComposerAttachment) =>
-    candidate.kind === "plugin_resource" &&
-    candidate.pluginId === attachment.pluginId &&
-    candidate.sourceId === attachment.sourceId &&
-    candidate.item.id === attachment.item.id;
+    isSentText(candidate, attachment.item.text) ||
+    (candidate.kind === "plugin_resource" &&
+      candidate.pluginId === attachment.pluginId &&
+      candidate.sourceId === attachment.sourceId &&
+      candidate.item.id === attachment.item.id);
   if (current.some(matches)) {
     return current.filter((candidate) => !matches(candidate));
   }

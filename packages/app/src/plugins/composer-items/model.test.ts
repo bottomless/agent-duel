@@ -320,6 +320,20 @@ describe("toPluginComposer", () => {
     expect(kept.metadata).toEqual({ linked: { id: "ISS-1" } });
   });
 
+  it("does not add an item a rewind gave back as its text", () => {
+    const { agent } = fakeAgent("agent");
+    const { input, state } = fakeInput([
+      {
+        kind: "sent",
+        attachment: { type: "text", mimeType: "text/plain", text: issue.text },
+      },
+    ]);
+
+    compose(agent, input).addAttachment({ sourceId: "issues", item: issue });
+
+    expect(state.attachments).toHaveLength(1);
+  });
+
   it("adds and removes the plugin's own attachments only", () => {
     const { agent } = fakeAgent("agent");
     const other: UserComposerAttachment = {
