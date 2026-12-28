@@ -14,21 +14,23 @@ const pullRequestComment: WorkspaceComposerAttachment = {
   text: "Please check this.",
 };
 
-const linkedPullRequest: UserComposerAttachment = {
-  kind: "forge_change_request",
-  item: {
-    kind: "change_request",
-    forge: "github",
-    number: 7,
-    title: "Fix",
-    url: "https://github.com/acme/app/pull/7",
-    state: "OPEN",
-    body: null,
-    labels: [],
-    baseRefName: null,
-    headRefName: null,
-  },
-};
+function pullRequest(number: number): UserComposerAttachment {
+  return {
+    kind: "forge_change_request",
+    item: {
+      kind: "change_request",
+      forge: "github",
+      number,
+      title: "Fix",
+      url: `https://github.com/acme/app/pull/${number}`,
+      state: "OPEN",
+      body: null,
+      labels: [],
+      baseRefName: null,
+      headRefName: null,
+    },
+  };
+}
 
 function uploadedFile(id: string): UserComposerAttachment {
   return {
@@ -137,15 +139,17 @@ describe("RewindComposerRestoreProvider", () => {
     expect({ text, attachments }).toEqual({ text: "", attachments: added });
   });
 
-  test("takes out the pull request a link in the message added", () => {
+  test("takes out the pull request the message links to, not one picked meanwhile", () => {
     const { result } = renderHook(() => useRewindComposerRestore(), { wrapper: Wrapper });
     let takeBack = () => {};
+    const linking = { text: "see https://github.com/acme/app/pull/7", attachments: [] };
     act(() => {
-      takeBack = result.current!.restore(rewound);
+      takeBack = result.current!.restore(linking);
     });
-    act(() => add(linkedPullRequest));
+    act(() => add(pullRequest(7)));
+    act(() => add(pullRequest(12)));
     act(() => takeBack());
-    expect({ text, attachments }).toEqual({ text: "", attachments: [] });
+    expect({ text, attachments }).toEqual({ text: "", attachments: [pullRequest(12)] });
   });
 
   test("leaves the message in once words were typed after it", () => {

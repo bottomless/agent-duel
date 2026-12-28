@@ -238,9 +238,12 @@ export function RewindComposerRestoreProvider({
   const takeBack = useStableEvent((message: RewoundMessage) => {
     // Words typed since are the user's draft now, and the message stays with them.
     if (readDraft().text !== message.text) return;
-    // The rewind menu covers the page, so an issue or PR added since is one the message's words name.
-    const isTheirs = (attachment: UserComposerAttachment) =>
-      !attachedForgeItem(attachment) && !message.attachments.some((its) => equal(its, attachment));
+    const isTheirs = (attachment: UserComposerAttachment) => {
+      // The composer attaches an issue or PR its words link to, so that one goes with the words.
+      const url = attachedForgeItem(attachment)?.url;
+      const isLinked = Boolean(url && message.text.includes(url));
+      return !isLinked && !message.attachments.some((its) => equal(its, attachment));
+    };
     setText("");
     setAttachments((current) => current.filter(isTheirs));
   });
