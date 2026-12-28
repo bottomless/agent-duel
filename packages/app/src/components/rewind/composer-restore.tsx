@@ -240,8 +240,10 @@ export function RewindComposerRestoreProvider({
     if (readDraft().text !== message.text) return;
     const isTheirs = (attachment: UserComposerAttachment) => {
       // The composer attaches an issue or PR its words link to, so that one goes with the words.
+      // A digit after its address makes it another number's.
       const url = attachedForgeItem(attachment)?.url;
-      const isLinked = Boolean(url && message.text.includes(url));
+      const afterEachLink = url ? message.text.split(url).slice(1) : [];
+      const isLinked = afterEachLink.some((after) => !/^\d/.test(after));
       return !isLinked && !message.attachments.some((its) => equal(its, attachment));
     };
     setText("");

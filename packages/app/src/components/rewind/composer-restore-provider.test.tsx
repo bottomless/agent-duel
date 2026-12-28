@@ -142,14 +142,14 @@ describe("RewindComposerRestoreProvider", () => {
   test("takes out the pull request the message links to, not one picked meanwhile", () => {
     const { result } = renderHook(() => useRewindComposerRestore(), { wrapper: Wrapper });
     let takeBack = () => {};
-    const linking = { text: "see https://github.com/acme/app/pull/7", attachments: [] };
+    const linking = { text: "see https://github.com/acme/app/pull/12", attachments: [] };
     act(() => {
       takeBack = result.current!.restore(linking);
     });
-    act(() => add(pullRequest(7)));
     act(() => add(pullRequest(12)));
+    act(() => add(pullRequest(1)));
     act(() => takeBack());
-    expect({ text, attachments }).toEqual({ text: "", attachments: [pullRequest(12)] });
+    expect({ text, attachments }).toEqual({ text: "", attachments: [pullRequest(1)] });
   });
 
   test("leaves the message in once words were typed after it", () => {
