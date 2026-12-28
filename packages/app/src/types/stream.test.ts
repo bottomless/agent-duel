@@ -2370,6 +2370,11 @@ describe("replayed user message attachments", () => {
           { label: "Review comment", kind: "text", text: "Rename this" },
           { label: "Too long to keep", kind: "text" },
           {
+            label: "Chat history",
+            kind: "text",
+            text: "<chat-history-summary>\nEarlier\n</chat-history-summary>",
+          },
+          {
             label: "secret.txt",
             kind: "file",
             upload: {
@@ -2403,6 +2408,8 @@ describe("replayed user message attachments", () => {
       attachments: [
         { type: "text", title: "Review comment", text: "Rename this" },
         { type: "text", title: "Too long to keep", text: "" },
+        // Marked again, since the daemon sends a forked chat's history before the words.
+        { type: "text", title: "Chat history", contextKind: "chat_history" },
         // The same attachment the first send carried, so a rewind can send it again.
         {
           type: "uploaded_file",

@@ -975,6 +975,10 @@ function replayedUserMessageContent(
             mimeType: "text/plain",
             title: attachment.label,
             text: attachment.text ?? "",
+            // The daemon sends a forked chat's history before the words, and needs to be told again.
+            ...(attachment.text?.startsWith("<chat-history-summary>")
+              ? { contextKind: "chat_history" as const }
+              : {}),
           },
   );
   return {
