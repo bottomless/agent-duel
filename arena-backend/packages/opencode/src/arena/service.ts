@@ -5455,6 +5455,7 @@ export const layer: Layer.Layer<
                   frozenHead: turn.baseSnapshot?.canonicalHead ?? turn.frozenBaseSHA,
                   canonical: chat.repository.root,
                   ...(turn.baseSnapshot?.permanentRef ? { baseRef: turn.baseSnapshot.permanentRef } : {}),
+                  baseIndexTree: turn.baseSnapshot?.indexTree ?? turn.frozenBaseSHA,
                   permanentRef,
                   ...(previous.commit ? { expectedPermanentCommit: previous.commit } : {}),
                   ...(previous.indexTree ? { expectedFinalIndexTree: previous.indexTree } : {}),
@@ -5574,6 +5575,9 @@ export const layer: Layer.Layer<
             finalCommit: result.finalCommit,
             finalTree: result.finalTree,
             finalIndexTree: result.finalIndexTree,
+            unmergedPaths: result.unmergedPaths,
+            openOperation: result.openOperation ?? null,
+            leftOutPaths: result.leftOutPaths,
             fullyCommitted: result.fullyCommitted,
             baseIsAncestor: result.baseIsAncestor,
             changesFrom: result.changesFrom,
@@ -9650,7 +9654,7 @@ export const layer: Layer.Layer<
       // Released while its battle waited for the vote: nothing in it is newer than its result.
       if (run.filesReleasedAt) return true
       const current = yield* Effect.exit(
-        withGit(snapshotBase({ canonical: run.worktree })).pipe(Effect.mapError(error)),
+        withGit(snapshotBase({ canonical: run.worktree, sideResult: run.finalTree })).pipe(Effect.mapError(error)),
       )
       return (
         Exit.isSuccess(current) &&

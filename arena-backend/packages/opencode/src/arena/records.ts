@@ -698,6 +698,12 @@ export type RunDocument = {
   finalCommit?: string
   finalTree?: string
   finalIndexTree?: string
+  /** The files in conflict in a merge the side left open (`FinalizedResult.unmergedPaths`). */
+  unmergedPaths?: readonly string[]
+  /** The merge, rebase, cherry-pick or revert the side left unfinished; null when there is none. */
+  openOperation?: string | null
+  /** What the system refused to read (`FinalizedResult.leftOutPaths`): only the worktree has it. */
+  leftOutPaths?: readonly string[]
   fullyCommitted?: boolean
   baseIsAncestor?: boolean
   /** The commit this side's changes are measured from (`FinalizedResult.changesFrom`); the base when absent. */

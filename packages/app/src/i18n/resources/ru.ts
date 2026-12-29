@@ -257,6 +257,7 @@ export const ru: TranslationResources = {
     compacted: "Контекст сжат",
     compactionInterrupted: "Сжатие контекста прервано",
     compacting: "Сжатие контекста…",
+    mergeLeftOpen: "Агент не завершил слияние. Файлы с неразрешёнными конфликтами: {{files}}",
     earlierTooLarge: "Предыдущая активность запуска слишком велика для отображения.",
     rateFrontier: "Оцените этот передовой ответ",
     rateResponse: "Оценить ответ?",

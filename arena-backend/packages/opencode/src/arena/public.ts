@@ -9,6 +9,7 @@ import {
   canRetryBattle,
   canTie,
   canVote,
+  hasCurrentResult,
   identitiesRevealed,
   INTERRUPTED_RUN_MESSAGE,
   RESULT_NOT_SAVED_MESSAGE,
@@ -107,6 +108,8 @@ export type PublicRun = {
   readonly userWaits?: readonly PublicUserWait[]
   readonly promptMessageID?: string
   readonly diff?: RunDocument["diff"]
+  /** The files in conflict in a merge the side left open, once its result is saved. */
+  readonly unmergedPaths?: readonly string[]
   readonly finalCommit?: string
   readonly finalTree?: string
   readonly permanentRef?: string
@@ -577,6 +580,9 @@ export function project(snapshot: BattleSnapshot, decision?: "submitting" | "ret
         ...(run.userWaits ? { userWaits: userWaits(run) } : {}),
         ...(run.promptMessageID ? { promptMessageID: run.promptMessageID } : {}),
         ...(run.diff ? { diff: run.diff } : {}),
+        ...(run.runState !== "pending" && hasCurrentResult(run) && run.unmergedPaths?.length
+          ? { unmergedPaths: run.unmergedPaths }
+          : {}),
         ...(run.finalCommit ? { finalCommit: run.finalCommit } : {}),
         ...(run.finalTree ? { finalTree: run.finalTree } : {}),
         ...(run.permanentRef ? { permanentRef: run.permanentRef } : {}),

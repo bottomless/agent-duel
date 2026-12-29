@@ -298,6 +298,7 @@ const PublicRun = Schema.Struct({
   ),
   promptMessageID: Schema.optional(Schema.String),
   diff: Schema.optional(DiffSummary),
+  unmergedPaths: Schema.optional(Schema.Array(Schema.String)),
   finalCommit: Schema.optional(Schema.String),
   finalTree: Schema.optional(Schema.String),
   permanentRef: Schema.optional(Schema.String),

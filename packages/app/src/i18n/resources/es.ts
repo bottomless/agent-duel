@@ -263,6 +263,8 @@ export const es: TranslationResources = {
     compacted: "Contexto compactado",
     compactionInterrupted: "Compactación del contexto interrumpida",
     compacting: "Compactando contexto…",
+    mergeLeftOpen:
+      "Este agente dejó una fusión sin terminar. Archivos con conflictos sin resolver: {{files}}",
     earlierTooLarge: "La actividad anterior de esta ejecución es demasiado grande para mostrarse.",
     rateFrontier: "Califica esta respuesta frontier",
     rateResponse: "¿Calificar esta respuesta?",

@@ -258,6 +258,7 @@ export const ko: TranslationResources = {
     compacted: "컨텍스트 압축됨",
     compactionInterrupted: "컨텍스트 압축 중단됨",
     compacting: "컨텍스트 압축 중…",
+    mergeLeftOpen: "이 에이전트는 병합을 완료하지 않았습니다. 충돌이 해결되지 않은 파일: {{files}}",
     earlierTooLarge: "이 실행의 이전 활동이 너무 커서 표시할 수 없습니다.",
     rateFrontier: "이 frontier 응답 평가",
     rateResponse: "이 응답을 평가하시겠어요?",

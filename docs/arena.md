@@ -1298,7 +1298,8 @@ resume first writes the side again from its recorded result and the checkout's i
 (`restoreReleasedRun`), and restores the result refs its next finalize advances. Ignored files the
 contestant wrote, such as installed packages or a build, and its running servers are gone. After a
 vote, the released slots are adopted for the next pair like any free slot. A side that did not
-record its whole result keeps its files, and so does one whose reply or Retry was not saved.
+record its whole result keeps its files, and so does one whose reply or Retry was not saved, or one
+whose worktree has what the result does not: an unfinished merge, or files the system refused to read.
 
 Servers the agents left running stop sooner, since each can hold hundreds of megabytes. Once a chat
 has gone unwatched for an hour (`unwatchedServersMs` in `arena/service.ts`), the engine stops both
@@ -1851,7 +1852,26 @@ apply it with the win (`DEPENDENCY_FOLDERS` in `src/worktree/index.ts`). A name 
 already holds is not excluded: a committed `node_modules`, or an untracked `__pycache__` the
 checkout does not ignore. The contestant is checked against the base, and in a committed
 `node_modules` the exclude would drop a new package's files while its edits to tracked ones still
-apply. When both are in, the
+apply.
+
+Two states a side can leave behind have no snapshot in Git, and a save that failed on them failed on
+every Retry too. On macOS and Linux, a file the system refuses to read, or a folder it refuses to open, stays
+out of the result and is named in the engine log. A file of the battle base among them keeps the
+version the side staged, or else the one the battle started with, the developer's unstaged edits
+included: a missing or older one reads as the side's change, and the vote would take it from the
+developer's checkout. Edits the side made to it without staging them are only in its worktree. On
+Windows such a file still fails the save, because a file another program holds open can look the
+same. A
+merge, rebase or cherry-pick left in conflict is saved with its files as they are on disk, markers
+included, while the index tree gets `HEAD`'s version of each conflicted file: the winner's markers
+arrive as unstaged edits, not staged as if resolved. The run records the files (`unmergedPaths`) and
+the pane names them. The merge itself is not part of the result. It stays open in the worktree for a
+reply, and the checkout gets no `MERGE_HEAD`, which would hold up the next battle. Both rules are for
+contestants' worktrees only (`unreadable`, `sideResult` in `arena/git.ts`): the developer's
+checkout still refuses a battle in either state. A kept winner's worktree with something unreadable
+in it never counts as matching its result, so no cleanup deletes the only copy.
+
+When both are in, the
 turn becomes `awaiting_vote` and the comparison starts in the background
 (`startUtility` in `arena/service.ts`). A failed side skips comparison generation; see [review behavior](#what-this-is-for). A failed
 comparison never blocks a vote.
