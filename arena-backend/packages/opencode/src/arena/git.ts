@@ -509,6 +509,8 @@ function gitUpdateHint() {
 // timestamp makes the object ID deterministic so a restart can safely repeat
 // finalization after the ref was written but before Mongo was updated.
 const wrapperDate = "2000-01-01T00:00:00.000Z"
+// Newer than any commit a repository holds, for the one commit a fetch must offer first.
+const newestDate = "2099-01-01T00:00:00.000Z"
 
 // Review RPCs and end-of-battle utilities share the same local CPU budget.
 const comparisonSlot = Semaphore.makeUnsafe(1)
@@ -1729,6 +1731,37 @@ const readRefValues = Effect.fn("ArenaGit.readRefValues")(function* (
 })
 
 /**
+ * Fetch arguments that keep a project's uncommitted files out of the pack, and the extra commits to
+ * ask for. A fetch leaves out the files of a commit both sides have only where that commit is a
+ * parent of one it sends. The base snapshot holds those files and no result descends from it, so
+ * Git sent the whole project back on every save. That took minutes for a large project, even when the
+ * side had changed nothing, and any unreadable file in the side's copy failed the save.
+ *
+ * So each result's tree is also asked for as a child of the snapshot. Git offers what it has newest
+ * first and stops as soon as the other side can place every commit asked for, which can be before it
+ * reaches the snapshot; a copy of the snapshot dated after everything else is offered first. The
+ * commits have no ref, so git's own cleanup removes them.
+ */
+const snapshotFetch = Effect.fn("ArenaGit.snapshotFetch")(function* (
+  git: Git.Interface,
+  root: string,
+  source: string,
+  base: string,
+  trees: readonly string[],
+) {
+  const tree = `${base}^{tree}`
+  const [known, , ...children] = yield* Effect.all(
+    [
+      treeCommit(git, root, tree, base, newestDate),
+      treeCommit(git, source, tree, base, newestDate),
+      ...trees.map((item) => treeCommit(git, source, item, base)),
+    ],
+    { concurrency: "unbounded" },
+  )
+  return { args: [`--negotiation-tip=${known}`, "--negotiation-tip=refs/*"], children }
+})
+
+/**
  * Import refs from contestant repositories into the canonical one with one listing of the
  * destinations, one object lookup and one fetch per source path, and one ref transaction. A hosted
  * side names two paths, its host and its worktree, since only the worktree knows its `HEAD`.
@@ -1739,6 +1772,7 @@ const readRefValues = Effect.fn("ArenaGit.readRefValues")(function* (
 const importPrivateRefs = Effect.fn("ArenaGit.importPrivateRefs")(function* (
   canonical: string,
   inputs: readonly PrivateRefImportItem[],
+  base?: string,
 ) {
   if (inputs.length === 0) return [] as string[]
   const git = yield* Git.Service
@@ -1807,8 +1841,18 @@ const importPrivateRefs = Effect.fn("ArenaGit.importPrivateRefs")(function* (
   // Fetch only the verified objects. A fetch refspec outside heads/tags can overwrite even without
   // '+', including a ref created after the reads above or one of a different object type.
   for (const [source, wanted] of fetches) {
-    yield* run(git, root, "import_result_ref", ["fetch", "--stdin", "--no-tags", "--no-write-fetch-head", source], {
-      stdin: Stream.make(new TextEncoder().encode(`${[...wanted].join("\n")}\n`)),
+    const trees = pending.flatMap((index) => {
+      const input = inputs[index]!
+      return input.sourceRepository === source && input.objectType ? [`${oids[index]}^{tree}`] : []
+    })
+    // Without the snapshot on both sides the whole project is sent, as for any other fetch.
+    const snapshot =
+      base && trees.length > 0
+        ? yield* snapshotFetch(git, root, source, base, trees).pipe(Effect.catch(() => Effect.succeed(undefined)))
+        : undefined
+    const args = ["fetch", "--stdin", "--no-tags", "--no-write-fetch-head", ...(snapshot?.args ?? []), source]
+    yield* run(git, root, "import_result_ref", args, {
+      stdin: Stream.make(new TextEncoder().encode(`${[...wanted, ...(snapshot?.children ?? [])].join("\n")}\n`)),
     })
   }
   const lines = writes.map((index) => {
@@ -1873,6 +1917,8 @@ export type ResultRefImport =
 export const importResultRefs = Effect.fn("ArenaGit.importResultRefs")(function* (input: {
   readonly canonical: string
   readonly refs: readonly ResultRefImport[]
+  /** The snapshot the side started from, where it holds files the project never committed. */
+  readonly base?: string
 }) {
   return yield* importPrivateRefs(
     input.canonical,
@@ -1893,6 +1939,7 @@ export const importResultRefs = Effect.fn("ArenaGit.importResultRefs")(function*
             expected: ref.expected,
           },
     ),
+    input.base,
   )
 })
 
@@ -2214,6 +2261,11 @@ export interface HeldWinnerRefs {
  * `writeWinnerRefs` in two steps. This one works out every write and has Git lock and check them;
  * nothing is written. The service holds them while it writes the checkout, so a ref that moved
  * or is locked by another Git process fails before the checkout changes, not after.
+ *
+ * The branch the trunk is on is only checked here, when the winner moved it and then switched away.
+ * Git locks `HEAD` along with the branch it names, so holding that branch would block the switch to
+ * the winner's. `commit` runs after the switch and writes every ref in one new transaction; each old
+ * value is checked again there, and a refusal undoes the checkout like any other.
  */
 export const holdWinnerRefs = Effect.fn("ArenaGit.holdWinnerRefs")(function* (input: {
   readonly canonical: string
@@ -2225,9 +2277,27 @@ export const holdWinnerRefs = Effect.fn("ArenaGit.holdWinnerRefs")(function* (in
     return { commit: Effect.succeed([] as readonly RefOutcome[]), abort: Effect.void } satisfies HeldWinnerRefs
   }
   const root = yield* readRoot(git, input.canonical, "find_write_refs_root")
+  const current = yield* readBranch(git, root)
+  const trunkRef = current && `${HEADS_PREFIX}${current}`
   const lines: string[] = []
+  const unheld = new Set<string>()
   const outcomes: RefOutcome[] = []
   for (const write of input.writes) {
+    const add = (line: string) => {
+      lines.push(line)
+      if (write.ref === trunkRef) unheld.add(line)
+    }
+    if (write.ref === trunkRef) {
+      const now = (yield* readRefValues(git, root, [write.ref])).get(write.ref)
+      if (now !== write.yours) {
+        return yield* Effect.fail(
+          new OperationError(
+            "write_winner_refs",
+            `${refLabel(write.ref)} is at ${now ?? "no commit"} but expected ${write.yours ?? "none"}`,
+          ),
+        )
+      }
+    }
     let target = write.agent
     if (write.action !== "agent") {
       const onto = write.action === "agent_on_yours" ? write.yours : write.agent
@@ -2245,14 +2315,14 @@ export const holdWinnerRefs = Effect.fn("ArenaGit.holdWinnerRefs")(function* (in
       target = replayed.head
     }
     const backupRef = write.yours ? refBackupName(input.backupPrefix, write.ref) : undefined
-    if (write.yours && backupRef) lines.push(`update ${backupRef} ${write.yours}`)
+    if (write.yours && backupRef) add(`update ${backupRef} ${write.yours}`)
     if (!target) {
-      if (write.yours) lines.push(`delete ${write.ref} ${write.yours}`)
+      if (write.yours) add(`delete ${write.ref} ${write.yours}`)
       outcomes.push({ ref: write.ref, action: "deleted", ...(backupRef ? { backupRef } : {}) })
       continue
     }
     const zero = "0".repeat(target.length)
-    lines.push(`update ${write.ref} ${target} ${write.yours ?? zero}`)
+    add(`update ${write.ref} ${target} ${write.yours ?? zero}`)
     const removed =
       write.yours === undefined || (yield* isAncestor(git, root, write.yours, target))
         ? 0
@@ -2264,7 +2334,16 @@ export const holdWinnerRefs = Effect.fn("ArenaGit.holdWinnerRefs")(function* (in
       ...(write.action === "agent" ? {} : { how: write.action }),
     })
   }
-  const transaction = yield* holdRefTransaction(root, lines.join("\n"))
+  const hold = lines.filter((line) => !unheld.has(line))
+  const transaction: HeldRefTransaction =
+    hold.length > 0
+      ? yield* holdRefTransaction(root, hold.join("\n"))
+      : { commit: Effect.succeed(undefined), abort: Effect.void }
+  const writeAll = transaction.abort.pipe(
+    Effect.andThen(holdRefTransaction(root, lines.join("\n"))),
+    Effect.flatMap((all) => all.commit),
+    Effect.catch((refusal) => Effect.succeed(refusal.message)),
+  )
   const commit = Effect.gen(function* () {
     const detached: { readonly path: string; readonly ref: string }[] = []
     const reattach = Effect.forEach(detached, (item) => git.run(["symbolic-ref", "HEAD", item.ref], { cwd: item.path }))
@@ -2278,7 +2357,7 @@ export const holdWinnerRefs = Effect.fn("ArenaGit.holdWinnerRefs")(function* (in
       )
       detached.push({ path: write.checkedOutAt, ref: write.ref })
     }
-    const refused = yield* transaction.commit
+    const refused = yield* unheld.size > 0 ? writeAll : transaction.commit
     if (refused) {
       yield* reattach
       return yield* Effect.fail(new OperationError("write_winner_refs", refused))
@@ -5039,6 +5118,7 @@ const treeCommit = Effect.fn("ArenaGit.treeCommit")(function* (
   root: string,
   tree: string,
   parent?: string,
+  date = wrapperDate,
 ) {
   const parentArgs = parent ? ["-p", parent] : []
   return yield* read(
@@ -5050,8 +5130,9 @@ const treeCommit = Effect.fn("ArenaGit.treeCommit")(function* (
       env: {
         GIT_AUTHOR_NAME: "OpenCode Arena",
         GIT_AUTHOR_EMAIL: "arena@localhost",
-        GIT_AUTHOR_DATE: wrapperDate,
+        GIT_AUTHOR_DATE: date,
         ...arenaCommitterEnv,
+        GIT_COMMITTER_DATE: date,
       },
     },
   )

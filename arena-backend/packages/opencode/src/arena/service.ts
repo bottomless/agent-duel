@@ -5535,6 +5535,7 @@ export const layer: Layer.Layer<
             yield* withGit(
               importResultRefs({
                 canonical: chat.repository.root,
+                ...(turn.frozenBaseSHA !== frozenHead ? { base: turn.frozenBaseSHA } : {}),
                 refs: [
                   {
                     kind: "result",
