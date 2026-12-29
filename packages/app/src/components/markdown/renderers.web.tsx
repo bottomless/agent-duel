@@ -1,5 +1,12 @@
 import { Text } from "react-native";
-import { forwardRef, useCallback, useMemo, useState, type ComponentProps } from "react";
+import {
+  forwardRef,
+  useCallback,
+  useMemo,
+  useState,
+  type ComponentProps,
+  type MouseEvent,
+} from "react";
 import type {
   CodeBlockRendererProps,
   LinkRendererProps,
@@ -42,6 +49,15 @@ function WebLink({ link, anchorProps, children }: LinkRendererProps) {
   const [hovered, setHovered] = useState(false);
   const handleMouseEnter = useCallback(() => setHovered(true), []);
   const handleMouseLeave = useCallback(() => setHovered(false), []);
+  // Left alone, a middle-click asks for a new window on the link's address, and a file link's
+  // address is a path the app does not serve.
+  const { onClick } = anchorProps;
+  const handleAuxClick = useCallback(
+    (event: MouseEvent<HTMLAnchorElement>) => {
+      if (event.button === 1) onClick?.(event);
+    },
+    [onClick],
+  );
   const anchorStyle = useMemo(
     () => ({
       ...anchorProps.style,
@@ -55,6 +71,7 @@ function WebLink({ link, anchorProps, children }: LinkRendererProps) {
       {...anchorProps}
       href={forgeUrl ?? anchorProps.href}
       style={anchorStyle}
+      onAuxClick={handleAuxClick}
       onMouseEnter={handleMouseEnter}
       onMouseLeave={handleMouseLeave}
     >
