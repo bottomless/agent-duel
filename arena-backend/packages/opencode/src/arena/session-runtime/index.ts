@@ -20,6 +20,7 @@ import { StepFailedError } from "@opencode/core/session/error"
 import { SubagentHold } from "@opencode/core/session/subagent-hold"
 import { toSessionError } from "@opencode/core/session/to-session-error"
 import type { Goal } from "@opencode/schema/goal"
+import type { SessionError } from "@opencode/schema/session-error"
 import { SessionMessage } from "@opencode/schema/session-message"
 import { Session as SessionSchema } from "@opencode/schema/session"
 import { Model } from "@opencode/schema/model"
@@ -195,6 +196,11 @@ export interface PromptInterface {
    */
   readonly join: (input: {
     readonly sessionID: SessionSchema.ID
+    /**
+     * When the caller began to follow the session. An idle session whose last run failed since then
+     * settles on that failure. An older one leaves the last answer standing, as a failed /compact does.
+     */
+    readonly since?: number
   }) => Effect.Effect<import("./schema").WithParts | undefined, Error>
   /**
    * Admit input into a session that may be working and wake its runner, without waiting for the
@@ -959,42 +965,54 @@ const promptLayer: Layer.Layer<
     // Settle on that assistant instead, so the run fails the way Arena classifies (and offers
     // Retry for). Interruption is not an error here and still ends the loop.
     const failedRun = Effect.fnUntraced(function* (
-      sessionID: SessionSchema.ID,
+      transcript: ArenaTranscript,
       started: number,
-      failure: Parameters<typeof toSessionError>[0],
-      error: NonNullable<SessionMessage.Idle["error"]> = toSessionError(failure),
+      error: SessionError.Error,
+      failure?: Parameters<typeof toSessionError>[0],
     ) {
+      const first = failure === undefined ? undefined : toSessionError(failure)
       const failed = failedAnswer(
-        yield* arena.messages({ sessionID }),
+        transcript,
         error,
         { started, now: yield* Clock.currentTimeMillis },
-        // Only the failure itself tells an unfinished stream; a later run's stored error cannot.
-        incompleteStream(failure) && error.type === toSessionError(failure).type,
+        // Only the failure itself tells an unfinished stream; a later run's stored error cannot, and
+        // malformed output shares its type.
+        incompleteStream(failure) && error.type === first?.type && error.message === first.message,
       )
-      if (!failed) return yield* Effect.fail(failure)
+      if (!failed) return yield* Effect.fail(failure ?? new StepFailedError({ error }))
       return failed
     })
-    const answer = Effect.fnUntraced(function* (sessionID: SessionSchema.ID) {
-      yield* sessions.wait(sessionID)
-      return (yield* arena.messages({ sessionID })).findLast((entry) => entry.info.role === "assistant")
+    // The idle session's messages. A run can start on its own right after the wait, so read again
+    // when one works or ended since: half of its work would hide how it ends.
+    const settled = Effect.fnUntraced(function* (sessionID: SessionSchema.ID) {
+      while (true) {
+        yield* sessions.wait(sessionID)
+        const messages = yield* sessions.messages({ sessionID, order: "asc" })
+        if ((yield* sessions.active).has(sessionID)) continue
+        const [newest] = yield* sessions.messages({ sessionID, type: "idle", order: "desc", limit: 1 })
+        if (newest?.id === messages.findLast((message) => message.type === "idle")?.id)
+          return { messages, transcript: yield* arena.projectMessages({ sessionID, messages }) }
+      }
     })
-    // Core starts another run at once for input queued behind a failed one, such as a child's result,
-    // and that run can finish the work. So the session's latest run decides how the side did. A
-    // refusal is final: its session is not waited for, and the side's end stops what still runs.
+    const lastAnswer = (transcript: ArenaTranscript) => transcript.findLast((entry) => entry.info.role === "assistant")
+    // Core starts another run at once for input queued behind a finished or failed one, such as a
+    // child's result, and that run can finish the work or fail. So the session's latest run decides how
+    // the side did. A refusal is final: its session is not waited for, and the side's end stops what
+    // still runs.
     const settle = Effect.fnUntraced(function* (sessionID: SessionSchema.ID, started: number) {
       const [before] = yield* sessions.messages({ sessionID, type: "idle", order: "desc", limit: 1 })
       const failure = yield* sessions.resume(sessionID).pipe(
         Effect.as(undefined),
         Effect.catch((cause) => Effect.succeed(cause)),
       )
-      if (failure === undefined) return yield* answer(sessionID)
-      if (toSessionError(failure).type === "provider.content-filter")
-        return yield* failedRun(sessionID, started, failure)
-      yield* sessions.wait(sessionID)
-      const latest = latestRun(yield* sessions.messages({ sessionID, order: "asc" }), before?.id)
-      if (latest?.outcome === "succeeded") return yield* answer(sessionID)
-      if (latest?.outcome === "interrupted") return yield* Effect.interrupt
-      return yield* failedRun(sessionID, started, failure, latest?.error)
+      if (failure !== undefined && toSessionError(failure).type === "provider.content-filter")
+        return yield* failedRun(yield* arena.messages({ sessionID }), started, toSessionError(failure), failure)
+      const { messages, transcript } = yield* settled(sessionID)
+      const latest = latestRun(messages, before?.id)
+      if (latest?.outcome === "failed" || (failure !== undefined && latest === undefined))
+        return yield* failedRun(transcript, started, latest?.error ?? toSessionError(failure), failure)
+      if (failure !== undefined && latest?.outcome === "interrupted") return yield* Effect.interrupt
+      return lastAnswer(transcript)
     })
     const loop = Effect.fn("ArenaSessionPrompt.loop")(function* (
       input: Parameters<PromptInterface["loop"]>[0],
@@ -1022,10 +1040,18 @@ const promptLayer: Layer.Layer<
       yield* SubagentHold.release(input.sessionID)
       return yield* settle(input.sessionID, admittedAt ?? (yield* Clock.currentTimeMillis))
     })
-    const join = Effect.fn("ArenaSessionPrompt.join")(function* (input: { readonly sessionID: SessionSchema.ID }) {
-      const started = yield* Clock.currentTimeMillis
-      if ((yield* sessions.active).has(input.sessionID)) return yield* settle(input.sessionID, started)
-      return yield* answer(input.sessionID)
+    const join = Effect.fn("ArenaSessionPrompt.join")(function* (
+      input: Parameters<PromptInterface["join"]>[0],
+    ) {
+      if ((yield* sessions.active).has(input.sessionID))
+        return yield* settle(input.sessionID, yield* Clock.currentTimeMillis)
+      const { messages, transcript } = yield* settled(input.sessionID)
+      if (input.since !== undefined) {
+        const last = latestRun(messages, undefined)
+        if (last?.outcome === "failed" && DateTime.toEpochMillis(last.time.created) >= input.since)
+          return yield* failedRun(transcript, input.since, last.error ?? toSessionError(undefined))
+      }
+      return lastAnswer(transcript)
     })
     // Admission is durable once it returns. `wake` starts the runner, or rings the doorbell of the
     // one already running so it drains again before it goes idle.

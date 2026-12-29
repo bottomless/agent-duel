@@ -5847,6 +5847,7 @@ export const layer: Layer.Layer<
           servers.set(pid, { server, at: now })
           return server
         })
+      const since = Date.now()
       let latest = result
       let waited = false
       while (true) {
@@ -5867,8 +5868,12 @@ export const layer: Layer.Layer<
         )
         const commands = yield* awaitedShells(shells.flat(), Date.now(), isServer)
         if (!working.includes(true) && commands === 0) {
-          if (!waited) return latest
-          return yield* Effect.exit(inDirectory(run.worktree.directory, prompts.join({ sessionID: run.sessionID })))
+          // A command that sent nothing has no answer to follow.
+          if (!waited && !latest.value) return latest
+          // A run can start and fail between two looks, so ask how the last one ended.
+          return yield* Effect.exit(
+            inDirectory(run.worktree.directory, prompts.join({ sessionID: run.sessionID, since })),
+          )
         }
         waited = true
         yield* Effect.sleep(working.includes(true) ? CHILD_POLL_INTERVAL : SHELL_POLL_INTERVAL)

@@ -1836,7 +1836,8 @@ compact and finish the work. Arena once waited for such a run and still ended th
 error, after minutes of good work (#535). So a side whose session recovers goes on, and one with
 nothing queued ends and offers Retry. A second failure ends the side with its own error, and a run
 that had nothing to do changes nothing (`latestRun` in `session-runtime/projection.ts`). A content
-filter's refusal is the exception: it always ends the side.
+filter's refusal of the main agent is the exception: it always ends the side. A refused child fails
+like any other child: its parent gets the error and goes on.
 
 Allow five hours before cancelling a hung child and failing the side. Store the reason in its error
 and the engine log, and let the battle reach a decision. Do not show a countdown. Leave out the time
