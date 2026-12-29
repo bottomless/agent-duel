@@ -60,7 +60,8 @@ routes; in a BYOK build read it as the in-process service.
 A hosted runtime journals research mutations with the local SQLite write, then validates and
 converts them after commit. Conversion or upload failures must not lose canonical local history.
 Pending revisions survive restarts and account changes; partition the queue by verified account and
-hosted destination so a new account cannot upload its predecessor's records. Account sessions are
+hosted destination so a new account cannot upload its predecessor's records under its own name.
+Account sessions are
 verified locally with the embedded public key, and signing out does not delete local data. BYOK
 creates no research queue or uploader.
 
@@ -90,6 +91,27 @@ For internal research, the hosted desktop collects one frozen starting tree per 
 verified patch to each contestant’s ending tree. This includes stopped runs that finalized their
 files. Every hosted project is eligible under the configured storage policy. BYOK creates no
 snapshot jobs or uploads.
+
+When you continue a local chat under another account, the desktop records the account that started
+each new battle. For research uploads, the desktop keeps a continuation receipt with each battle.
+When you switch accounts, the next battle can present the previous battle's receipt. The cloud
+verifies both hosted battles and their shared chat before linking the captures for internal research.
+The daemon can finish an active multipart transfer after sign-out, including renewing an expired
+URL for a part whose checksum the original account already authorized. The daemon saves that
+attempt's renewal key with its part plan in an owner-only file under
+`arena/research-snapshots/detached-uploads`, so a restart, also with no account signed in, finishes
+the upload. The key renews URLs only for those parts and stops at the cloud's renewal deadline. The
+daemon cannot reach the Keychain; the Electron app owns it.
+The desktop sends the starting-tree changes against the previous winner. Transcripts and images
+always upload whole: research rows never expire, and a diff would stop being readable when the
+captures it depends on expire. A winning patch that is still on the signed-out
+account can be bypassed by diffing against that battle’s uploaded base. Your local chat and
+transcript stay complete. While the previous upload finishes, the next battle waits, for at most
+an hour from admission. If its donor was skipped, expired, reached the restore depth limit, or
+is still uploading after that hour, or the control plane advertises no `battleLinkVersion`, the
+desktop uploads the current battle as an independent checkpoint. Its next round can use diffs
+again. Older battles without a recorded
+account use the chat owner for admission.
 
 Before export, project both contestants' Git trees through the same path exclusions. Environment
 files stay out even if a project overrides its exclusions. The recorded tree IDs identify the
@@ -147,14 +169,15 @@ a contestant. Its events carry `input-<n>/…`, never the path on the machine. `
 
 The desktop uploads a compressed file inventory before the starting archive. As each contestant
 finishes, it sends an inventory of that result before its bytes. The `environment` record needs no
-inventory. The upload queue prioritizes ready Git captures and the `environment` record across
-battles, followed by observed reads and then other ignored inputs.
+inventory. One desktop worker schedules uploads across accounts. It rotates through due research batches
+and gives ready Git captures and the `environment` record priority over observed reads and other
+ignored inputs. A single cleanup pass checks staging files against jobs from every account.
 An ignored workspace file opened by the read tool also travels with that side's reads. The
 last tier starts at 256 KB/s until an upload measures throughput, then uses 35% of that
 measurement. Slow transfers reduce the estimate. After five minutes without a fresh measurement,
 the cap falls back to the lower of the last estimate's share and the starting rate. A
-multipart upload yields after an acknowledged part only to work ranked strictly ahead. Engines of
-other accounts or control planes share one upload lock: a waiting engine renews a short lease with
+multipart upload yields after an acknowledged part for a due research batch or higher-priority
+capture. Engines sharing a desktop store use one upload lock: a waiting engine renews a short lease with
 its best due job's rank, and the holder steps aside for it between jobs (level or ahead) or after a
 part (ahead). A signed-out engine renews nothing, so its queued jobs block no one. A live base waits
 at most two minutes for its staged inputs to freeze, without polling; after that its inventory
@@ -187,9 +210,45 @@ The control plane holds each battle to one byte budget across all of its capture
 capture that does not fit with `battle_budget_exceeded`. The worker records that as the capture's
 skip; it never removes a stored capture to make room.
 
-The local queue belongs to the signed-in account and destination. The daemon forwards capture
-requests to `POST /api/research/snapshots`. The worker sends the bytes directly to the presigned
-part URLs the signed-in control plane returns, and follows no redirect. It accepts only
+The desktop keeps each battle’s records in its original account and destination partition. When the control plane reports
+collection off, the desktop pauses each job, releases any open upload attempt, and checks again
+every five minutes. It does not cancel them: one bad deploy can report collection off, and a
+cancelled base is never collected again, not even by the backfill. Local expiry ends jobs whose
+collection stays off. The daemon forwards capture
+requests to `POST /api/research/snapshots`. For a control plane that supports deferred completion,
+the daemon obtains signed URLs and registers the expected multipart checksum while the owner is
+signed in. When an account switch stops the engine, the daemon can finish those exact writes
+until the URLs expire. The cloud checks storage and records completion under the original account.
+The rest of a switched-out account's queued work goes on with battle keys.
+
+**Battle keys.** Uploads belong to the battle. While an account is
+signed in, each of its battles with queued snapshot jobs or research rows gets an Ed25519 key
+(`arena/battle-keys.ts`). The desktop registers the public key with `registerBattleKey`, which
+needs the session and the battle's hosted assignment. After a switch, the engine resumes battles
+with a live key on the same control plane. Older jobs saved the daemon's local URL, which can
+serve different backends. The queue partition identifies the original account and control plane,
+so the worker can correct that URL without the owner signing back in.
+
+For battles created before the desktop recorded a per-turn owner, edits belong to the chat
+owner. On upgrade, the desktop links queued records to their battles where possible, including
+when the snapshots have already finished. A record without a clear match waits for the owner.
+If another account signs in first, the desktop uses the random handle saved when the
+cloud accepted an upload for that battle. It proves possession without sending the handle to
+the registration route. Recovery is limited to 14 days from that capture's creation. Without
+a verifiable attempt, the job waits for its owner. An interrupted multipart upload resumes
+with the parts storage already has, even if a new desktop would package the files differently.
+
+Writes to another account's battle go into that account's queue. Each request carries a
+signed claim, and the daemon forwards it without a session. The control plane accepts
+it as the original account, on that battle's captures and records only. It refuses backfill,
+deletions and any record outside the battle, and those wait for the owner's session. A battle-key
+transfer sends its parts directly. It shares a storage lock with the daemon so a transfer that
+survived an account switch can finish its current part. The engine defers a capture the daemon
+is already sending. New keys last 14 days. With nobody signed in the engine does not run,
+so the work waits for any sign-in.
+
+The desktop sends the bytes directly
+to storage and follows no redirect. It accepts only
 presigned HTTPS URLs on a regional AWS S3 bucket endpoint (`<bucket>.s3.<region>.amazonaws.com`),
 so a packaged desktop needs no storage setting or credential. For local development against a
 loopback control plane, `RESEARCH_SNAPSHOT_S3_ENDPOINT` names a LocalStack origin; the worker then
