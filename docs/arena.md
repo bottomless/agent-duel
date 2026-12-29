@@ -349,10 +349,12 @@ boundary after a rewind.
 Grafts arrive without an ordinary provider turn, so migrated winners and surviving replies can
 otherwise replay into history already on screen. Serialize different winners and leave failed
 hydration eligible for retry. A reconnect or another state packet must not rebuild an already
-hydrated winner. Callers waiting for hydration, including the resolve before a send, wait at most
-10 seconds so a stuck hydration cannot block the next battle. Newer winners supersede older
-hydrations, whose late results must be dropped. V2 serializes provider snapshot reads: if one is
-stuck, callers still return after the deadline, but newer hydration waits for that read to settle.
+hydrated winner. Tell winners apart by identity, not by their place in the history: a rewind takes
+turns out, so the next winner can sit lower than one already loaded. Callers waiting for hydration,
+including the resolve before a send, wait at most 10 seconds so a stuck hydration cannot block the
+next battle. Newer winners supersede older hydrations, whose late results must be dropped. V2
+serializes provider snapshot reads: if one is stuck, callers still return after the deadline, but
+newer hydration waits for that read to settle.
 
 ## What this is for
 
