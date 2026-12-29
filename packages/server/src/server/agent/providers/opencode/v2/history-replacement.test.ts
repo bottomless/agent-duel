@@ -25,6 +25,30 @@ function turn(id: string, text: string, created: number): SessionMessageInfo[] {
   ];
 }
 
+/** A ready chat whose history holds these battles, each with a kept answer. */
+function wonBattles(ids: string[], sessionId = "session") {
+  return ArenaSnapshotSchema.parse({
+    chat: {
+      id: `chat-${sessionId}`,
+      status: "ready",
+      canonicalSessionID: sessionId,
+      canonicalSHA: "sha",
+      trunk: { worktreeName: "trunk" },
+    },
+    environment: {},
+    runs: [],
+    events: [],
+    history: ids.map((id, index) => ({
+      id,
+      index,
+      state: "complete",
+      appliedSide: "a",
+      createdAt: "date",
+      updatedAt: "date",
+    })),
+  });
+}
+
 function deferred() {
   let resolve!: () => void;
   const promise = new Promise<void>((done) => {
@@ -224,6 +248,64 @@ test.each(["before", "after", "overlapping"])(
     ).toEqual(["ALPHA", "BRAVO", "ALPHA"]);
   },
 );
+
+// The chat stayed empty after the vote, also after a reload, until one more battle was voted or the
+// daemon restarted.
+test("a battle won after two battles were rewound shows in the chat", async () => {
+  const { harness, manager, agent } = await fixture([]);
+  const vote = async (ids: string[]) => {
+    const id = ids[ids.length - 1];
+    harness.history.push(...turn(id, id.toUpperCase(), 1_000));
+    await manager.hydrateArenaWinner(agent.id, wonBattles(ids));
+  };
+  const shown = () =>
+    manager
+      .fetchTimeline(agent.id, { limit: 0 })
+      .rows.flatMap((row) => (row.item.type === "assistant_message" ? [row.item.text] : []));
+  await vote(["first"]);
+  await vote(["first", "second"]);
+  expect(shown()).toEqual(["FIRST", "SECOND"]);
+
+  harness.api.session.revert.stage = async () => {};
+  harness.api.session.revert.commit = async () => {
+    harness.history.splice(0);
+  };
+  await manager.rewind(agent.id, "first-prompt", "both");
+  expect(shown()).toEqual([]);
+
+  await vote(["third"]);
+  expect(shown()).toEqual(["THIRD"]);
+});
+
+// "Show battle" on a battle the fork copied reads the source chat, whose snapshot names that chat.
+test("a source chat's snapshot leaves the fork's running reply in place", async () => {
+  const { harness, manager, agent } = await fixture([]);
+  harness.history.push(...turn("copied", "COPIED", 1_000), ...turn("own", "OWN", 2_000));
+  await manager.hydrateArenaWinner(agent.id, wonBattles(["copied", "own"]));
+
+  harness.autoComplete = false;
+  const running = manager.runAgent(agent.id, "Go on");
+  await expect.poll(() => harness.active).toBe(true);
+  const live = { sessionID: "session", assistantMessageID: "live-answer", ordinal: 0 };
+  harness.push({ id: "live-start", created: 3_000, type: "session.text.started", data: live });
+  harness.push({
+    id: "live-delta",
+    created: 3_001,
+    type: "session.text.delta",
+    data: { ...live, delta: "STREAMING" },
+  });
+  const timeline = () => manager.fetchTimeline(agent.id, { limit: 0 });
+  await expect
+    .poll(() => timeline().rows.at(-1)?.item)
+    .toMatchObject({ type: "assistant_message", text: "STREAMING" });
+  const before = timeline();
+
+  await manager.hydrateArenaWinner(agent.id, wonBattles(["copied"], "source-session"));
+  expect(timeline()).toEqual(before);
+
+  harness.finishExecution();
+  await running;
+});
 
 test.each(["reading", "installing"])(
   "replacement recovers output received while %s its snapshot",

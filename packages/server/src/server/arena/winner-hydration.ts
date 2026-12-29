@@ -6,13 +6,14 @@ import type { ArenaSnapshot } from "@getpaseo/protocol/arena/rpc-schemas";
 
 interface Running {
   key: string;
-  position: number;
+  winners: readonly string[];
   promise: Promise<void>;
   abort: AbortController;
 }
 
 interface Hydration {
-  completed?: { key: string; position: number };
+  /** Every winner a finished load has covered, including ones a later rewind took out. */
+  loaded: Set<string>;
   running?: Running;
 }
 
@@ -27,55 +28,57 @@ export async function hydrateArenaWinner(
   supersedeAfterMs: number,
 ): Promise<void> {
   if (snapshot.chat.status !== "ready" && !parkedAfterGraft(snapshot)) return;
-  // Order winners by their place in the history, not by `turn.index`: a fork's history starts
-  // with the turns it copied, and its own turns number from 0 again.
-  const position = snapshot.history.findLastIndex(
-    (turn) => (turn.appliedSide ?? turn.resolution?.appliedSide) !== undefined,
-  );
-  const applied = snapshot.history[position];
-  if (!applied) return;
-  const key = JSON.stringify([
-    snapshot.chat.id,
-    snapshot.chat.canonicalSessionID,
-    applied.id,
-    applied.appliedSide ?? applied.resolution?.appliedSide,
-    applied.canonicalUserMessageID,
-  ]);
+  // Tell winners apart by identity, not by their place in the history or `turn.index`: a rewind
+  // takes turns out, so the next winner can sit lower than one already loaded, and a fork's own
+  // turns number from 0 again.
+  const winners = snapshot.history.flatMap((turn) => {
+    const side = turn.appliedSide ?? turn.resolution?.appliedSide;
+    if (side === undefined) return [];
+    return JSON.stringify([
+      snapshot.chat.id,
+      snapshot.chat.canonicalSessionID,
+      turn.id,
+      side,
+      turn.canonicalUserMessageID,
+    ]);
+  });
+  const key = winners.at(-1);
+  if (key === undefined) return;
   let state = agents.get(owner);
   if (!state) {
-    state = {};
+    state = { loaded: new Set() };
     agents.set(owner, state);
   }
   while (state.running) {
     const running = state.running;
     if (running.key === key) return running.promise;
-    if (position < running.position) {
+    if (state.loaded.has(key) || running.winners.includes(key)) {
       // An older winner never takes over from a newer one; its caller bounds its own wait.
       await running.promise.catch(() => {});
       continue;
     }
     // A failed earlier winner must not prevent a newer canonical version from loading, and one
-    // that never settles must not hold it: the newer history contains the older winner too.
+    // that never settles must not hold it: a load reads the chat's whole current history, so it
+    // brings the older winner too, unless a rewind took it out.
     const settled = await settlesWithin(running.promise, supersedeAfterMs);
     if (!settled && state.running === running) {
       running.abort.abort();
       state.running = undefined;
     }
   }
-  if (state.completed?.key === key || (state.completed && state.completed.position > position))
-    return;
+  if (state.loaded.has(key)) return;
   const current = state;
   const abort = new AbortController();
   const promise = Promise.resolve()
     .then(() => hydrate(abort.signal))
     .then(() => {
-      if (!abort.signal.aborted) current.completed = { key, position };
+      if (!abort.signal.aborted) winners.forEach((winner) => current.loaded.add(winner));
       return undefined;
     })
     .finally(() => {
       if (current.running?.abort === abort) current.running = undefined;
     });
-  current.running = { key, position, promise, abort };
+  current.running = { key, winners, promise, abort };
   return promise;
 }
 
