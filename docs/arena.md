@@ -1978,6 +1978,13 @@ field. Each layer has its own file:
   blocks and preserve plaintext from chunks without them. Replaying both copies of a structured
   chunk grows the request and can change the cached prefix. Tool continuation must not see the
   marker in place of its reasoning.
+  With `uniformThinking`, off by default, every chat stream shows thinking in the same shape. It opens
+  with the marker, leaves out chunks that show nothing, and sends an empty marker every 30 seconds while
+  the provider sends only those. Each reply carries an envelope with its first output, first tool call and
+  finish, compressed and padded to 8 KB for the first, 2 KB for the others, or double that until it fits.
+  A step adds 14 to 17 KB of them to the later requests of its tool loop, so past 2 MB of request the
+  sizes drop to 1 KB and 512 bytes. A service from before this option drops such an envelope, so a
+  rollback costs the running turns their reasoning.
   Envelopes are authenticated against the account, scope, and assignment using a key derived from the
   service's OpenRouter key. The service drops an envelope that does not open instead of failing the
   request. Reasoning never carries into a later battle, even if both contestants have the same
