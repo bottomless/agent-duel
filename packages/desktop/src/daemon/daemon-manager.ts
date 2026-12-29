@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 import path from "node:path";
 import { app, ipcMain, powerMonitor } from "electron";
 import log from "electron-log/main";
+import { normalizeLoopbackToLocalhost } from "@getpaseo/protocol/daemon-endpoints";
 import {
   resolvePaseoHome,
   startDaemonInstance,
@@ -297,7 +298,15 @@ function normalizeVersion(version: string | null): string | null {
 async function readVersionFromHttpStatus(current: DesktopDaemonStatus): Promise<string | null> {
   if (!current.listen || !current.serverId) return null;
   try {
+    // Throws for a Unix socket or a named pipe: `http:///tmp/paseo.sock` would ask a host named "tmp".
+    const endpoint = normalizeLoopbackToLocalhost(current.listen);
+    // A daemon with a password answers 401 without this. Sent only to this computer, since on another
+    // network a LAN address can belong to a different machine.
+    const credential = endpoint.startsWith("localhost:")
+      ? readLocalCredentialForTarget(current.home, current.listen)
+      : null;
     const response = await fetch(`http://${current.listen}/api/status`, {
+      headers: credential ? { Authorization: `Bearer ${credential}` } : {},
       signal: AbortSignal.timeout(2_000),
     });
     if (!response.ok) return null;
