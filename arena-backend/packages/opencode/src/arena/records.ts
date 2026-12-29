@@ -1,3 +1,5 @@
+import type { BlockedPublishing } from "./blocked-publishing"
+import type { PushProposal, PushOutcome, PublishOffer } from "./winner-push"
 import type { ContestantPrompt } from "./attachments"
 import type { FollowUpTarget, TurnBattleLimit } from "./spending-limit"
 import type {
@@ -390,6 +392,8 @@ export type AttachmentSummary = {
 }
 
 export type TurnDocument = {
+  /** Verified hosted account at the assignment draw. Local provenance only. */
+  readonly accountId?: string
   readonly _id: Identifier
   readonly chatID: Identifier
   /** Absent on historical turns recorded before per-turn build provenance. */
@@ -526,9 +530,13 @@ export type TurnDocument = {
    * metrics stay for research.
    */
   rewoundAt?: Date
+  pushClaimedAt?: Date
   /** Saved with the pending apply. The chat and the checkout can both change before recovery. */
   applyCheckout?: PartialApply
   gitApplication?: {
+    readonly blockedPublishing?: BlockedPublishing
+    readonly publishOffer?: PublishOffer
+    readonly push?: PushOutcome
     readonly state: "pending" | "applied" | "blocked" | "failed" | "conflicted" | "manual" | "review" | "discarded"
     readonly reason?: string
     readonly resultCommit?: string
@@ -630,8 +638,9 @@ export type RunDocument = {
   archivedAt?: Date
   /**
    * Time worked across every request of the run: the first, each follow-up to it once it had
-   * finished, and each retry, failed attempts included. Neither the wait before a follow-up nor
-   * the time the run waited for the user (`userWaits`) is counted. Null until the run completes.
+   * finished, and each retry, failed attempts included. The wait before a follow-up, the time the
+   * run waited for the user (`userWaits`) and the time the machine slept (`sleeps`) are not
+   * counted. Null until the run completes.
    */
   durationMs: number | null
   /**
@@ -643,9 +652,11 @@ export type RunDocument = {
    * Every question and permission request of the run, by request ID: when it was asked and when it
    * was settled. Core keeps no time for a pending request, so the engine records both from its
    * events (`Recorder`), and settles a request Core withdraws without one at Send now and at the
-   * end of the run. See `waitSpans`.
+   * end of the run. See `pauseSpans`.
    */
   userWaits?: Record<string, UserWait>
+  /** Every sleep of the machine while the run was pending, by its start in epoch milliseconds. */
+  sleeps?: Record<string, MachineSleep>
   runState: "pending" | "complete" | "stopped" | "error" | "interrupted"
   /** The contestant was given a goal, which a Retry of this run continues. */
   goal?: boolean
@@ -674,7 +685,7 @@ export type RunDocument = {
    * spans a request's retries, and each generation records its request kind. Older runs gave every
    * attempt its own ID and recorded no kind, so their retry count and first-token time are unknown.
    * 2: the run records its waits for the user (`userWaits`), which `durationMs` leaves out. Older
-   * runs counted them as worked.
+   * runs counted them as worked. 3: the same for the machine's sleeps (`sleeps`).
    */
   telemetryVersion?: number
   resolvedProviders?: string[]
@@ -685,6 +696,8 @@ export type RunDocument = {
   questionOutcomes: ReadonlyArray<Readonly<Record<string, unknown>>>
   toolCount: number
   testCommands: string[]
+  blockedPublishing?: BlockedPublishing | null
+  pushProposal?: PushProposal | null
   rawHead?: string
   finalBranch?: string
   branchChanged?: boolean
@@ -734,6 +747,12 @@ export type UserWait = {
   readonly askedAt: Date
   /** Absent while the request is open. */
   readonly endedAt?: Date
+}
+
+/** A stretch the machine slept through; see `SleepWatch`. */
+export type MachineSleep = {
+  readonly startedAt: Date
+  readonly endedAt: Date
 }
 
 export type GenerationRetry = {
@@ -1023,7 +1042,7 @@ export const reviewFlushLimit = 500
 export const battleMetricsSchemaVersion = 11
 
 /** The current `RunDocument.telemetryVersion`; see there. */
-export const runTelemetryVersion = 2
+export const runTelemetryVersion = 3
 
 export type ReviewEffort = {
   /**
@@ -1116,6 +1135,7 @@ export type BattleSideMetrics = {
    * Time worked across the run's requests, follow-ups and retries included, without the time it
    * waited for the user; see `RunDocument`. Absent on runs before `RunDocument.telemetryVersion` 2,
    * whose duration counted those waits as worked. A row of schemaVersion 10 or older counts them.
+   * A sleep of the machine is left out from `RunDocument.telemetryVersion` 3 on.
    */
   readonly durationMs?: number
   /** Offset from the turn's start, so the sequence the voter saw can be rebuilt. */

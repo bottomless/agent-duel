@@ -133,9 +133,19 @@ export interface TransferOptions {
   readonly fetch?: (url: string, init: RequestInit) => Promise<Response>
   /** LocalStack origin for a loopback dev control plane; defaults to `RESEARCH_SNAPSHOT_S3_ENDPOINT`. */
   readonly uploadOrigin?: string
+  /** Direct PUTs share the storage slot with daemon transfers that survive an engine restart. */
+  readonly storage?: import("./migration-workers").MigrationWorkers
   readonly timeoutMs?: number
   /** The pacer's clock, for tests; defaults to `performance.now`. */
   readonly now?: () => number
+  /**
+   * Signs each request with the key of the battle it names, for the jobs of a signed-out account.
+   * Such a transfer sends its parts itself: the daemon's detached upload needs a session.
+   */
+  readonly battle?: {
+    sign(body: string, turnID: string | undefined, captureID: string | undefined): Record<string, string> | undefined
+    observeServerTime(serverTime: unknown): void
+  }
 }
 
 const LOOPBACK = ["127.0.0.1", "localhost", "[::1]"]
@@ -227,14 +237,24 @@ export class SnapshotTransfer {
     this.pacer = new UploadPacer(options.now)
   }
 
+  /** The battle of each capture this transfer opened, for a battle-signed transfer. */
+  private readonly captureTurns = new Map<string, string>()
+
   private async call<T>(action: string, body: Record<string, unknown>, schema: z.ZodType<T>) {
+    const text = JSON.stringify({ action, ...body })
+    const battle = this.options.battle
+    const captureID = typeof body.captureID === "string" ? body.captureID : undefined
+    const turnID = typeof body.turnID === "string" ? body.turnID : captureID && this.captureTurns.get(captureID)
+    const signature = battle?.sign(text, turnID || undefined, captureID)
+    // No live key: wait as for the network. The owner's session sends the job otherwise.
+    if (battle && !signature) throw new SnapshotTransferError(0, "battle_key_missing", "No live battle key")
     const response = await (this.options.fetch ?? fetch)(
       `${this.options.url.replace(/\/$/, "")}/api/research/snapshots`,
       {
         method: "POST",
         redirect: "error",
-        headers: { Authorization: `Bearer ${this.options.token}`, "Content-Type": "application/json" },
-        body: JSON.stringify({ action, ...body }),
+        headers: { Authorization: `Bearer ${this.options.token}`, "Content-Type": "application/json", ...signature },
+        body: text,
         signal: AbortSignal.timeout(this.options.timeoutMs ?? 120_000),
       },
     )
@@ -242,16 +262,25 @@ export class SnapshotTransfer {
     if (!response.ok) {
       const code = typeof payload?.code === "string" ? payload.code : undefined
       const error = typeof payload?.error === "string" ? payload.error : `HTTP ${response.status}`
+      // A refused battle key ends nothing: the job waits, and its owner can still send it.
+      if (battle && response.status === 403 && code?.startsWith("battle_")) {
+        if (code === "battle_clock_skew") battle.observeServerTime(payload?.serverTime)
+        throw new SnapshotTransferError(0, code, error)
+      }
       const seconds = Number(response.headers.get("retry-after"))
       const retryAfterMs = response.status === 429 && Number.isSafeInteger(seconds) && seconds > 0
         ? Math.min(seconds, 86400) * 1000 : undefined
       throw new SnapshotTransferError(response.status, code, error, retryAfterMs)
     }
+    if (battle && action === "begin" && turnID && typeof payload?.captureID === "string") this.captureTurns.set(payload.captureID, turnID)
     return schema.parse(payload)
   }
 
-  policy() {
-    return this.call("policy", {}, collectionPolicySchema)
+  async policy() {
+    const policy = await this.call("policy", {}, collectionPolicySchema)
+    if (!this.options.battle) return policy
+    const { finishWhenStored: _detached, ...direct } = policy
+    return direct
   }
 
   /** Whether this account may still send a battle from before collection, and what of it is stored. */
@@ -300,9 +329,14 @@ export class SnapshotTransfer {
     }))
   }
 
-  begin(input: Omit<CaptureIdentity, "kind"> & {
+  async begin(input: Omit<CaptureIdentity, "kind"> & {
     readonly kind: CaptureIdentity["kind"] | "inventory" | "sideInventory" | "readsInventory" | "inputsInventory" | "repoInventory"
+    readonly battleReceiptHash?: string
+    readonly previousBattle?: { accountID: string; turnID: string; receipt: string }
+    readonly roundParentID?: string
     readonly inventoryVersion?: 1
+    readonly lookupGitUnit?: true
+    readonly gitFrame?: string
     readonly projectUnit?: string
     readonly inventoryGeneration?: number
     readonly inventorySha256?: string
@@ -315,11 +349,20 @@ export class SnapshotTransfer {
     /** Sent with an empty patch, which has no object to upload and completes at once. */
     readonly verification?: { readonly applied: boolean; readonly resultTree: string }
   }) {
-    return this.call("begin", { ...input }, beginSchema)
+    return this.call("begin", input, beginSchema)
   }
 
   skip(input: CaptureIdentity & { readonly reason: string; readonly detail?: string; readonly diagnostics?: object }) {
     return this.call("skip", { ...input }, z.object({ status: z.string() }))
+  }
+
+  /** Registers the battle's public key while its owner is signed in. */
+  registerBattleKey(input: { readonly sourceID: string; readonly turnID: string; readonly chatID: string; readonly key: string }) {
+    return this.call("registerBattleKey", input, z.object({ registered: z.literal(true), expiresAt: z.string() }))
+  }
+
+  recoverBattleKey(input: { accountID: string; sourceID: string; turnID: string; chatID: string; key: string; proof: string }) {
+    return this.call("recoverBattleKey", input, z.object({ registered: z.literal(true), expiresAt: z.string() }))
   }
 
   abort(captureID: string) {
@@ -370,6 +413,8 @@ export class SnapshotTransfer {
    * so the caller can persist progress.
    */
   async uploadParts(input: {
+    readonly finishWhenStored?: boolean
+    readonly verification?: { applied: boolean; resultTree: string }
     readonly captureID: string
     readonly file: string
     readonly bytes: number
@@ -380,6 +425,39 @@ export class SnapshotTransfer {
     readonly onPart: (parts: readonly UploadedPart[]) => void
     readonly signal?: AbortSignal
   }) {
+    if (input.finishWhenStored && new URL(this.options.url).pathname.endsWith("/api/arena-runtime")) {
+      const count = Math.max(1, Math.ceil(input.bytes / input.partBytes))
+      const received = new Set(input.done.map(part => part.partNumber))
+      const endpoint = this.options.url.replace(/\/$/, "") + "/snapshot-storage-transfer"
+      for (;;) {
+        const rate = input.background ? this.pacer.rate() : 0
+        const started = performance.now()
+        const response = await (this.options.fetch ?? fetch)(endpoint, {
+          method: "POST",
+          redirect: "error",
+          signal: input.signal,
+          headers: { Authorization: `Bearer ${this.options.token}`, "Content-Type": "application/json" },
+          body: JSON.stringify({ captureID: input.captureID, file: input.file, verification: input.verification, rate }),
+        })
+        if (!response.ok) {
+          const payload = await response.json().catch(() => null)
+          const code = z.object({ code: z.string().regex(/^[a-z][a-z_]{0,47}$/) }).safeParse(payload)
+          throw new SnapshotTransferError(response.status, code.success ? code.data.code : "storage_transfer_failed", "Daemon storage transfer did not finish")
+        }
+        const parts = z.array(partSchema).parse(await response.json())
+        let added = 0
+        for (const { partNumber } of parts) {
+          if (!received.has(partNumber)) {
+            added += Math.min(input.partBytes, input.bytes - (partNumber - 1) * input.partBytes)
+            received.add(partNumber)
+          }
+        }
+        this.pacer.observe(added, performance.now() - started, rate)
+        input.onPart(parts)
+        if (parts.length === count || input.yieldAfterPart?.()) return parts
+        if (!added) throw new SnapshotTransferError(502, "no_upload_progress", "Daemon did not acknowledge a part")
+      }
+    }
     const count = Math.max(1, Math.ceil(input.bytes / input.partBytes))
     const parts = new Map(input.done.map((part) => [part.partNumber, part]))
     const missing = Array.from({ length: count }, (_, index) => index + 1).filter((number) => !parts.has(number))
@@ -420,7 +498,7 @@ export class SnapshotTransfer {
           const rate = input.background ? this.pacer.rate() : 0
           const started = performance.now()
           const signal = AbortSignal.any([AbortSignal.timeout(Math.min(2147483647, (this.options.timeoutMs ?? 120_000) + (rate ? Math.ceil(length / rate) : 0))), ...(input.signal ? [input.signal] : [])])
-          const response = await (this.options.fetch ?? fetch)(url, {
+          const put = () => (this.options.fetch ?? fetch)(url, {
             method: "PUT",
             redirect: "error",
             body: rate ? pacedBody(buffer, rate, signal) : buffer,
@@ -429,6 +507,8 @@ export class SnapshotTransfer {
             headers: { "Content-Length": String(length), "x-amz-checksum-sha256": checksumSHA256 },
             signal,
           } as RequestInit)
+          const response = this.options.storage ? await this.options.storage.exclusive(put, "storage") : await put()
+          if (!response) throw new SnapshotTransferError(0, "storage_busy", "Another desktop transfer is finishing a part")
           await response.body?.cancel()
           const etag = response.headers.get("etag")
           const echoed = response.headers.get("x-amz-checksum-sha256")

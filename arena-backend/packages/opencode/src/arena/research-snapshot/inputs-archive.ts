@@ -179,6 +179,7 @@ export function repoSource(root: string, turnID: string) {
 }
 
 export interface StagedInputs {
+  readonly roundInputsIndex?: string | undefined
   readonly delta?: SupplementalDelta
   readonly path: string
   readonly bytes: number
@@ -203,6 +204,7 @@ export interface StagedInputs {
 }
 
 export interface StagedReads {
+  readonly roundInputsIndex?: string | undefined
   readonly delta?: SupplementalDelta
   readonly path: string
   readonly bytes: number
@@ -253,6 +255,8 @@ export interface SupplementalDelta {
 }
 
 export interface SupplementalEncoder {
+  readonly requireDelta?: boolean
+  indexProject?(layout: SupplementalLayout): Promise<string | undefined>
   delta(layout: SupplementalLayout): Promise<SupplementalDelta | undefined>
   indexFull(layout: SupplementalLayout, stored: { bytes: number; sha256: string }): Promise<void>
 }
@@ -408,7 +412,7 @@ async function stageSupplemental(
   tar: () => AsyncGenerator<Buffer>,
 ): Promise<{ path: string; bytes: number; sha256: string; delta?: SupplementalDelta }> {
   const delta = await input.encoder?.delta(layout)
-  if (!delta || Number(layout.meta.bytes) <= 64 * 1024) {
+  if (!delta || (!input.encoder?.requireDelta && Number(layout.meta.bytes) <= 64 * 1024)) {
     const limit = Math.min(input.limits.maxArchiveBytes, delta?.bytes ?? Infinity)
     try {
       const full = await writeArchive(tar(), input.destination, limit)
@@ -943,9 +947,11 @@ export async function exportInputsArchive(input: {
           delta: undefined,
         }
       : await stageSupplemental(input, layout, tar)
+  const roundInputsIndex = staged.path.endsWith(".project") ? await input.encoder?.indexProject?.(layout) : undefined
   if (staged.delta) contentDigest = staged.delta.contentDigest!
   return {
     ...staged,
+    roundInputsIndex,
     diagnostics: {
       ...(report ? { regenerable: reportSummary(report) } : {}),
       roots: accepted.length,
@@ -1145,6 +1151,7 @@ export async function exportReadsArchive(input: {
       : await stageSupplemental(input, layout, tar)
   return {
     ...staged,
+    roundInputsIndex: staged.path.endsWith(".project") ? await input.encoder?.indexProject?.(layout) : undefined,
     diagnostics: {
       recorded,
       events: events.length,

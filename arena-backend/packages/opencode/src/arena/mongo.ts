@@ -45,6 +45,7 @@ import type {
   ApplyBaseChoice,
   PortCursorDocument,
   ForkLineageDocument,
+  MachineSleep,
 } from "./records"
 import type { PortCursor } from "./preview"
 import { workedMs } from "./user-wait"
@@ -247,6 +248,15 @@ export class Store {
     const settled = openWaitEnds(run?.userWaits, at)
     if (Object.keys(settled).length === 0) return
     await this.writeRun({ _id: runID }, { $min: settled, $set: { updatedAt: at } })
+  }
+
+  /** The machine slept while these runs were pending. */
+  async recordSleep(sleep: MachineSleep) {
+    const result = await this.runs.updateMany(
+      { runState: "pending" },
+      { $set: { [`sleeps.${sleep.startedAt.getTime()}`]: sleep, updatedAt: sleep.endedAt } },
+    )
+    if (result.modifiedCount) this.changed()
   }
 
   readonly client: ArenaClient
@@ -1040,9 +1050,9 @@ export class Store {
       await this.sessionArchives.deleteOne({ _id: run.transcriptArchiveID, runID })
     }
     // The request that ended counts toward the run's time whether it completed or failed, less the
-    // time it waited for the user. The new request's `startedAt` replaces its own, so this is the
-    // last moment it can be measured. A request it still waited on ended with it.
-    const ended = run.startedAt && run.completedAt ? workedMs(run.userWaits, run.startedAt, run.completedAt) : 0
+    // time it waited for the user or the machine slept. The new request's `startedAt` replaces its
+    // own, so this is the last moment it can be measured. A request it still waited on ended with it.
+    const ended = run.startedAt && run.completedAt ? workedMs(run, run.startedAt, run.completedAt) : 0
     const settled = openWaitEnds(run.userWaits, run.completedAt ?? at)
     const updated = await this.runs.findOneAndUpdate(
       { _id: runID },
@@ -1397,6 +1407,25 @@ export class Store {
 
   async turnsForChat(chatID: string) {
     return this.turns.find({ chatID }).sort({ turnIndex: 1 }).toArray()
+  }
+
+  async claimCompletedWinnerPush(turnID: string, choiceID: string, at: Date) {
+    const claimed = await this.turns.updateOne(
+      { _id: turnID, state: "complete", "gitApplication.publishOffer.id": choiceID,
+        $or: [{ pushClaimedAt: { $exists: false } }, { pushClaimedAt: { $lt: new Date(at.getTime() - 90_000) } }] },
+      { $set: { pushClaimedAt: at } },
+    )
+    return claimed.modifiedCount === 1
+  }
+
+  async finishWinnerPush(turnID: string, claim: Date, application: NonNullable<TurnDocument["gitApplication"]>) {
+    const turn = await this.turns.findOneAndUpdate(
+      { _id: turnID, pushClaimedAt: claim },
+      { $set: { gitApplication: application }, $unset: { pushClaimedAt: "" } },
+      { returnDocument: "after" },
+    )
+    if (!turn) throw new Error("Another publication is in progress.")
+    this.changed({ chatID: turn.chatID })
   }
 
   async recordResolution(input: {

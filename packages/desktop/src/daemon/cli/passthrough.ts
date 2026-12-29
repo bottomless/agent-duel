@@ -4,12 +4,24 @@ import { resolvePassthroughCliEntrypoint } from "./entrypoints.js";
 const DESKTOP_CLI_ENV = "PASEO_DESKTOP_CLI";
 // Launch arguments added by the OS or an installer, not CLI input. The Windows installer reopens the
 // app with --updated after an in-app update; treating it as CLI input would exit the relaunch at once.
+// Chromium switches (the Wayland, GPU and IME ones Linux users pass) are launch arguments too.
 const IGNORED_ARG_PREFIXES = [
   "-psn_",
   "--class=",
   "--no-sandbox",
   "--remote-debugging-port=",
   "--updated",
+  "--ozone-platform",
+  "--enable-features=",
+  "--disable-features=",
+  "--disable-gpu",
+  "--use-gl=",
+  "--enable-wayland-ime",
+  "--wayland-text-input-version=",
+  "--password-store=",
+  "--gtk-version=",
+  "--force-device-scale-factor=",
+  "--use-angle=",
 ];
 
 export type PassthroughCliRunner = (argv: string[]) => Promise<number>;
@@ -22,10 +34,15 @@ export function parsePassthroughCliArgs(input: {
   const startIndex = input.isDefaultApp ? 2 : 1;
   const effective: string[] = [];
 
+  // Launch switches only come before the CLI command. Once the command or "--" is reached, every
+  // remaining argument belongs to the CLI, so a prompt such as "--disable-gpu causes a black screen"
+  // is never stripped.
+  let inCliArgs = false;
   for (const arg of input.argv.slice(startIndex)) {
-    if (IGNORED_ARG_PREFIXES.some((prefix) => arg.startsWith(prefix))) {
+    if (!inCliArgs && IGNORED_ARG_PREFIXES.some((prefix) => arg.startsWith(prefix))) {
       continue;
     }
+    inCliArgs = true;
     effective.push(arg);
   }
 

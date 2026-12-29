@@ -106,6 +106,7 @@ export const Server = StubIcon;
 export const Settings = StubIcon;
 export const Settings2 = StubIcon;
 export const ShieldAlert = StubIcon;
+export const ShieldBan = StubIcon;
 export const ShieldCheck = StubIcon;
 export const ShieldOff = StubIcon;
 export const ShieldQuestionMark = StubIcon;

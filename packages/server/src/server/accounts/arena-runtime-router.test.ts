@@ -1,3 +1,7 @@
+import { createHash, createPublicKey, verify as verifySignature } from "node:crypto";
+import { mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import express from "express";
@@ -19,6 +23,7 @@ import {
   installArenaCredentials,
   isArenaSessionRejected,
   issueArenaLaunchCredentials,
+  rejectArenaSession,
   replaceArenaCredentialsToken,
   setArenaSessionVerifier,
   type ArenaSessionVerdict,
@@ -71,6 +76,369 @@ function issueRuntimeCapability(): HostedArenaCredentials {
 }
 
 describe("Arena runtime proxy", () => {
+  it.each(["advertised", "unexpected", "fast-clock-outage", "suspended-clock", "revoked-session"])(
+    "finishes after switching accounts despite storage and renewal failures (%s)",
+    async (scenario) => {
+      const fast = scenario === "fast-clock-outage";
+      // The control plane revokes A's session while its token stays installed, as after a remote sign-out.
+      const revoked = scenario === "revoked-session";
+      const sleep = scenario === "suspended-clock";
+      const sleepMs = 15 * 60_000;
+      const knownExpiry = scenario === "advertised";
+      const started = Date.now();
+      const clock = vi.spyOn(Date, "now").mockReturnValue(started + (fast ? 3_600_000 : 0));
+      let refused = true;
+      let stalePuts = 0;
+      let renewedPuts = 0;
+      let renewals = 0;
+      const dir = await mkdtemp(join(tmpdir(), "arena-transfer-"));
+      const staging = join(dir, "staging");
+      await mkdir(staging);
+      const file = join(staging, "fixture");
+      const data = Buffer.from("firstlast");
+      await writeFile(file, data);
+      const captureID = "d".repeat(64);
+      const endpoint = "http://127.0.0.1:4566";
+      const origin = "http://127.0.0.1:8790";
+      const login = (account: string) =>
+        installArenaCredentials({
+          mode: "hosted",
+          token: "fixture-" + account,
+          controlPlaneUrl: origin,
+          researchAccountID: account,
+          researchPartition: account,
+        });
+      login("a");
+      const storage: Buffer[] = [];
+      const calls: string[] = [];
+      let next!: HostedArenaCredentials;
+      let duplicateStatus: number | undefined;
+      async function storePart(url: string, init?: RequestInit) {
+        expect(new Headers(init?.headers).has("authorization")).toBe(false);
+        const part = Buffer.from(init?.body as Uint8Array);
+        expect(new Headers(init?.headers).get("x-amz-checksum-sha256")).toBe(
+          createHash("sha256").update(part).digest("base64"),
+        );
+        if (String(url).endsWith("/part/2")) {
+          stalePuts++;
+          return new Response(null, { status: 403 });
+        }
+        if (String(url).endsWith("/renewed/2")) {
+          if (++renewedPuts === 1) throw new TypeError("connection reset");
+          if (renewedPuts <= (fast ? 5 : 2)) return new Response(null, { status: 503 });
+        }
+        storage.push(part);
+        if (storage.length === 1) {
+          if (!fast) clock.mockReturnValue(started + (sleep ? sleepMs : 120_000));
+          if (revoked) rejectArenaSession("fixture-a");
+          else {
+            clearArenaCredentials();
+            login("b");
+            next = issueRuntimeCapability();
+            if (knownExpiry) {
+              // B's engine sees A's keyed job while A's committed part is still in flight.
+              const duplicate = await fetch(address + "/api/research/snapshots", {
+                method: "POST",
+                headers: {
+                  Authorization: "Bearer " + next.token,
+                  "Content-Type": "application/json",
+                  "x-research-battle": "fixture",
+                  "x-research-battle-signature": "fixture",
+                },
+                body: JSON.stringify({
+                  action: "begin",
+                  bytes: data.length,
+                  sha256: createHash("sha256").update(data).digest("hex"),
+                }),
+              });
+              duplicateStatus = duplicate.status;
+              await duplicate.body?.cancel();
+            }
+          }
+        }
+        return new Response(null, { headers: { etag: "stored-" + storage.length } });
+      }
+      function renewPart(init?: RequestInit) {
+        calls.push("renewPart");
+        if (fast)
+          expect(Math.abs(JSON.parse(String(init?.body)).time - started)).toBeLessThan(60_000);
+        if (++renewals === 1) {
+          if (sleep) {
+            expect(JSON.parse(String(init?.body)).time).toBeLessThan(started + 60_000);
+            return Response.json(
+              {
+                code: "renewal_clock_skew",
+                serverTime: new Date(started + sleepMs).toISOString(),
+              },
+              { status: 403 },
+            );
+          }
+          return new Response(null, { status: 502 });
+        }
+        if (sleep)
+          expect(Math.abs(JSON.parse(String(init?.body)).time - started - sleepMs)).toBeLessThan(
+            60_000,
+          );
+        expect(new Headers(init?.headers).has("authorization")).toBe(false);
+        return Response.json({
+          urls: [{ partNumber: 2, bytes: 4, url: endpoint + "/renewed/2" }],
+        });
+      }
+      const execute = vi.fn<typeof fetch>(async (url, init) => {
+        if (String(url).startsWith(endpoint)) return storePart(String(url), init);
+        const headers = new Headers(init?.headers);
+        if (headers.has("x-research-renewal")) return renewPart(init);
+        if (headers.has("x-research-battle"))
+          return Response.json({ status: "uploading", captureID, partBytes: 5, parts: [] });
+        expect(headers.get("authorization")).toBe("Bearer fixture-a");
+        const body = JSON.parse(
+          init?.body instanceof ArrayBuffer
+            ? Buffer.from(init.body).toString()
+            : String(init?.body),
+        );
+        calls.push(body.action);
+        if (body.action === "begin")
+          return Response.json({ status: "uploading", captureID, partBytes: 5, parts: [] });
+        if (body.action === "sign" && refused) {
+          refused = false;
+          return Response.json(
+            { error: "private diagnostic", code: "verification_failed" },
+            { status: 422 },
+          );
+        }
+        if (body.action === "sign")
+          return Response.json({
+            ...(knownExpiry || fast || sleep
+              ? { expiresAt: new Date(started + 60_000).toISOString() }
+              : {}),
+            urls: [
+              { partNumber: 1, bytes: 5, url: endpoint + "/part/1" },
+              { partNumber: 2, bytes: 4, url: endpoint + "/part/2" },
+            ],
+          });
+        if (body.action === "finishWhenStored")
+          return Response.json({
+            accepted: true,
+            ...(fast || sleep
+              ? {
+                  serverTime: new Date(started).toISOString(),
+                  renewUntil: new Date(started + (sleep ? 2 * sleepMs : 60_000)).toISOString(),
+                }
+              : {}),
+          });
+        throw new Error("Unexpected cloud request");
+      });
+      const app = express();
+      app.use(
+        "/api/arena-runtime",
+        createArenaRuntimeRouter({
+          logger: { warn },
+          appVersion: "test",
+          snapshotDirectory: dir,
+          snapshotStorageEndpoint: endpoint,
+          fetchImpl: execute,
+        }),
+      );
+      const daemon = createServer(app);
+      await new Promise<void>((resolve) => daemon.listen(0, "127.0.0.1", resolve));
+      const address =
+        "http://127.0.0.1:" + (daemon.address() as AddressInfo).port + "/api/arena-runtime";
+      const send = (runtime: HostedArenaCredentials, route: string, body: object) =>
+        fetch(address + route, {
+          method: "POST",
+          headers: { Authorization: "Bearer " + runtime.token, "Content-Type": "application/json" },
+          body: JSON.stringify(body),
+        });
+      try {
+        const owner = issueRuntimeCapability();
+        expect(
+          (
+            await send(owner, "/api/research/snapshots", {
+              action: "begin",
+              bytes: data.length,
+              sha256: createHash("sha256").update(data).digest("hex"),
+            })
+          ).ok,
+        ).toBe(true);
+        const plan = { captureID, file, rate: 0 };
+        const rejected = await send(owner, "/snapshot-storage-transfer", plan);
+        expect(rejected.status).toBe(422);
+        expect(await rejected.json()).toEqual({
+          error: "Storage transfer did not finish",
+          code: "verification_failed",
+        });
+        await send(owner, "/api/research/snapshots", {
+          action: "begin",
+          bytes: data.length,
+          sha256: createHash("sha256").update(data).digest("hex"),
+        });
+        expect(await (await send(owner, "/snapshot-storage-transfer", plan)).json()).toHaveLength(
+          1,
+        );
+        await vi.waitFor(() => expect(storage).toHaveLength(2), { timeout: fast ? 20_000 : 6000 });
+        expect(Buffer.concat(storage)).toEqual(data);
+        expect(calls).toEqual([
+          "begin",
+          "sign",
+          "begin",
+          "sign",
+          "finishWhenStored",
+          "renewPart",
+          "renewPart",
+        ]);
+        if (knownExpiry) expect(duplicateStatus).toBe(503);
+        expect(stalePuts).toBe(knownExpiry ? 0 : 1);
+        expect(renewedPuts).toBe(fast ? 6 : 3);
+        expect((await send(owner, "/snapshot-storage-transfer", plan)).status).toBe(401);
+        if (!revoked) expect((await send(next, "/snapshot-storage-transfer", plan)).ok).toBe(false);
+      } finally {
+        clock.mockRestore();
+        await new Promise<void>((resolve) => daemon.close(() => resolve()));
+        await rm(dir, { recursive: true, force: true });
+      }
+    },
+    25_000,
+  );
+
+  it("finishes a committed upload after the app quits with another account signed in", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "arena-transfer-"));
+    await mkdir(join(dir, "staging"));
+    const file = join(dir, "staging", "fixture");
+    const data = Buffer.from("firstlast");
+    await writeFile(file, data);
+    const captureID = "e".repeat(64);
+    const endpoint = "http://127.0.0.1:4566";
+    const origin = "http://127.0.0.1:8790";
+    const login = (account: string) =>
+      installArenaCredentials({
+        mode: "hosted",
+        token: "fixture-" + account,
+        controlPlaneUrl: origin,
+        researchAccountID: account,
+        researchPartition: account,
+      });
+    const stored: string[] = [];
+    let renewalKey = "";
+    // The first daemon: account A commits the upload, then B signs in and the app quits during part 2.
+    const first = vi.fn<typeof fetch>(async (url, init) => {
+      if (String(url).startsWith(endpoint)) {
+        if (String(url).endsWith("/part/2")) return new Promise<Response>(() => {});
+        stored.push("1:" + Buffer.from(init?.body as Uint8Array).toString());
+        clearArenaCredentials();
+        login("b");
+        return new Response(null, { headers: { etag: "stored-1" } });
+      }
+      const body = JSON.parse(Buffer.from(init?.body as ArrayBuffer).toString());
+      if (body.action === "begin")
+        return Response.json({ status: "uploading", captureID, partBytes: 5, parts: [] });
+      if (body.action === "sign")
+        return Response.json({
+          urls: [
+            { partNumber: 1, bytes: 5, url: endpoint + "/part/1" },
+            { partNumber: 2, bytes: 4, url: endpoint + "/part/2" },
+          ],
+        });
+      if (body.action === "finishWhenStored") {
+        renewalKey = body.renewal.key;
+        return Response.json({
+          accepted: true,
+          serverTime: new Date().toISOString(),
+          renewUntil: new Date(Date.now() + 3_600_000).toISOString(),
+        });
+      }
+      throw new Error("Unexpected cloud request");
+    });
+    const daemon = (execute: typeof fetch) => {
+      const app = express();
+      app.use(
+        "/api/arena-runtime",
+        createArenaRuntimeRouter({
+          logger: { warn },
+          appVersion: "test",
+          snapshotDirectory: dir,
+          snapshotStorageEndpoint: endpoint,
+          fetchImpl: execute,
+        }),
+      );
+      return app;
+    };
+    const firstDaemon = createServer(daemon(first));
+    await new Promise<void>((resolve) => firstDaemon.listen(0, "127.0.0.1", resolve));
+    const address =
+      "http://127.0.0.1:" + (firstDaemon.address() as AddressInfo).port + "/api/arena-runtime";
+    const records = join(dir, "detached-uploads");
+    try {
+      login("a");
+      const owner = issueRuntimeCapability();
+      const send = (route: string, body: object) =>
+        fetch(address + route, {
+          method: "POST",
+          headers: { Authorization: "Bearer " + owner.token, "Content-Type": "application/json" },
+          body: JSON.stringify(body),
+        });
+      await send("/api/research/snapshots", {
+        action: "begin",
+        bytes: data.length,
+        sha256: createHash("sha256").update(data).digest("hex"),
+      });
+      await send("/snapshot-storage-transfer", { captureID, file, rate: 0 });
+      await vi.waitFor(async () => {
+        const [name] = await readdir(records);
+        expect(JSON.parse(await readFile(join(records, name!), "utf8")).stored).toEqual([1]);
+      });
+      const [name] = await readdir(records);
+      expect((await stat(join(records, name!))).mode & 0o777).toBe(0o600);
+    } finally {
+      await new Promise<void>((resolve) => firstDaemon.close(() => resolve()));
+    }
+    // The restarted daemon has no session at all. It renews part 2 with the saved key.
+    clearArenaCredentials();
+    const cloud: string[] = [];
+    const second = vi.fn<typeof fetch>(async (url, init) => {
+      expect(new Headers(init?.headers).has("authorization")).toBe(false);
+      if (String(url).startsWith(endpoint)) {
+        stored.push("2:" + Buffer.from(init?.body as Uint8Array).toString());
+        return new Response(null, { headers: { etag: "stored-2" } });
+      }
+      const body = JSON.parse(String(init?.body));
+      cloud.push(body.action);
+      const message = JSON.stringify([
+        "agent-duel.renew-part.v1",
+        captureID,
+        body.partNumber,
+        body.time,
+      ]);
+      expect(body.key).toBe(renewalKey);
+      expect(
+        verifySignature(
+          null,
+          Buffer.from(message),
+          createPublicKey({ key: Buffer.from(body.key, "base64"), format: "der", type: "spki" }),
+          Buffer.from(body.signature, "base64"),
+        ),
+      ).toBe(true);
+      return Response.json({ urls: [{ partNumber: 2, bytes: 4, url: endpoint + "/renewed/2" }] });
+    });
+    try {
+      // A direct upload already owns the desktop's storage slot when the daemon resumes.
+      const { DatabaseSync } = await import("node:sqlite");
+      const lock = new DatabaseSync(join(dir, "storage-lock.sqlite"));
+      try {
+        lock.exec("BEGIN IMMEDIATE");
+        daemon(second);
+        await vi.waitFor(() => expect(cloud).toEqual(["renewPart"]));
+        expect(stored).toEqual(["1:first"]);
+      } finally {
+        lock.close();
+      }
+      await vi.waitFor(async () => expect(await readdir(records)).toEqual([]));
+      expect(stored).toEqual(["1:first", "2:last"]);
+      expect(cloud).toEqual(["renewPart"]);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
   it("rejects the session only when the control plane's session route refuses it too", async () => {
     installArenaCredentials({
       mode: "hosted",
@@ -616,6 +984,47 @@ describe("Arena runtime proxy", () => {
     const [url, init] = upstream.mock.calls[0]!;
     expect(url).toBe("https://control.agentduel.test/api/arena/metadata");
     expect(new Headers(init?.headers).get("authorization")).toBe("Bearer account-session-token");
+  });
+
+  it("sends a battle-signed research request without the account session, also after the session was refused", async () => {
+    installArenaCredentials({
+      mode: "hosted",
+      researchPartition: "test-research-partition",
+      researchAccountID: "test-account",
+      token: "account-session-token",
+      controlPlaneUrl: "https://control.agentduel.test",
+    });
+    const runtime = issueRuntimeCapability();
+    rejectArenaSession("account-session-token");
+    upstream.mockImplementation(async () => Response.json({ received: 1, stored: 1 }));
+    const body = JSON.stringify({ version: 1, sourceID: "source", records: [] });
+    const send = (path: string, headers: Record<string, string>) =>
+      fetch(`${baseUrl}/api/arena-runtime${path}`, {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${runtime.token}`,
+          "Content-Type": "application/json",
+          ...headers,
+        },
+        body,
+      });
+    const battle = { "x-research-battle": "claim", "x-research-battle-signature": "signature" };
+
+    for (const path of ["/api/research", "/api/research/snapshots"]) {
+      const response = await send(path, battle);
+      expect(response.status).toBe(200);
+      const [url, init] = upstream.mock.calls.at(-1)!;
+      expect(url).toBe(`https://control.agentduel.test${path}`);
+      const forwarded = new Headers(init?.headers);
+      expect(forwarded.get("authorization")).toBeNull();
+      expect(forwarded.get("x-research-battle")).toBe("claim");
+      expect(forwarded.get("x-research-battle-signature")).toBe("signature");
+      expect(Buffer.from(init?.body as ArrayBuffer).toString()).toBe(body);
+    }
+    // The battle headers open no other route, and an unsigned request still needs the session.
+    expect((await send("/api/arena/metadata", battle)).status).toBe(401);
+    expect((await send("/api/research", {})).status).toBe(401);
+    expect(upstream).toHaveBeenCalledTimes(2);
   });
 
   it("forwards a web search to the control plane's web search route", async () => {

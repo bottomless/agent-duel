@@ -357,3 +357,79 @@ it("loads a fork's own winners after the turns it copied, whose indexes they rep
   );
   expect(calls).toEqual(["copied", "own-0", "own-1"]);
 });
+
+it("loads the next winner after a rewind took earlier ones out of the history", async () => {
+  const owner = {};
+  const calls: string[] = [];
+  const load = (name: string, state: ReturnType<typeof snapshot>) =>
+    hydrateArenaWinner(
+      owner,
+      state,
+      async () => {
+        calls.push(name);
+      },
+      WAIT,
+    );
+  await load("three", snapshot(3));
+  // Back to the first battle: its winner is still in the chat.
+  await load("rewound", snapshot(1));
+  await load("next", snapshot(0, [turn("turn-1", 0), turn("next", 3)]));
+  expect(calls).toEqual(["three", "next"]);
+  // Back to the first message, which leaves no winner at all.
+  await load("empty", snapshot(0));
+  await load("last", snapshot(0, [turn("last", 4)]));
+  expect(calls).toEqual(["three", "next", "last"]);
+  // A snapshot read before a rewind can arrive late. Its winner was in the chat already.
+  await load("late", snapshot(3));
+  await load("last again", snapshot(0, [turn("last", 4)]));
+  expect(calls).toEqual(["three", "next", "last"]);
+});
+
+it("lets the winner after a rewind take over from a rewound one that never settles", async () => {
+  const owner = {};
+  const calls: string[] = [];
+  let stuckSignal: AbortSignal | undefined;
+  void hydrateArenaWinner(
+    owner,
+    snapshot(2),
+    (signal) => {
+      stuckSignal = signal;
+      return new Promise<void>(() => {});
+    },
+    10,
+  );
+  await hydrateArenaWinner(
+    owner,
+    snapshot(0, [turn("next", 2)]),
+    async () => {
+      calls.push("next");
+    },
+    10,
+  );
+  expect(calls).toEqual(["next"]);
+  expect(stuckSignal?.aborted).toBe(true);
+});
+
+it("does not let a late snapshot from before a rewind stop the next winner's load", async () => {
+  const owner = {};
+  await hydrateArenaWinner(owner, snapshot(2), async () => {}, 10);
+  let finish = () => {};
+  const pending = new Promise<void>((resolve) => {
+    finish = resolve;
+  });
+  let nextSignal: AbortSignal | undefined;
+  const next = hydrateArenaWinner(
+    owner,
+    snapshot(0, [turn("next", 2)]),
+    async (signal) => {
+      nextSignal = signal;
+      await pending;
+    },
+    10,
+  );
+  const late = hydrateArenaWinner(owner, snapshot(2), async () => {}, 10);
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  expect(nextSignal?.aborted).toBe(false);
+  finish();
+  await Promise.all([next, late]);
+});

@@ -3,6 +3,7 @@ import { realpathSync } from "node:fs"
 import { Permission } from "@opencode/schema/permission"
 import { Global } from "@opencode/util/global"
 import { DIRECTORY as SHELL_OUTPUT } from "@opencode/core/shell"
+import { scratchDirectory } from "../contestant"
 
 const GLOB_SUFFIX = path.sep + "*"
 
@@ -82,7 +83,7 @@ export function permissionRules(source: Parameters<typeof contestantPermissions>
 }
 
 export function previewEnvironment(sessionID: string, preview: Readonly<Record<string, string | undefined>> = {}) {
-  const tmp = contestantTmp(sessionID)
+  const tmp = scratchDirectory(sessionID)
   return {
     ...preview,
     TMPDIR: tmp,

@@ -2,6 +2,7 @@ import { $ } from "bun"
 import { describe, expect } from "bun:test"
 import fs from "fs/promises"
 import path from "path"
+import { pathToFileURL } from "node:url"
 import { Cause, Effect, Exit, Layer } from "effect"
 import { LayerNode } from "@opencode/util/effect/layer-node"
 import { FSUtil } from "@opencode/util/fs-util"
@@ -60,6 +61,14 @@ import {
   unrecoverablePublicEdits,
   unresolvedConflictPaths,
 } from "../../src/arena/git"
+import {
+  clearPushReceipt,
+  contestantGitEnvironment,
+  originTarget,
+  publishWinner,
+  readPushProposal,
+  requestedWinnerPr,
+} from "../../src/arena/winner-push"
 import { decideRef, type BranchAction } from "../../src/arena/branch-review"
 import { prepareEvidence } from "../../src/arena/comparison-evidence"
 import { Git } from "../../src/git"
@@ -3257,8 +3266,7 @@ describe("ArenaGit", () => {
     }),
   )
 
-  // A copied host already holds the canonical's origin, so the mirror compares before it writes.
-  it.live("writes only the origin settings a host lacks, and leaves a matching host's config untouched", () =>
+  it.live("keeps origin fetchable and refuses contestant pushes across repeated setup", () =>
     Effect.gen(function* () {
       const canonical = yield* scopedTmpdir({ git: true })
       const hostDir = yield* scopedTmpdir()
@@ -3268,7 +3276,9 @@ describe("ArenaGit", () => {
           Effect.map((text) => text.trim()),
         )
       yield* Effect.promise(() => $`git commit --allow-empty -m base`.cwd(canonical.path).quiet())
-      yield* Effect.promise(() => $`git remote add origin https://example.invalid/new.git`.cwd(canonical.path).quiet())
+      const remote = `${hostDir.path}/remote.git`
+      yield* Effect.promise(() => $`git clone --bare ${canonical.path} ${remote}`.quiet())
+      yield* Effect.promise(() => $`git remote add origin ${remote}`.cwd(canonical.path).quiet())
       yield* Effect.promise(() => $`git config --add remote.origin.fetch ${"+refs/tags/*:refs/tags/*"}`.cwd(canonical.path).quiet())
       yield* Effect.promise(() => $`git config remote.origin.pushurl https://example.invalid/push.git`.cwd(canonical.path).quiet())
       yield* Effect.promise(() => $`git init --bare --quiet ${host}`.quiet())
@@ -3276,35 +3286,235 @@ describe("ArenaGit", () => {
       // A host whose origin is stale in every key.
       yield* Effect.promise(() => $`git config remote.origin.url https://example.invalid/old.git`.cwd(host).quiet())
       yield* Effect.promise(() => $`git config remote.origin.fetch +refs/heads/main:refs/remotes/origin/main`.cwd(host).quiet())
-      yield* Effect.promise(() => $`git config remote.origin.pushurl https://example.invalid/old-push.git`.cwd(host).quiet())
+      yield* Effect.promise(() => $`git config --add remote.origin.pushurl ${remote}`.cwd(host).quiet())
+      yield* Effect.promise(() => $`git config --add remote.origin.pushurl https://example.invalid/old-push.git`.cwd(host).quiet())
 
       expect((yield* mirrorCanonicalRefs({ canonical: canonical.path, host })).origin).toBe(true)
-      expect(yield* config(host, "--get-all remote.origin.url")).toBe("https://example.invalid/new.git")
+      expect(yield* config(host, "--get-all remote.origin.url")).toBe(remote)
       expect(yield* config(host, "--get-all remote.origin.fetch")).toBe(
         "+refs/heads/*:refs/remotes/origin/*\n+refs/tags/*:refs/tags/*",
       )
-      expect(yield* config(host, "--get-all remote.origin.pushurl")).toBe("https://example.invalid/push.git")
+      const disabled = pathToFileURL(path.join(host, "HEAD", "push-disabled-during-battle")).href
+      expect(yield* config(host, "--get-all remote.origin.pushurl")).toBe(disabled)
+      expect(yield* config(canonical.path, "--get-all remote.origin.pushurl")).toBe("https://example.invalid/push.git")
+      yield* Effect.promise(() => $`git fetch origin`.cwd(host).quiet())
+      const push = yield* Effect.promise(() => $`git push origin FETCH_HEAD:refs/heads/contestant`.cwd(host).quiet().nothrow())
+      expect(push.exitCode).not.toBe(0)
+      expect(push.stderr.toString()).toContain("push-disabled-during-battle")
+      const refs = yield* Effect.promise(() => $`git for-each-ref --format="%(refname)" refs/heads/contestant`.cwd(remote).quiet().text())
+      expect(refs).toBe("")
 
       // Nothing differs now, so nothing is written.
       const before = (yield* Effect.promise(() => fs.stat(`${host}/config`))).mtimeMs
       yield* mirrorCanonicalRefs({ canonical: canonical.path, host })
       expect((yield* Effect.promise(() => fs.stat(`${host}/config`))).mtimeMs).toBe(before)
 
-      // A push url the canonical dropped goes from the host too.
+      // Git would fall back to the fetch URL without an explicit contestant push URL.
       yield* Effect.promise(() => $`git config --unset remote.origin.pushurl`.cwd(canonical.path).quiet())
       yield* mirrorCanonicalRefs({ canonical: canonical.path, host })
-      expect(yield* config(host, "--get-all remote.origin.pushurl")).toBe("")
-      expect(yield* config(host, "--get-all remote.origin.url")).toBe("https://example.invalid/new.git")
+      expect(yield* config(host, "--get-all remote.origin.pushurl")).toBe(disabled)
+      expect(yield* config(host, "--get-all remote.origin.url")).toBe(remote)
 
-      // A host holding a second url is written, and git refuses that as it always did, rather
-      // than the mirror leaving the extra url for a contestant's push.
-      yield* Effect.promise(() => $`git config --add remote.origin.url https://example.invalid/new.git`.cwd(host).quiet())
+      // Preserve the existing refusal for ambiguous fetch URLs.
+      yield* Effect.promise(() => $`git config --add remote.origin.url ${remote}`.cwd(host).quiet())
       const refused = yield* Effect.exit(mirrorCanonicalRefs({ canonical: canonical.path, host }))
       expect(Exit.isFailure(refused)).toBe(true)
     }),
   )
 
-  it.live("mirrors no origin from a canonical without one and leaves the host's alone", () =>
+  it.live("publishes only a verified contestant commit to its recorded origin branch", () =>
+    Effect.gen(function* () {
+      const canonical = (yield* scopedTmpdir({ git: true })).path
+      const tmp = (yield* scopedTmpdir()).path
+      const remote = path.join(tmp, "remote.git")
+      const worktree = path.join(tmp, "contestant worktree")
+      yield* Effect.promise(() => $`git clone --bare ${canonical} ${remote}`.quiet())
+      yield* Effect.promise(() => $`git remote add origin ${remote}`.cwd(canonical).quiet())
+      yield* Effect.promise(() => $`git commit --allow-empty -m winner`.cwd(canonical).quiet())
+      yield* Effect.promise(() => $`git clone ${canonical} ${worktree}`.quiet())
+      const target = yield* originTarget(canonical)
+      const tip = (yield* Effect.promise(() => $`git rev-parse HEAD`.cwd(canonical).quiet().text())).trim()
+      const disabled = pathToFileURL(path.join(worktree, ".git", "HEAD", "push-disabled-during-battle")).href
+      yield* Effect.promise(() => $`git config remote.origin.pushurl ${disabled}`.cwd(worktree).quiet())
+      yield* Effect.promise(() =>
+        $`git config arena.originPushFingerprint ${target!.fingerprint}`.cwd(worktree).quiet(),
+      )
+      const shellEnv = { ...process.env }
+      if (process.platform === "win32") {
+        shellEnv.BASH_ENV = path.join(tmp, "user bash startup").replaceAll("\\", "/")
+        yield* Effect.promise(() => fs.writeFile(shellEnv.BASH_ENV!, "export ARENA_TEST_SOURCED=yes\n"))
+      }
+      const env = yield* Effect.promise(() => contestantGitEnvironment(tmp, worktree, shellEnv))
+      if (env.ARENA_GIT_BASH) {
+        const startup = yield* Effect.promise(() =>
+          $`${env.ARENA_GIT_BASH} -c ${'echo "$ARENA_TEST_SOURCED"; type -P git'}`
+            .env({ ...shellEnv, ...env }).cwd(worktree).quiet().text(),
+        )
+        expect(startup.trim().split(/\r?\n/)[0]).toBe("yes")
+        expect(startup).toContain("arena-git-")
+      }
+      expect(env.PATH?.split(path.delimiter).slice(1).join(path.delimiter)).toBe(process.env.PATH)
+      const nested = yield* Effect.promise(() => contestantGitEnvironment(tmp, worktree, { ...process.env, ...env }))
+      expect(nested.ARENA_REAL_GIT).toBe(env.ARENA_REAL_GIT)
+      expect(nested.PATH).toBe(env.PATH)
+      for (const args of [
+        ["pr", "create"],
+        ["pr", "new"],
+        ["--repo", "example/notes", "pr", "create"],
+        ["api", "-X", "POST", "repos/example/notes/pulls"],
+      ]) {
+        const refused = yield* Effect.promise(() =>
+          $`${env.ARENA_GIT_BASH ?? "sh"} -c ${'gh "$@"'} sh ${args}`
+            .env({ ...process.env, ...env })
+            .cwd(worktree)
+            .quiet()
+            .nothrow(),
+        )
+        expect(refused.exitCode).toBe(1)
+        expect(refused.stderr.toString()).toContain("Pull request creation is disabled during a battle")
+        expect(refused.stderr.toString()).toContain("Do not retry this request.")
+      }
+      const push = (args: string[]) =>
+        Effect.promise(() =>
+          $`${env.ARENA_GIT_BASH ?? "sh"} -c ${'git push "$@"'} sh ${args}`
+            .env({ ...process.env, ...env })
+            .cwd(worktree)
+            .quiet()
+            .nothrow(),
+        )
+      for (const args of [
+        [remote, "HEAD:fixture"],
+        ["--force", "origin", "HEAD:fixture"],
+        ["--dry-run", "origin", "HEAD:fixture"],
+        ["origin", "HEAD:fixture", ":other"],
+        ["origin", ":fixture"],
+        ["origin", "HEAD:refs/tags/test"],
+      ]) {
+        const refusal = yield* push(args)
+        expect(refusal.exitCode).not.toBe(0)
+        expect(refusal.stderr.toString()).toContain("Remote writes are disabled")
+      }
+      expect(yield* readPushProposal(tmp, worktree, tip)).toBeNull()
+      yield* Effect.promise(() =>
+        $`git config remote.origin.push refs/heads/main:refs/heads/different`.cwd(worktree).quiet(),
+      )
+      yield* push(["origin", "HEAD"])
+      expect(yield* readPushProposal(tmp, worktree, tip)).toBeNull()
+      yield* Effect.promise(() => $`git config --unset-all remote.origin.push`.cwd(worktree).quiet())
+      const branch = (yield* Effect.promise(() => $`git symbolic-ref HEAD`.cwd(worktree).quiet().text()))
+        .trim()
+        .slice("refs/heads/".length)
+      yield* Effect.promise(() => $`git tag ${branch}`.cwd(worktree).quiet())
+      const attemptedHead = yield* push(["origin", "HEAD"])
+      expect(attemptedHead.stderr.toString()).toContain("Arena recorded this attempt")
+      expect((yield* readPushProposal(tmp, worktree, tip))?.branch).toBe(branch)
+      yield* Effect.promise(() => clearPushReceipt(tmp))
+      expect(yield* readPushProposal(tmp, worktree, tip)).toBeNull()
+      const blocked = yield* push(["origin", "HEAD:fixture"])
+      expect(blocked.stderr.toString()).toContain("Remote writes are disabled")
+      expect(blocked.stderr.toString()).toContain("Do not retry this push.")
+      expect(blocked.exitCode).not.toBe(0)
+      if (process.platform === "win32") {
+        // A native caller can pass quoting and shell metacharacters as ordinary data.
+        const value = 'spaces & %PATH% "quoted" trailing\\'
+        const launcher = path.join(env.PATH!.split(path.delimiter)[0], "git.exe")
+        const passthrough = Bun.spawnSync([launcher, "-c", "arena.argument=" + value, "config", "--get", "arena.argument"], {
+          cwd: worktree,
+          env: { ...process.env, ...env },
+        })
+        expect(passthrough.exitCode).toBe(0)
+        expect(passthrough.stdout.toString().trimEnd()).toBe(value)
+        for (const shell of [
+          ["cmd.exe", "/d", "/c", "git push origin HEAD:fixture"],
+          ["powershell.exe", "-NoProfile", "-Command", "git push origin HEAD:fixture; exit $LASTEXITCODE"],
+        ]) {
+          yield* Effect.promise(() => clearPushReceipt(tmp))
+          const attempt = yield* Effect.promise(() =>
+            $`${shell}`.env({ ...process.env, ...env }).cwd(worktree).quiet().nothrow(),
+          )
+          expect(attempt.exitCode).not.toBe(0)
+          expect(attempt.stderr.toString()).toContain("Arena recorded this attempt")
+          expect((yield* readPushProposal(tmp, worktree, tip))?.branch).toBe("fixture")
+        }
+      }
+      const proposal = yield* readPushProposal(tmp, worktree, tip)
+      expect(proposal).toMatchObject({ commit: tip, branch: "fixture" })
+      expect(yield* readPushProposal(tmp, worktree, "stale")).toBeNull()
+      expect((yield* publishWinner(canonical, proposal!, "stale")).state).toBe("failed")
+      expect((yield* publishWinner(canonical, { ...proposal!, origin: "changed" }, tip)).state).toBe("failed")
+      const fixtureTip = () =>
+        Effect.promise(() => $`git rev-parse --verify refs/heads/fixture`.cwd(remote).quiet().nothrow())
+      expect((yield* fixtureTip()).exitCode).not.toBe(0)
+      const interrupted = yield* publishWinner(canonical, proposal!, tip, false, 0)
+      expect(interrupted.state).toBe("unknown")
+      expect((yield* publishWinner(canonical, proposal!, tip, true)).state).toBe("published")
+      expect((yield* fixtureTip()).stdout.toString().trim()).toBe(tip)
+      expect((yield* Effect.promise(() => $`git rev-parse origin/fixture`.cwd(canonical).quiet().text())).trim()).toBe(
+        tip,
+      )
+      // Another developer advanced this branch. Publishing the older winner must preserve it.
+      const newer = (yield* Effect.promise(() =>
+        $`git commit-tree HEAD^{tree} -p HEAD -m newer`.cwd(canonical).quiet().text(),
+      )).trim()
+      yield* Effect.promise(() => $`git push origin ${newer + ":refs/heads/fixture"}`.cwd(canonical).quiet())
+      expect((yield* publishWinner(canonical, proposal!, tip)).state).toBe("failed")
+      expect((yield* fixtureTip()).stdout.toString().trim()).toBe(newer)
+      yield* push(["--atomic", "origin", "HEAD:fixture", "HEAD:another"])
+      yield* push(["origin", "HEAD:another"])
+      const batch = yield* readPushProposal(tmp, worktree, tip)
+      expect(batch?.branches).toEqual(["fixture", "another"])
+      expect(batch?.actions).toEqual([
+        { args: ["origin", "HEAD:fixture"], branches: ["fixture"] },
+        { args: ["--atomic", "origin", "HEAD:fixture", "HEAD:another"], branches: ["fixture", "another"] },
+        { args: ["origin", "HEAD:another"], branches: ["another"] },
+      ])
+      expect((yield* publishWinner(canonical, batch!, tip)).state).toBe("failed")
+      const another = yield* Effect.promise(() => $`git show-ref --verify --quiet refs/heads/another`.cwd(remote).nothrow().quiet())
+      expect(another.exitCode).not.toBe(0)
+      yield* Effect.promise(() => clearPushReceipt(tmp))
+      yield* push(["origin", "HEAD:docs/notes"])
+      yield* push(["origin", "HEAD:release/notes"])
+      const valid = yield* readPushProposal(tmp, worktree, tip)
+      expect((yield* publishWinner(canonical, valid!, tip))).toMatchObject({ state: "published", branches: ["docs/notes", "release/notes"] })
+      for (const ref of ["docs/notes", "release/notes"]) {
+        expect((yield* Effect.promise(() => $`git rev-parse ${ref}`.cwd(remote).quiet().text())).trim()).toBe(tip)
+      }
+      // Being able to open a PR must never add it to a push-only request.
+      yield* Effect.promise(() => $`git remote set-url origin https://github.com/example/notes.git`.cwd(canonical).quiet())
+      const ghOrigin = yield* originTarget(canonical)
+      const recorded = { ...valid!, origin: ghOrigin!.fingerprint }
+      expect(yield* requestedWinnerPr(canonical, tmp, recorded)).toBeUndefined()
+      const pr = (args: string[]) => Effect.promise(() =>
+        $`${env.ARENA_GIT_BASH ?? "sh"} -c ${'gh "$@"'} sh ${args}`.env({ ...process.env, ...env, GH_REPO: "", GH_HOST: "github.com" }).cwd(worktree).quiet().nothrow(),
+      )
+      const args = ["pr", "create", "--head", "release/notes", "--base", "staging", "--draft", "--title", "Notes", "--body", "First line\nSecond line"]
+      expect((yield* pr(args)).exitCode).toBe(1)
+      expect(yield* requestedWinnerPr(canonical, tmp, recorded)).toEqual({
+        head: "release/notes", base: "staging", draft: true, title: "Notes", body: "First line\nSecond line",
+      })
+      expect(yield* requestedWinnerPr(canonical, tmp, { ...recorded, commit: "stale" })).toBeUndefined()
+      yield* pr(["-R", "other/repo", ...args])
+      expect(yield* requestedWinnerPr(canonical, tmp, recorded)).toBeUndefined()
+
+    }),
+  )
+
+  it.live("rejects an unrelated checkout before mirroring the contestant origin", () =>
+    Effect.gen(function* () {
+      const canonical = (yield* scopedTmpdir({ git: true })).path
+      const host = (yield* scopedTmpdir()).path
+      yield* Effect.promise(() => $`git init --bare -q ${host}`.quiet())
+      expect(Exit.isFailure(yield* Effect.exit(mirrorCanonicalRefs({ canonical, host, worktree: canonical })))).toBe(
+        true,
+      )
+      expect(
+        (yield* Effect.promise(() => $`git config --get remote.origin.pushurl`.cwd(canonical).quiet().nothrow()))
+          .exitCode,
+      ).toBe(1)
+    }),
+  )
+
+  it.live("preserves a stale host fetch URL and disables its push when the canonical has no origin", () =>
     Effect.gen(function* () {
       const canonical = yield* scopedTmpdir({ git: true })
       const hostDir = yield* scopedTmpdir()
@@ -3317,6 +3527,9 @@ describe("ArenaGit", () => {
       expect((yield* mirrorCanonicalRefs({ canonical: canonical.path, host })).origin).toBe(false)
       expect((yield* Effect.promise(() => $`git config --get remote.origin.url`.cwd(host).quiet().text())).trim()).toBe(
         "https://example.invalid/kept.git",
+      )
+      expect((yield* Effect.promise(() => $`git remote get-url --push --all origin`.cwd(host).quiet().text())).trim()).toBe(
+        pathToFileURL(path.join(host, "HEAD", "push-disabled-during-battle")).href,
       )
     }),
   )
@@ -6087,6 +6300,255 @@ describe("ArenaGit contestant worktree sync", () => {
       expect(check.exitCode).toBe(0)
     }),
   )
+})
+
+/**
+ * A winner that takes ignore rules away makes Git list the developer's ignored files as new, right
+ * after the apply. They are not part of the result, so they must not make the vote fail.
+ */
+describe("ArenaGit apply of a winner that stops ignoring files", () => {
+  const safetyRef = "refs/battles/unignore/public-safety"
+  const sh = (cwd: string, command: string) =>
+    Effect.promise(() => $`sh -c ${command}`.cwd(cwd).quiet().text()).pipe(Effect.map((text) => text.trim()))
+
+  /**
+   * `web` has its own .gitignore and the root one ignores `out` and logs. Both checkouts hold the
+   * ignored files, as a contestant's copy does. `during` runs in the developer's after the start.
+   */
+  const battle = (winner: string, during = "true", setup = "true") =>
+    Effect.gen(function* () {
+      const root = (yield* scopedTmpdir({ git: true })).path
+      const candidate = (yield* scopedTmpdir()).path
+      // A global excludes file commonly lists .DS_Store.
+      yield* sh(root, "git config core.excludesFile /dev/null")
+      yield* sh(
+        root,
+        `mkdir web && echo a > web/a.ts && printf 'dist/\n.env.local\n' > web/.gitignore && printf 'out/\n*.log\n' > .gitignore && echo base > shared.txt && git add -A && git commit -q -m base`,
+      )
+      yield* sh(root, setup)
+      const frozenHead = yield* sh(root, "git rev-parse HEAD")
+      yield* sh(root, `git worktree add -q --detach '${candidate}' ${frozenHead}`)
+      yield* Effect.addFinalizer(() => sh(root, `git worktree remove --force '${candidate}'`).pipe(Effect.ignore))
+      for (const checkout of [root, candidate])
+        yield* sh(
+          checkout,
+          "mkdir -p web/dist out && echo KEY=mine > web/.env.local && echo built > web/dist/app.js && echo built > out/a.js",
+        )
+      yield* sh(candidate, winner)
+      const result = yield* finalize({
+        worktree: candidate,
+        baseSHA: frozenHead,
+        permanentRef: "refs/battles/unignore/a",
+      })
+      yield* sh(root, during)
+      const promote = promoteWinnerState({
+        canonical: root,
+        frozenHead,
+        baseWorkingTree: frozenHead,
+        baseIndexTree: frozenHead,
+        resultCommit: result.finalCommit,
+        finalIndexTree: result.finalIndexTree,
+        safetyRef,
+        ...(result.agentCommit ? { checkoutAction: { action: "agent" as const, agent: result.agentCommit } } : {}),
+      })
+      return { root, promote }
+    })
+  const files = (root: string) =>
+    sh(root, "find . -path ./.git -prune -o -type f -print").pipe(Effect.map((text) => text.split("\n").sort()))
+
+  const web = ["./web/.env.local", "./web/dist/app.js"]
+  for (const scenario of [
+    {
+      name: "renames a folder with its own .gitignore",
+      winner: "mkdir frontend && mv web/a.ts web/.gitignore frontend/ && rm -rf web",
+      expected: ["./.gitignore", "./frontend/.gitignore", "./frontend/a.ts", "./out/a.js", "./shared.txt", ...web],
+    },
+    {
+      name: "deletes a folder with its own .gitignore",
+      winner: "rm -rf web",
+      expected: ["./.gitignore", "./out/a.js", "./shared.txt", ...web],
+    },
+    {
+      name: "commits the deletion of a folder with its own .gitignore",
+      winner: "rm -rf web && git add -A && git commit -q -m winner",
+      expected: ["./.gitignore", "./out/a.js", "./shared.txt", ...web],
+    },
+    {
+      name: "deletes every file Git knows",
+      winner: "rm -rf web out shared.txt .gitignore",
+      expected: ["./out/a.js", ...web],
+    },
+    {
+      name: "deletes a folder whose ignored files cannot all be read",
+      winner: "rm -rf web",
+      during: "echo secret > web/dist/secret && chmod 000 web/dist/secret",
+      expected: ["./.gitignore", "./out/a.js", "./shared.txt", "./web/dist/secret", ...web],
+    },
+    {
+      name: "stops ignoring files, and new ones appear during the battle",
+      winner: "echo 'node_modules/' > .gitignore",
+      during: "echo log > server.log && echo finder > out/.DS_Store",
+      expected: ["./.gitignore", "./out/.DS_Store", "./out/a.js", "./server.log", "./shared.txt"].concat(
+        ["./web/.gitignore", "./web/a.ts"],
+        web,
+      ),
+    },
+  ])
+    it.live(`applies a winner that ${scenario.name}`, () =>
+      Effect.gen(function* () {
+        const { root, promote } = yield* battle(scenario.winner, scenario.during)
+        expect((yield* promote).conflicts).toEqual([])
+        expect(yield* files(root)).toEqual([...scenario.expected].sort())
+        expect(yield* sh(root, "cat web/.env.local web/dist/app.js")).toBe("KEY=mine\nbuilt")
+      }),
+    )
+
+  for (const [where, folder, repository] of [
+    ["", "lib", "."],
+    [" in a folder that is a repository", "nested/lib", "nested"],
+  ] as const)
+    it.live(`applies a winner that removes a submodule${where}, and leaves its folder as a Git checkout does`, () =>
+      Effect.gen(function* () {
+        const library = (yield* scopedTmpdir({ git: true })).path
+        yield* sh(library, "echo lib > lib.txt && git add -A && git commit -q -m lib")
+        const { root, promote } = yield* battle(
+          `git rm -r -q --cached ${folder} && rm -rf ${folder} .gitmodules`,
+          "true",
+          `git -c protocol.file.allow=always submodule --quiet add '${library}' ${folder} && git commit -q -m submodule && git init -q ${repository}`,
+        )
+        expect((yield* promote).conflicts).toEqual([])
+        expect(yield* sh(root, `cat ${folder}/lib.txt && ls .gitmodules 2>/dev/null || true`)).toBe("lib")
+      }),
+    )
+
+  it.live("applies a winner that removes a submodule never checked out, with a file of the developer's in it", () =>
+    Effect.gen(function* () {
+      const library = (yield* scopedTmpdir({ git: true })).path
+      yield* sh(library, "echo lib > lib.txt && git add -A && git commit -q -m lib")
+      const { root, promote } = yield* battle(
+        "git rm -q --cached lib && rm -rf lib .gitmodules",
+        "git submodule --quiet deinit -f lib && echo mine > lib/notes.txt",
+        `git -c protocol.file.allow=always submodule --quiet add '${library}' lib && git commit -q -m submodule`,
+      )
+      expect((yield* promote).conflicts).toEqual([])
+      expect(yield* sh(root, "cat lib/notes.txt")).toBe("mine")
+    }),
+  )
+
+  it.live("applies a winner that turns a submodule into files, and leaves the ones it dropped", () =>
+    Effect.gen(function* () {
+      const library = (yield* scopedTmpdir({ git: true })).path
+      yield* sh(library, "echo kept > kept.txt && echo dropped > dropped.txt && git add -A && git commit -q -m lib")
+      const { root, promote } = yield* battle(
+        "git rm -q --cached lib && rm -rf lib .gitmodules && mkdir lib && echo changed > lib/kept.txt",
+        "true",
+        `git -c protocol.file.allow=always submodule --quiet add '${library}' lib && git commit -q -m submodule`,
+      )
+      expect((yield* promote).conflicts).toEqual([])
+      expect(yield* sh(root, "cat lib/kept.txt lib/dropped.txt")).toBe("changed\ndropped")
+    }),
+  )
+
+  /** Real Git, with `damage` run in the checkout right after the winner's files are written. */
+  const damaging = (root: string, damage: string) =>
+    Effect.gen(function* () {
+      const real = yield* Git.Service
+      const git: Git.Interface = {
+        ...real,
+        run: (args, opts) =>
+          real.run(args, opts).pipe(Effect.tap(() => (args[0] === "checkout-index" ? sh(root, damage) : Effect.void))),
+      }
+      return git
+    })
+
+  for (const [name, write] of [
+    ["a dev server writes to a folder that was ignored", "echo built > web/dist/later.js"],
+    ["a sync tool copies an ignored file", "cp web/.env.local 'web/.env 2.local'"],
+    ["another tool adds a worktree inside the project", "git worktree add -q --detach .wt/one"],
+    ["a new file appears", "echo log > other.txt"],
+  ] as const)
+    it.live(`applies a winner while ${name}`, () =>
+      Effect.gen(function* () {
+        const { root, promote } = yield* battle("rm -rf web && echo new > new.txt")
+        const git = yield* damaging(root, write)
+        expect((yield* promote.pipe(Effect.provideService(Git.Service, git))).conflicts).toEqual([])
+        expect(yield* sh(root, "cat new.txt web/.env.local")).toBe("new\nKEY=mine")
+      }),
+    )
+
+  for (const [name, damage] of [
+    ["is missing", "rm new.txt"],
+    ["has other content", "echo other > new.txt"],
+    ["lost its executable bit", "chmod 644 run.sh"],
+    ["was to be removed and is still there", "echo a > web/a.ts"],
+  ] as const)
+    it.live(`still refuses an apply where a file ${name}`, () =>
+      Effect.gen(function* () {
+        const { root, promote } = yield* battle(
+          "rm -rf web && echo new > new.txt && echo 'echo hi' > run.sh && chmod 755 run.sh",
+        )
+        const git = yield* damaging(root, damage)
+        const refused = yield* promote.pipe(Effect.provideService(Git.Service, git), Effect.flip)
+        expect((refused as OperationError).operation).toBe("verify_winner_promotion")
+      }),
+    )
+
+  it.live("still refuses an apply that left a removed file whose name isn't UTF-8", () =>
+    Effect.gen(function* () {
+      const { root, promote } = yield* battle(
+        "rm name-X.txt && echo new > new.txt",
+        "true",
+        "echo x > name-X.txt && git add -A && git commit -q -m name",
+      )
+      // macOS can't hold such a name, so Git's output reads as it does on Linux once decoded.
+      const real = yield* Git.Service
+      const git: Git.Interface = {
+        ...real,
+        run: (args, opts) =>
+          real
+            .run(args, opts)
+            .pipe(
+              Effect.map((result) => ({ ...result, text: () => result.text().replaceAll("name-X", "name-\uFFFD") })),
+            ),
+      }
+      const refused = yield* promote.pipe(Effect.provideService(Git.Service, git), Effect.flip)
+      expect((refused as OperationError).operation).toBe("verify_winner_promotion")
+    }),
+  )
+
+  it.live("never applies a winner while a file it deleted is still there, under a path too long to remove", () =>
+    Effect.gen(function* () {
+      // Git reaches the file from the checkout's root. On macOS its full path is over the system's limit.
+      const deep = Array.from({ length: 4 }, () => "d".repeat(240)).join("/")
+      const { root, promote } = yield* battle(
+        `rm -rf ${"d".repeat(240)} && echo new > new.txt`,
+        "true",
+        `mkdir -p ${deep} && echo deep > ${deep}/a.txt && git add -A && git commit -q -m deep`,
+      )
+      yield* Effect.addFinalizer(() => sh(root, `rm -rf ${"d".repeat(240)}`).pipe(Effect.ignore))
+      const applied = (yield* Effect.exit(promote))._tag === "Success"
+      expect(applied).toBe((yield* sh(root, `ls ${deep}/a.txt 2>/dev/null || true`)) === "")
+    }),
+  )
+
+  // `nested` is tracked and also a repository of its own, which Git lists by its directory alone.
+  const nested =
+    "mkdir nested && echo n > nested/n.txt && git add nested && git commit -q -m nested && git init -q nested"
+  for (const [where, during, damage] of [
+    ["in a folder that is a repository", "true", "echo n > nested/n.txt"],
+    ["in a folder the disk spells another way", "mv web Web", "echo a > web/a.ts"],
+    ["in such a repository the disk spells another way", "mv nested Nested", "echo n > nested/n.txt"],
+  ] as const)
+    it.live(`still refuses an apply that left a removed file ${where}`, () =>
+      Effect.gen(function* () {
+        const { root, promote } = yield* battle("rm -rf web nested && echo new > new.txt", during, nested)
+        const ignoresCase = yield* sh(root, "git config --bool core.ignoreCase || true")
+        if (during !== "true" && ignoresCase !== "true") return
+        const git = yield* damaging(root, damage)
+        const refused = yield* promote.pipe(Effect.provideService(Git.Service, git), Effect.flip)
+        expect((refused as OperationError).operation).toBe("verify_winner_promotion")
+      }),
+    )
 })
 
 /**

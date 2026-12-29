@@ -90,7 +90,9 @@ export function canStartBattleOnChat(chat: GuardChat): boolean {
  * "Let one agent resolve them" used to live here too, which is what the button says. Two lines
  * of prose competing with the action is what made the callout feel crowded.
  */
-export const CONFLICT_CALLOUT_DETAIL = i18n.t("arena.conflictsPause");
+export function conflictCalloutDetail(): string {
+  return i18n.t("arena.conflictsPause");
+}
 
 export function resolveConflictGuard(input: ConflictGuardInput): ConflictGuardDecision {
   const conflictKey = trunkConflictKey(input.trunkConflicts);

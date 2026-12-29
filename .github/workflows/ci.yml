@@ -67,3 +67,21 @@ jobs:
       # Include Core because Arena extends its execution hooks.
       - name: Typecheck engine, Core, and arena-service
         run: bun turbo typecheck --filter=opencode --filter=@opencode/core --filter=@agent-duel/arena-service
+
+  windows-winner-push:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.4.4"
+      - name: Install Arena dependencies
+        working-directory: arena-backend
+        run: bun install --frozen-lockfile
+      - name: Verify contestant pushes and winner publication with Git for Windows
+        working-directory: arena-backend/packages/opencode
+        run: bun test --timeout 120000 test/arena/git.test.ts -t "publishes only a verified contestant commit"
+      - name: Verify post-vote publication and recovery
+        working-directory: arena-backend/packages/opencode
+        run: bun run test ./test/arena/battle-finalize-recovery.e2e.test.ts -t "winner publication after the vote" --bail

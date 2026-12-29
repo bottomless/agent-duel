@@ -376,6 +376,48 @@ describe("ArenaDecisionPill", () => {
     });
   });
 
+  it("keeps both vote buttons neutral when a side has a push proposal", async () => {
+    const pill = (id: string) => (
+      <ArenaDecisionPill
+        serverId="server"
+        agentId="agent"
+        snapshot={awaitingVote(
+          [run({ side: "a", pushChoice: { id, branch: "main" } }), run({ side: "b" })],
+          { canTie: true, canDiscardBattle: false },
+        )}
+        onHeightChange={noop}
+      />
+    );
+    const view = render(pill("original"));
+    expect(view.queryByTestId("arena-vote-options-b")).toBeNull();
+    expect(view.queryByTestId("arena-vote-options-a")).toBeNull();
+    expect(view.getByTestId("arena-choose-a").textContent).toBe("Choose A");
+    expect(view.getByTestId("arena-choose-b").textContent).toBe("Choose B");
+    expect(view.queryByText("main")).toBeNull();
+    view.rerender(pill("replacement"));
+    fireEvent.click(view.getByTestId("arena-choose-a"));
+    expect(testMocks.actions.choose).toHaveBeenCalledWith("a", undefined);
+  });
+
+  it("forwards the hosted vote token without submitting a publication choice", async () => {
+    testMocks.hostedUrl = "https://control.test/api/arena/hosted-button/ticket";
+    const view = render(
+      <ArenaDecisionPill
+        serverId="server"
+        agentId="agent"
+        snapshot={awaitingVote(
+          [run({ side: "a", pushChoice: { id: "push-id", branch: "topic" } }), run({ side: "b" })],
+          { canTie: true, canDiscardBattle: false },
+        )}
+        onHeightChange={noop}
+      />,
+    );
+    const page = hostedPage(view, "a");
+    page.click();
+    page.submit("push-token");
+    expect(testMocks.actions.choose).toHaveBeenCalledExactlyOnceWith("a", "push-token");
+  });
+
   // The pill's pages: over a button, or waiting out of sight until one shows.
   function hostedFrames() {
     return [...document.querySelectorAll<HTMLIFrameElement>("iframe:not([data-backing])")];

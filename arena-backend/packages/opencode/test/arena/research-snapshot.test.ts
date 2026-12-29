@@ -1,8 +1,8 @@
 import { describe, expect, test } from "bun:test"
-import { createHash } from "node:crypto"
+import { createHash, randomBytes } from "node:crypto"
 import { mkdir, readFile, readdir, writeFile } from "node:fs/promises"
 import path from "node:path"
-import { gunzipSync, zstdDecompressSync } from "node:zlib"
+import { gzipSync, gunzipSync, zstdDecompressSync } from "node:zlib"
 import { connectLocalStore } from "../../src/arena/local-store"
 import { exportTreeArchive } from "../../src/arena/research-snapshot/archive"
 import { applyInIsolation, exportSidePatch } from "../../src/arena/research-snapshot/patch"
@@ -15,7 +15,7 @@ import {
   CAPACITY_TTL_MS, INITIAL_BACKGROUND_BYTES_PER_MS, SnapshotTransfer, UploadPacer, allowedUploadURL,
 } from "../../src/arena/research-snapshot/transfer"
 import {
-  baseJobID, environmentJobID, inputsJobID, sideJobID, SnapshotJobs, UPLOAD_DEMAND_LEASE_MS, uploadRank,
+  baseJobID, environmentJobID, inputsJobID, ROUND_LINK_WAIT_MS, sideJobID, SnapshotJobs, UPLOAD_DEMAND_LEASE_MS, uploadRank,
 } from "../../src/arena/research-snapshot/jobs"
 import { environmentSource, writeEnvironmentSource } from "../../src/arena/research-snapshot/environment"
 import { deniedPathMatcher, effectiveLimits, readSnapshotSettings, type EffectiveLimits } from "../../src/arena/research-snapshot/policy"
@@ -490,6 +490,191 @@ describe("research snapshot jobs", () => {
     }
   })
 
+  test("switching accounts in one chat retains the next round and stages only its repository diff", async () => {
+    const fixture = await fixtureRepository()
+    await using _project = fixture.dir
+    const first = await store({ hosted: true })
+    await using home = first.home
+    const root = fixture.root
+    const unchanged = blob(root, Buffer.alloc(256 * 1024, 42))
+    const tree = (readme: string) => mktree(root, [
+      { mode: "100644", type: "blob", name: "unchanged.bin", oid: unchanged },
+      { mode: "100644", type: "blob", name: "README.md", oid: blob(root, readme) },
+    ])
+    const previous = tree("round one winner\n")
+    const next = tree("round one winner\nround two edit\n")
+    const ref = "refs/battles/turn-2/base"
+    const commit = git(root, ["commit-tree", next, "-m", "round two"])
+    git(root, ["update-ref", ref, commit])
+    try {
+      await admit(first.local, root)
+      await first.local.turns.updateOne({ _id: "turn-1" }, { $set: { appliedSide: "a", runIDs: { a: "first-winner", b: "first-other" } } })
+      // The winning side is still queued, so the next round waits for it instead of uploading alone.
+      const winnerRef = "refs/battles/turn-1/a"
+      git(root, ["update-ref", winnerRef, git(root, ["commit-tree", previous, "-m", "round one winner"])])
+      await first.local.runs.insertOne({ _id: "first-winner", turnID: "turn-1", side: "a", finalTree: previous,
+        finalCommit: git(root, ["rev-parse", winnerRef]), permanentRef: winnerRef, refVerifiedAt: new Date() } as never)
+      first.local.snapshotJobs!.update(baseJobID("turn-1"), 1, { state: "done" })
+    } finally {
+      await first.local.close()
+    }
+
+    let skew = 0
+    const clock = () => Date.now() + skew
+    const scope = { partition: "partition-b", accountID: "account-b", destination: "http://127.0.0.1:8790", exportDelayMs: 0, now: clock }
+    const reopen = () => connectLocalStore({ directory: path.join(home.path, "arena"), researchPartition: scope.partition, researchSnapshots: scope })
+    const second = await reopen()
+    const jobs = second.snapshotJobs!
+    const actions: string[] = []
+    const transfer = new SnapshotTransfer({ url: scope.destination, token: "fixture", fetch: async (_url, init) => {
+      actions.push(JSON.parse(String(init.body)).action)
+      return Response.json({ enabled: true, inventoryVersion: 1, incrementalVersion: 1, battleLinkVersion: 1, limits, deniedPaths: [] })
+    } })
+    const directory = path.join(home.path, "snapshots")
+    const collector = new SnapshotCollector({ jobs, sourceID: second.sourceID, directory, transfer, now: clock, warn() {} })
+    try {
+      await second.turns.insertOne({ _id: "turn-2", accountId: scope.accountID, chatID: "chat-1", turnIndex: 1,
+        state: "creating", frozenBaseSHA: commit, baseSnapshot: { tree: next, permanentRef: ref } } as never)
+      for (const kind of ["repo", "inputs", "environment"] as const) expect(jobs.admitFrozen(kind, "turn-2")).toBe(true)
+      await second.runs.insertOne({ _id: "second-a", turnID: "turn-2", side: "a", finalTree: next,
+        finalCommit: commit, permanentRef: ref, refVerifiedAt: new Date() } as never)
+      await collector.flush()
+      expect(actions).toEqual(["policy"])
+      expect(jobs.forTurn("turn-2").map(j => j.state)).toEqual(Array(6).fill("waiting_for_round_link"))
+      const base = jobs.get(baseJobID("turn-2"))!
+      expect(JSON.parse(base.stagedMeta!)).toMatchObject({ previousTurnID: "turn-1", retainedBaseTree: previous, retainedEndTree: next })
+      expect(base.stagedBytes).toBeLessThan(1024)
+      expect(await applyInIsolation({ repository: { root }, baseTree: previous, patchFile: base.stagedPath!, empty: false })).toBe(next)
+      expect(await second.turns.findOne({ _id: "turn-1" })).toMatchObject({ chatID: "chat-1", appliedSide: "a" })
+      // The previous round can still finish: the recheck after five idle minutes keeps waiting for it.
+      skew = 6 * 60_000
+      await collector.flush()
+      expect(jobs.get(baseJobID("turn-2"))).toMatchObject({ state: "waiting_for_round_link", linkedRound: 1, stagedPath: base.stagedPath })
+    } finally {
+      await collector.close()
+      await second.close()
+    }
+    const resumed = await reopen()
+    try {
+      const held = resumed.snapshotJobs!.get(baseJobID("turn-2"))!
+      expect(held.state).toBe("waiting_for_round_link")
+      expect(resumed.snapshotJobs!.referencedStagingFiles().has(held.stagedPath!)).toBe(true)
+      expect(resumed.snapshotJobs!.next(Date.now() + 1000)).toBeUndefined()
+      resumed.snapshotJobs!.update(held.jobID, held.epoch, { state: "skipped" })
+      expect(resumed.snapshotJobs!.forTurn(held.turnID).filter(job => job.kind !== "base").map(job => [job.state, job.reason]))
+        .toEqual(Array(5).fill(["skipped", "base_skipped"]))
+
+    } finally {
+      await resumed.close()
+    }
+  })
+
+  test.each(["linked", "no-winner", "checkpoint", "replaced-attempt", "skipped-parent", "return-to-owner", "pending-side", "no-link", "stuck-parent"])(
+    "collects a switched battle and uploads its whole transcript (%s)", async scenario => {
+    const first = await store({ hosted: true })
+    await using home = first.home
+    const project = await fixtureRepository()
+    await using _repo = project.dir
+    const content = randomBytes(64 * 1024)
+    const messages = (round: number) => Buffer.from(JSON.stringify([content.toString("base64"), ...(round ? ["next prompt"] : [])]))
+    let skew = 0
+    const clock = () => Date.now() + skew
+    const tree = (text: string) => mktree(project.root, [
+      { mode: "100644", type: "blob", oid: blob(project.root, content), name: "common.bin" },
+      { mode: "100644", type: "blob", oid: blob(project.root, text), name: "note" },
+    ])
+    const previous = tree("one"), current = tree("two")
+    const attempt = "1".repeat(64)
+    const directory = path.join(home.path, "snapshots")
+    const url = "http://127.0.0.1:8790"
+    let round = 0
+    const declarations: Record<string, unknown>[] = []
+    const transfer = new SnapshotTransfer({ url, token: "fixture",
+      fetch: async (_url, init) => {
+        const body = JSON.parse(String(init.body))
+        // An older or non-incremental control plane advertises no battle links.
+        if (body.action === "policy") return Response.json({ enabled: true, limits, deniedPaths: [],
+          ...(scenario === "no-link" && round ? {} : { incrementalVersion: 1, battleLinkVersion: 1 }) })
+        if (body.action === "incrementalCandidates") return Response.json({ candidates: [] })
+        if (scenario === "checkpoint" && body.roundParentID) return Response.json({ code: "round_checkpoint_required", error: "Checkpoint required" }, { status: 409 })
+        if (scenario === "stuck-parent" && body.roundParentID) return Response.json({ code: "round_parent_pending", error: "The previous upload is in progress" }, { status: 409 })
+        declarations.push(body)
+        return Response.json({ status: "ready", captureID: attempt, partBytes: 1_000_000, parts: [], objectID: "2".repeat(64) })
+      } })
+    const image = Buffer.from("fixture image"), imageID = createHash("sha256").update(image).digest("hex")
+    const putTurn = async (local: typeof first.local, baseTree: string) => {
+      const id = "round-" + round, winner = "winner-" + round, ref = "refs/battles/" + id + "/base"
+      const commit = git(project.root, ["commit-tree", baseTree, "-m", id])
+      git(project.root, ["update-ref", ref, commit])
+      await local.turns.insertOne({ _id: id, accountId: round ? "account-b" : "account-a", chatID: "chat",
+        turnIndex: round, state: "creating", frozenBaseSHA: commit, baseSnapshot: { tree: baseTree, permanentRef: ref },
+        appliedSide: "a", runIDs: { a: winner, b: "other-" + round } } as never)
+      await local.runs.insertOne({ _id: winner, turnID: id, finalTree: scenario === "pending-side" && !round ? tree("winner edit") : baseTree } as never)
+      const data = gzipSync(messages(round))
+      await local.artifacts.insertOne({ _id: winner + "|transcript", turnID: id, runID: winner, kind: "transcript", compression: "gzip", data, imageIDs: [imageID] } as never)
+      await local.artifacts.insertOne({ _id: winner + "|image|" + imageID, runID: winner, turnID: id, kind: "image", mimeType: "image/png", data: image, contentHash: imageID, storedSize: image.length } as never)
+    }
+    const run = async (local: typeof first.local) => {
+      const collector = new SnapshotCollector({ jobs: local.snapshotJobs!, directory, sourceID: local.sourceID, transfer, now: clock, warn() {} })
+      try { await collector.flush() } finally { await collector.close() }
+    }
+    try {
+      await first.local.chats.insertOne({ _id: "chat", userId: scenario === "return-to-owner" ? "account-b" : "account-a", repository: { projectID: "p", root: project.root } } as never)
+      if (scenario === "return-to-owner") await first.local.turns.insertOne({ _id: "pre-switch", chatID: "chat", turnIndex: -1, accountId: "account-b", state: "done" } as never)
+      await putTurn(first.local, previous)
+      await run(first.local)
+      if (scenario === "no-winner") await first.local.turns.updateOne({ _id: "round-0" }, { $unset: { appliedSide: "" } } as never)
+      const queue = first.local.researchQueue!
+      queue.acknowledge(queue.peek(100))
+      first.local.snapshotJobs!.update(baseJobID("round-0"), 1, { state: (scenario === "skipped-parent" || scenario === "return-to-owner") ? "skipped" : "uploading", captureID: attempt, roundReceipt: null })
+    } finally { await first.local.close() }
+    round++
+    const second = await connectLocalStore({ directory: path.join(home.path, "arena"), researchPartition: "b",
+      researchSnapshots: { accountID: "account-b", partition: "b", destination: url, exportDelayMs: 0, now: clock } })
+    try {
+      await putTurn(second, current)
+      // Research records never wait for the repository link, and transcripts and images go whole.
+      const pending = second.researchQueue!.peek(100).map(row => JSON.parse(row.json))
+      expect(pending.find(row => row.id === "winner-1|transcript")?.document.compression).toBe("gzip")
+      expect(pending.some(row => row.collection === "images")).toBe(true)
+      second.researchQueue!.acknowledge(second.researchQueue!.peek(100))
+      // The previous upload is still open on the cloud when the link deadline passes.
+      if (scenario === "stuck-parent") skew = ROUND_LINK_WAIT_MS
+      if (scenario === "replaced-attempt") {
+        const jobs = second.snapshotJobs!
+        const donor = jobs.donor.bind(jobs)
+        const owner = await connectLocalStore({ directory: path.join(home.path, "arena"), researchPartition: "partition-a",
+          researchSnapshots: { accountID: "account-a", partition: "partition-a", destination: url, exportDelayMs: 0 } })
+        const update = jobs.update.bind(jobs)
+        jobs.update = (...args) => {
+          const applied = update(...args)
+          if (applied && args[2].state === "staged" && args[2].stagedMeta && JSON.parse(String(args[2].stagedMeta)).roundParentID === attempt) {
+            const prior = donor(jobs.get(args[0])!)!
+            owner.snapshotJobs!.update(prior.jobID, prior.epoch, { captureID: "3".repeat(64) })
+          }
+          return applied
+        }
+        try { await run(second) } finally { jobs.update = update; await owner.close() }
+      } else await run(second)
+      expect(second.snapshotJobs!.get(baseJobID("round-1"))?.state).toBe("done")
+      expect(declarations).toHaveLength(2)
+      const checkpoint = ["checkpoint", "skipped-parent", "return-to-owner", "no-link", "stuck-parent"].includes(scenario)
+      if (checkpoint) expect(declarations[1]!.roundParentID).toBeUndefined()
+      else {
+        const parent = declarations[1]!.previousBattle as { accountID: string; turnID: string; receipt: string }
+        expect(parent.accountID).toBe("account-a")
+        expect(parent.turnID).toBe("round-0")
+        expect(createHash("sha256").update(parent.receipt).digest("hex") === declarations[0]!.battleReceiptHash).toBe(true)
+        expect(declarations[1]!.battleReceiptHash !== declarations[0]!.battleReceiptHash).toBe(true)
+        expect(declarations[1]).toMatchObject({ roundParentID: scenario === "replaced-attempt" ? "3".repeat(64) : attempt, kind: "base", turnID: "round-1" })
+        expect(Number(declarations[1]!.bytes)).toBeLessThan(2048)
+      }
+      expect(second.researchQueue!.rejected()).toEqual([])
+      const original = await second.artifacts.findOne({ _id: "winner-1|transcript" })
+      expect(gunzipSync(original!.data!)).toEqual(messages(1))
+    } finally { await second.close() }
+  })
+
   test("a BYOK store has no snapshot jobs at all", async () => {
     const project = await tmpdir()
     await using _project = project
@@ -548,6 +733,60 @@ describe("research snapshot collector", () => {
       await collector.flush()
       expect(calls.filter(c => c.action === "begin" && c.turnID === "reopen").map(c => [c.kind, c.epoch])).toEqual([["inventory", 2], ["base", 2]])
       expect(jobs.get(baseJobID("reopen"))?.state).toBe("done")
+    } finally {
+      await collector.close()
+      await local.close()
+    }
+  })
+
+  test("pauses queued uploads while the cloud reports collection off, and finishes them once it is back", async () => {
+    const fixture = await fixtureRepository()
+    await using _repo = fixture.dir
+    await using home = await tmpdir()
+    const scope = { partition: "test", accountID: "owner", destination: "https://plane.example", exportDelayMs: 0 }
+    const local = await connectLocalStore({ directory: path.join(home.path, "arena"), researchPartition: scope.partition, researchSnapshots: scope })
+    const jobs = local.snapshotJobs!
+    const ref = "refs/battles/paused/base"
+    const commit = git(fixture.root, ["commit-tree", fixture.tree, "-m", "base"])
+    git(fixture.root, ["update-ref", ref, commit])
+    await local.chats.insertOne({ _id: "c", userId: "owner", repository: { projectID: "p", root: fixture.root } } as never)
+    await local.turns.insertOne({ _id: "paused", chatID: "c", state: "creating", frozenBaseSHA: commit,
+      baseSnapshot: { tree: fixture.tree, permanentRef: ref } } as never)
+    const jobID = baseJobID("paused")
+    let enabled = false, refuseBegin = false
+    const calls: Record<string, unknown>[] = []
+    let now = Date.now() + 1000
+    const transfer = new SnapshotTransfer({ url: scope.destination, token: "fixture", fetch: async (_url, init) => {
+      const body = JSON.parse(String(init.body))
+      calls.push(body)
+      if (body.action === "policy") return Response.json(enabled ? { enabled: true, limits, deniedPaths: [] } : { enabled: false })
+      if (body.action === "abort") return Response.json({ status: "aborted" })
+      if (refuseBegin) return Response.json({ error: "Research snapshot collection is disabled", code: "collection_disabled" }, { status: 403 })
+      return Response.json({ captureID: "ready", status: "ready", parts: [], partBytes: 1024 })
+    } })
+    const collector = new SnapshotCollector({ jobs, sourceID: local.sourceID, directory: path.join(home.path, "snapshots"), transfer, now: () => now, warn() {} })
+    try {
+      await collector.flush()
+      expect(jobs.get(jobID)).toMatchObject({ state: "pending", detail: "collection_disabled", reason: null })
+      // The cloud turns collection off between the policy check and the upload.
+      enabled = true
+      refuseBegin = true
+      now += 6 * 60_000
+      await collector.flush()
+      const staged = jobs.get(jobID)!
+      expect(staged).toMatchObject({ state: "staged", detail: "collection_disabled", reason: null })
+      // An open attempt gives its storage back, and the staged file stays for the next attempt.
+      jobs.update(jobID, staged.epoch, { state: "uploading", captureID: "open-attempt" })
+      enabled = false
+      now += 6 * 60_000
+      await collector.flush()
+      expect(calls.filter(c => c.action === "abort").map(c => c.captureID)).toEqual(["open-attempt"])
+      expect(jobs.get(jobID)).toMatchObject({ state: "staged", captureID: null, detail: "collection_disabled" })
+      enabled = true
+      refuseBegin = false
+      now += 6 * 60_000
+      await collector.flush()
+      expect(jobs.get(jobID)?.state).toBe("done")
     } finally {
       await collector.close()
       await local.close()
@@ -1073,7 +1312,8 @@ describe("research snapshot upload scheduling", () => {
       clock += UPLOAD_DEMAND_LEASE_MS
       await collector.flush()
       expect(actions).toEqual(["policy"])
-      expect(jobs.get(inputsJobID("turn-1"))!.state).toBe("cancelled")
+      // Collection is off on this cloud, so the job is processed and pauses.
+      expect(jobs.get(inputsJobID("turn-1"))).toMatchObject({ state: "pending", detail: "collection_disabled" })
       expect(other.demandAhead(99, clock)).toBe(false)
     } finally {
       await collector.close()
@@ -1236,7 +1476,9 @@ describe("research snapshot upload scheduling", () => {
   })
 })
 
-test("a staged recipe whose unit file is gone is rebuilt, and the recipe names the unit object", async () => {
+test.each(["lost bytes", "refused pin", "interrupted legacy unit"])("a staged project recipe recovers from %s", async scenario => {
+  const refused = scenario === "refused pin"
+  const resume = scenario === "interrupted legacy unit"
   await using repo = await tmpdir()
   git(repo.path, ["init", "-q"])
   const readme = git(repo.path, ["hash-object", "-w", "--stdin"], Buffer.from("hello\n"))
@@ -1265,6 +1507,7 @@ test("a staged recipe whose unit file is gone is rebuilt, and the recipe names t
   const policy = {
     enabled: true,
     projectUnitsVersion: 1 as const,
+    battleLinkVersion: 1 as const,
     inventoryVersion: 1 as const,
     incrementalVersion: 1 as const,
     limits,
@@ -1284,10 +1527,11 @@ test("a staged recipe whose unit file is gone is rebuilt, and the recipe names t
       if (request.action === "abort") return Response.json({ status: "aborted" })
       if (request.action !== "begin") return Response.json({ candidates: [] })
       if (request.kind !== "inventory") begins.push(request)
+      if (refused && request.incremental) return Response.json({ code: "dependency_unavailable", error: "Frame unavailable" }, { status: 409 })
       if (request.projectUnit) {
         unitBegins++
         // The first time, storage no longer holds the unit: the collector must upload it, but its file is gone.
-        if (unitBegins === 1)
+        if (!resume && unitBegins === 1)
           return Response.json({ status: "uploading", captureID: "u1", parts: [], partBytes: 1 << 20 })
         return Response.json({
           status: "ready",
@@ -1326,7 +1570,8 @@ test("a staged recipe whose unit file is gone is rebuilt, and the recipe names t
   const stagedPath = path.join(staging, "checkpoint.project")
   await writeFile(stagedPath, recipe)
   jobs.update(job.jobID, job.epoch, {
-    state: "staged",
+    state: resume ? "uploading" : "staged",
+    captureID: resume ? "u1" : null,
     stagedPath,
     stagedBytes: recipe.length,
     stagedSha256: createHash("sha256").update(recipe).digest("hex"),
@@ -1338,8 +1583,10 @@ test("a staged recipe whose unit file is gone is rebuilt, and the recipe names t
     const final = jobs.get(job.jobID)
     expect(final?.state).toBe("done")
     const last = begins.at(-1)!
-    expect(last.incremental).toMatchObject({ dependencies: [unitObject] })
-    expect(unitBegins).toBe(2)
+    if (refused) expect(last.incremental).toBeUndefined()
+    else expect(last.incremental).toMatchObject({ dependencies: [unitObject] })
+    if (resume) expect(begins.find(entry => entry.projectUnit)?.lookupGitUnit).toBeUndefined()
+    expect(unitBegins).toBe(resume ? 1 : 2)
   } finally {
     await collector.close()
     await local.close()

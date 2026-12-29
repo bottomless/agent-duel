@@ -78,6 +78,7 @@ export interface IncrementalCandidate {
 }
 
 export interface GitDeltaInput {
+  readonly requireDelta?: boolean
   readonly job: SnapshotJob
   /** The staged, verified format 1 file: a tree archive or a retained history bundle. */
   readonly fullPath: string
@@ -379,7 +380,7 @@ async function baseDelta(input: GitDeltaInput, work: string) {
       oidPattern(objectFormat).test(candidate.tree),
   )
   if (!usable.length) return undefined
-  const fullBytes = (await stat(input.fullPath)).size
+  const fullBytes = input.requireDelta ? limits.maxArchiveBytes + 1 : (await stat(input.fullPath)).size
   const repository = repositoryOf(job)
   const drop = deniedBytesMatcher(limits.deniedPaths)
   const common = {
@@ -641,7 +642,7 @@ async function repoDelta(input: GitDeltaInput, work: string) {
     known.push({ candidate, prior, shared: tips.filter((oid) => held.has(oid)).length })
   }
   if (!known.length) return undefined
-  const fullBytes = (await stat(input.fullPath)).size
+  const fullBytes = input.requireDelta ? (input.limits.maxRepoBytes ?? input.limits.maxArchiveBytes) + 1 : (await stat(input.fullPath)).size
   const headRef = text((input.fullMeta.head as { ref?: unknown } | null | undefined)?.ref)
   const common = {
     format: GIT_DELTA_FORMAT,

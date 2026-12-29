@@ -8,10 +8,11 @@
 // library validation refuses to map that ("different Team IDs"). Files beside the executable are
 // signed with the app.
 
-import { chmodSync, copyFileSync, existsSync, readFileSync } from "node:fs"
+import { chmodSync, copyFileSync, mkdirSync, existsSync, readFileSync } from "node:fs"
 import { createRequire } from "node:module"
 import path from "node:path"
 import type { BunPlugin } from "bun"
+import { buildWindowsGitLauncher } from "../src/arena/engine-runtime/windows-git-launcher"
 import { desktopProviders } from "./desktop-providers"
 
 const [outfile, rawDefines] = process.argv.slice(2)
@@ -23,6 +24,16 @@ const { platform, arch } = process
 // Windows has no hardened runtime, and opencode-pty has no Windows build: there the engine keeps
 // Bun's embedded copies.
 const unix = platform !== "win32"
+if (!unix) {
+  const dir = path.join(outdir, "arena-git-tools")
+  mkdirSync(dir, { recursive: true })
+  await buildWindowsGitLauncher(path.join(dir, "git.exe"))
+  copyFileSync(path.join(dir, "git.exe"), path.join(dir, "gh.exe"))
+  for (const [source, target] of [["contestant-git.txt", "contestant-git.sh"], ["contestant-gh.txt", "contestant-gh.sh"], ["git-bash-env.txt", "bash-env"]]) {
+    copyFileSync(path.join(import.meta.dirname, "../src/arena/engine-runtime", source), path.join(dir, target))
+  }
+  define.ARENA_BUNDLED_GIT_LAUNCHER = JSON.stringify("arena-git-tools")
+}
 const engine = createRequire(path.resolve(import.meta.dirname, "../package.json"))
 const core = createRequire(path.resolve(import.meta.dirname, "../../core/package.json"))
 const packageDir = (from: NodeJS.Require, name: string) => path.dirname(from.resolve(`${name}/package.json`))

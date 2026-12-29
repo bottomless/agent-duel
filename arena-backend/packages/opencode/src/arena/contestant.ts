@@ -68,6 +68,17 @@ export function tmpDirectory(sessionID: string) {
   return path.join(tmpRoot(), sessionID)
 }
 
+/** The folder inside `tmpDirectory` that a side's shells get as `$TMPDIR`; see `scratchDirectory`. */
+export const SCRATCH = "tmp"
+
+/**
+ * A side's `$TMPDIR`. The engine saves the side's command output and push receipts beside it, in
+ * `tmpDirectory`, so a contestant that empties or deletes its `$TMPDIR` does not lose them.
+ */
+export function scratchDirectory(sessionID: string) {
+  return path.join(tmpDirectory(sessionID), SCRATCH)
+}
+
 /**
  * The inherited rules, then an `external_directory` allow for everything, then the sandbox. Rules
  * are evaluated last match first: the allow overrides the agent's own asks, since a prompt one side
