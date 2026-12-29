@@ -50,6 +50,15 @@ combines that ID with process-group and start identity, so a service remains
 discoverable after changing its current directory. Ports identify listeners
 and routes only; they never establish process ownership.
 
+While a contestant works, its names lead to its reserved ports whether or not
+anything listens there, so a link answers 502 until the server runs. The daemon
+takes these from the battle activity it polls every second without a client
+(`setReservedArenaRoutes`), because an agent checks its own link even while no
+window shows the chat. A listener Arena found to be the contestant's own comes
+first, on a reserved port or another one; the daemon registers those from the
+snapshots it sends a client. Once the contestant ends, only they remain: no
+socket holds a reserved port, so another program may listen there.
+
 ## Managing workspace scripts
 
 Configured scripts can be managed without addressing their backing terminal directly:

@@ -9,6 +9,8 @@ export const ArenaRunActivitySchema = z.object({
   completedAt: z.string().nullable().default(null),
   needsInput: z.boolean(),
   diff: z.object({ files: z.number(), additions: z.number(), deletions: z.number() }).optional(),
+  /** For the daemon's proxy: where a working side's preview names lead, listener or not. */
+  previewRoutes: z.array(z.object({ hostname: z.string(), port: z.number() })).optional(),
 });
 
 export const ArenaSessionActivitySchema = z.object({
