@@ -3,6 +3,7 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   realpathSync,
   rmSync,
@@ -12,6 +13,7 @@ import {
 import os from "node:os"
 import path from "node:path"
 import { Effect, Layer, Schema } from "effect"
+import { Message } from "@opencode/ai/effect"
 import { FileAccess } from "@opencode/core/file-access"
 import { FileMutation } from "@opencode/core/file-mutation"
 import { FileWrite } from "@opencode/core/file-write"
@@ -37,7 +39,7 @@ import { host } from "../../../core/test/plugin/host"
 import { location } from "../../../core/test/fixture/location"
 import { AbsolutePath } from "@opencode/core/schema"
 import { AssignmentRegistry } from "@/arena/proxy"
-import { contestantPermissions, tmpDirectory, tmpParent } from "@/arena/contestant"
+import { contestantPermissions, scratchDirectory, tmpDirectory, tmpParent } from "@/arena/contestant"
 import { createArenaEnginePlugin } from "@/arena/engine-runtime/plugin"
 import { resolveExistingPrefix, shellPaths } from "@/arena/engine-runtime/outside-project"
 import { Global } from "@opencode/util/global"
@@ -98,6 +100,7 @@ function harness(f: ReturnType<typeof fixture>, battle = true, capturedDirectory
   let shellHook: (event: ShellCreateBefore) => Effect.Effect<void> = () => Effect.void
   const cards: Permission.AssertInput[] = []
   const executions: ShellCreateBefore[] = []
+  const sessionHooks: { name: string; callback: (event: never) => Effect.Effect<void> }[] = []
   const registration = () => Effect.succeed({ dispose: Effect.void })
   const assert = (input: Permission.AssertInput) =>
     Effect.gen(function* () {
@@ -122,7 +125,13 @@ function harness(f: ReturnType<typeof fixture>, battle = true, capturedDirectory
     provider: { ...host().provider, transform: registration },
     agent: { ...host().agent, transform: registration },
     aisdk: { hook: registration },
-    session: { hook: registration, get: ({ sessionID }) => Effect.succeed(sessions.get(sessionID)!) },
+    session: {
+      hook: (name, callback) => {
+        sessionHooks.push({ name, callback })
+        return registration()
+      },
+      get: ({ sessionID }) => Effect.succeed(sessions.get(sessionID)!),
+    },
     skill: { ...host().skill, list: () => Effect.succeed({ data: [] }) },
     permission: {
       ...host().permission,
@@ -219,6 +228,13 @@ function harness(f: ReturnType<typeof fixture>, battle = true, capturedDirectory
     executions,
     assignments,
     evaluate: (event: PermissionEvaluation) => evaluate(event),
+    /** Runs a model request through the plugin's hooks, as Core does before it sends one. */
+    prepare: (name: "context" | "compaction" | "generate", event: object) =>
+      Effect.forEach(
+        sessionHooks.filter((hook) => hook.name === name),
+        (hook) => hook.callback(event as never),
+        { discard: true },
+      ),
   }
 }
 function run(h: ReturnType<typeof harness>, effect: Effect.Effect<void, Tool.Error, FileAccess.Service>) {
@@ -314,7 +330,7 @@ describe("side paths and descendants", () => {
       h,
       Effect.gen(function* () {
         yield* h.execute("shell", { command })
-        expect(h.executions).toMatchObject([{ command, cwd: f.side, env: { TMPDIR: tmpDirectory(rootID) } }])
+        expect(h.executions).toMatchObject([{ command, cwd: f.side, env: { TMPDIR: scratchDirectory(rootID) } }])
         expect(yield* h.execute("shell", { command, workdir: f.checkout }).pipe(Effect.result)).toMatchObject({
           _tag: "Failure",
           failure: { message: expect.stringContaining("write only") },
@@ -343,7 +359,7 @@ describe("side paths and descendants", () => {
         yield* h.execute("write", { path: "child.txt", content: "child" }, id)
         yield* h.execute("shell", { command: "touch child-shell.txt" }, id)
         expect(readFileSync(path.join(f.side, "child.txt"), "utf8")).toBe("child")
-        expect(h.executions).toMatchObject([{ cwd: f.side, env: { TMPDIR: tmpDirectory(rootID) } }])
+        expect(h.executions).toMatchObject([{ cwd: f.side, env: { TMPDIR: scratchDirectory(rootID) } }])
         expect(h.assignments.assignments.get(id)?.rootSessionID).toBe(rootID)
         expect(h.cards).toEqual([])
       }),
@@ -443,7 +459,7 @@ describe("side paths and descendants", () => {
               .pipe(Effect.result),
           ).toMatchObject({ _tag: "Failure" })
         }
-        const ownTemp = path.join(tmpDirectory(rootID), "allowed.txt")
+        const ownTemp = path.join(scratchDirectory(rootID), "allowed.txt")
         yield* h.execute("write", { path: ownTemp, content: "temp" })
         yield* h.execute("shell", { command: `touch ${ownTemp}` })
         yield* h.execute("shell", { command: "touch $TMPDIR/allowed.txt" })
@@ -731,7 +747,7 @@ describe("battle shell writes are the forms that write (bench 2026-11-06)", () =
         expect(shared).toMatchObject({
           _tag: "Failure",
           failure: {
-            message: `Arena contestants cannot change files in ${realpathSync("/tmp")}, which both sides use while they run. They write only in their own worktree and their own $TMPDIR: use the same name under $TMPDIR (${path.join(own, path.basename(tmpDirectory(rootID)))}) instead.`,
+            message: `Arena contestants cannot change files in ${realpathSync("/tmp")}, which both sides use while they run. They write only in their own worktree and their own $TMPDIR: use the same name under $TMPDIR (${path.join(own, path.relative(path.dirname(tmpDirectory(rootID)), scratchDirectory(rootID)))}) instead.`,
           },
         })
         const checkout = yield* h.execute("shell", { command: `touch ${f.checkout}/x.txt` }).pipe(Effect.result)
@@ -847,7 +863,7 @@ describe("$TMPDIR in a battle file tool's path (production 2026-11)", () => {
     async (file) => {
       using f = fixture()
       const h = harness(f)
-      const tmp = tmpDirectory(rootID)
+      const tmp = scratchDirectory(rootID)
       mkdirSync(tmp, { recursive: true })
       try {
         await run(
@@ -865,7 +881,7 @@ describe("$TMPDIR in a battle file tool's path (production 2026-11)", () => {
   )
   it("points reads, searches, patches and a shell's working directory there too", async () => {
     using f = fixture()
-    const tmp = tmpDirectory(rootID)
+    const tmp = scratchDirectory(rootID)
     const input = (tool: string, args: Record<string, unknown>) =>
       Effect.runPromise(battleToolInput({ tool, args, directory: f.side, rules: f.rules, tmp }))
     expect(await input("read", { path: "$TMPDIR/shot.png" })).toEqual({ path: path.join(tmp, "shot.png") })
@@ -890,7 +906,7 @@ describe("$TMPDIR in a battle file tool's path (production 2026-11)", () => {
   it("leaves $TMPDIR inside a path, and other variables, as written", async () => {
     using f = fixture()
     const input = (tool: string, args: Record<string, unknown>) =>
-      Effect.runPromise(battleToolInput({ tool, args, directory: f.side, rules: f.rules, tmp: tmpDirectory(rootID) }))
+      Effect.runPromise(battleToolInput({ tool, args, directory: f.side, rules: f.rules, tmp: scratchDirectory(rootID) }))
     expect(await input("read", { path: "docs/$TMPDIR-notes.md" })).toEqual({ path: `${f.side}/docs/$TMPDIR-notes.md` })
     expect(await input("read", { path: "$TMPDIRS/x" })).toEqual({ path: `${f.side}/$TMPDIRS/x` })
     expect(await input("read", { path: "$PWD/x" })).toEqual({ path: `${f.side}/$PWD/x` })
@@ -928,7 +944,7 @@ it("declines pull request creation tools while allowing read-only forge requests
         args,
         directory: f.side,
         rules: f.rules,
-        tmp: tmpDirectory(rootID),
+        tmp: scratchDirectory(rootID),
       }),
     )
   for (const name of ["github_push_files", "github_create_branch", "github_create_or_update_file", "github_delete_file"]) {
@@ -940,4 +956,102 @@ it("declines pull request creation tools while allowing read-only forge requests
   ).rejects.toThrow("Pull request creation is disabled")
   const request = { command: "curl https://api.github.com/repos/example/notes/pulls" }
   expect(await input("shell", request)).toMatchObject(request)
+})
+
+// Core reads a command's output from its file once the command ends, and a winner's push is offered from its
+// receipts. Both were in `$TMPDIR` itself, so a side that emptied it saw no output and its push was never offered.
+it.each(["what is in it", "the folder itself"])(
+  "keeps command output and push receipts when a side deletes its $TMPDIR (%s)",
+  async (form) => {
+    using f = fixture()
+    const h = harness(f)
+    try {
+      await run(
+        h,
+        Effect.gen(function* () {
+          yield* h.execute("shell", { command: "npm test && git push origin HEAD" })
+          const { env, outputDirectory } = h.executions[0]
+          const tmp = env.TMPDIR!
+          const kept = [
+            path.join(outputDirectory!, "sh_example.out"),
+            env.ARENA_PUSH_RECEIPT!,
+            `${env.ARENA_PUSH_RECEIPT}.pr`,
+          ]
+          for (const file of [...kept, path.join(tmp, "scratch.txt")]) writeFileSync(file, "written")
+          for (const target of form === "the folder itself" ? [tmp] : readdirSync(tmp).map((name) => path.join(tmp, name)))
+            rmSync(target, { recursive: true })
+          expect(existsSync(path.join(tmp, "scratch.txt"))).toBe(false)
+          expect(kept.filter((file) => existsSync(file))).toEqual(kept)
+          // The next command finds the folder again.
+          yield* h.execute("shell", { command: "mktemp" })
+          expect(existsSync(tmp)).toBe(true)
+        }),
+      )
+    } finally {
+      rmSync(tmpDirectory(rootID), { recursive: true, force: true })
+    }
+  },
+)
+
+describe("the temp folder a battle's system text names", () => {
+  // As Core writes it (`preferTemporary`); v2-shell-environment.test.ts runs Core's own text through the plugin.
+  const shared = Global.Path.tmp
+  const advice = (folder: string) =>
+    `Prefer ${folder} over generic system temporary directories such as /tmp; it is pre-created and approved for external access.`
+  // Before OpenCode v2.6.7 the advice was a line of the environment block, which a chat from then still carries.
+  const environment = (folder: string) => `<env>\n  Platform: darwin\n  ${advice(folder)}\n</env>`
+  const project = "Instructions from: AGENTS.md\nPrefer ./scratch over generic system temporary directories."
+  const request = (sessionID: Session.ID) => ({
+    sessionID,
+    model: { providerID: "arena", id: "contestant" },
+    options: {},
+    system: [advice(shared), project].map((text) => ({ type: "text", text })),
+    // The project's instructions and the user's own words are never rewritten.
+    messages: [Message.system(environment(shared)), Message.user(advice(shared))],
+  })
+  const texts = (event: ReturnType<typeof request>) => [
+    ...event.system.flatMap(({ text }) => (text.includes("Prefer ") ? [text] : [])),
+    ...event.messages.flatMap((message) => message.content.map((part) => (part.type === "text" ? part.text : ""))),
+  ]
+
+  it.each([rootID, grandchildID])("is the side's own for %s in every kind of request", async (id) => {
+    using f = fixture()
+    const h = harness(f)
+    await run(
+      h,
+      Effect.gen(function* () {
+        for (const name of ["context", "compaction", "generate"] as const) {
+          const event = request(id)
+          yield* h.prepare(name, event)
+          const own = scratchDirectory(rootID)
+          expect(texts(event)).toEqual([advice(own), project, environment(own), advice(shared)])
+        }
+      }),
+    )
+  })
+  it("stays as Core wrote it with Battle off", async () => {
+    using f = fixture()
+    const h = harness(f, false)
+    await run(
+      h,
+      Effect.gen(function* () {
+        const event = request(rootID)
+        yield* h.prepare("context", event)
+        expect(texts(event)).toEqual([advice(shared), project, environment(shared), advice(shared)])
+      }),
+    )
+  })
+  it("exists before the side's first command", async () => {
+    using f = fixture()
+    const h = harness(f)
+    const own = scratchDirectory(rootID)
+    rmSync(own, { recursive: true, force: true })
+    await run(
+      h,
+      Effect.gen(function* () {
+        yield* h.execute("write", { path: "first.txt", content: "first" })
+        expect(existsSync(own)).toBe(true)
+      }),
+    )
+  })
 })

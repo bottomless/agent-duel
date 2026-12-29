@@ -6,7 +6,7 @@ import { Patch } from "@opencode/util/patch"
 import { Global } from "@opencode/util/global"
 import { Effect, Result } from "effect"
 import { LOCAL_STATE_DIRNAME } from "@/worktree/layout"
-import { sharedTmp, spellings, tmpParent } from "@/arena/contestant"
+import { SCRATCH, sharedTmp, spellings, tmpParent } from "@/arena/contestant"
 import { DEVICE_PATH, resolveExistingPrefix, shellPaths, windowsShellPath } from "./outside-project"
 
 function contains(root: string, target: string) {
@@ -75,9 +75,9 @@ export function battlePathDenial(
     .sort((a, b) => b.length - a.length)
     .find(inside)
   if (shared && tmp && !(checkout && inside(checkout)))
-    return `Arena contestants cannot change files in ${shared}, which both sides use while they run. They write only in their own worktree and their own $TMPDIR: use the same name under $TMPDIR (${tmp}) instead.`
+    return `Arena contestants cannot change files in ${shared}, which both sides use while they run. They write only in their own worktree and their own $TMPDIR: use the same name under $TMPDIR (${path.join(tmp, SCRATCH)}) instead.`
   // The worktree path stays out: it names the home directory in transcripts and research uploads.
-  const folders = `their own worktree and their own $TMPDIR${tmp ? ` (${tmp})` : ""}`
+  const folders = `their own worktree and their own $TMPDIR${tmp ? ` (${path.join(tmp, SCRATCH)})` : ""}`
   return `Arena contestants can read the main checkout but write only in ${folders}. ${target} is outside them.`
 }
 
