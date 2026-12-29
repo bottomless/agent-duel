@@ -865,10 +865,10 @@ type SpareTarget = {
 /** `wait` deletes a chat's trash before returning instead of in the background. */
 type SlotTrashOptions = { readonly wait?: boolean }
 
-/** A kept worktree's last sync, as this process saw it. */
 /** A worktree of a pair whose sync just ended, and what that sync left out (`matchCopiedContent`). */
 type PairSide = { readonly directory: string; readonly leftOut: readonly string[] }
 
+/** A kept worktree's last sync, as this process saw it. */
 type SlotState = {
   /** Its copied ignored roots as they stood right after their clone, for the next resync to keep. */
   readonly ignored: ReadonlyMap<string, SlotRootRecord>

@@ -16,7 +16,7 @@ import {
   writeFile,
 } from "fs/promises"
 import { tmpdir } from "os"
-import { join } from "path"
+import { basename, join } from "path"
 import {
   applyIgnoredResync,
   clearIgnoredSeed,
@@ -1305,6 +1305,9 @@ describe("Arena ignored content another process is changing", () => {
     expect(await fingerprintCopiedContent({ targetRoot: b, manifest })).not.toBe(fingerprint)
   })
 
+  /** Old enough that a rewrite at the same size gets another time on a disk that keeps coarse ones. */
+  const OLD = new Date(1_000_000_000_000)
+
   /** Two synced worktrees of a checkout holding files, a folder, a link and Finder's own. */
   async function pair() {
     const root = await repository("*.log\n*.db\n.DS_Store\nlink\ndist/\n")
@@ -1314,6 +1317,7 @@ describe("Arena ignored content another process is changing", () => {
     await mkdir(join(root, "dist"))
     await writeFile(join(root, "dist", "app.js"), "app\n")
     await writeFile(join(root, "dist", "app.db"), "rows\n")
+    for (const name of ["app.js", "app.db"]) await utimes(join(root, "dist", name), OLD, OLD)
     await symlink("dev.log", join(root, "link"))
     const manifest = await createIgnoredContentSnapshot({ canonical: root })
     const trash = join(await mkdtemp(join(tmpdir(), "arena-pair-trash-")), "trash")
@@ -1387,6 +1391,7 @@ describe("Arena ignored content another process is changing", () => {
     await mkdir(join(root, "dist", "deep", "er"), { recursive: true })
     await writeFile(join(root, "dist", "deep", "er", "build.txt"), "one\n")
     await writeFile(join(root, "dist", "deep", "gone.txt"), "here\n")
+    await utimes(join(root, "dist", "deep", "er", "build.txt"), OLD, OLD)
     const a = await synced("a")
     const b = await synced("b", async () => {
       // The same size, a file added and a file removed: no root-level identity shows any of them.
@@ -1523,6 +1528,116 @@ describe("Arena ignored content another process is changing", () => {
     const clone = async () => "clonefile" as const
     await expect(matchCopiedContent({ manifest, trash, sides: [a, b], clone })).rejects.toThrow(/ENOENT/)
     expect(await held(b, "dev.log")).toBe("two\n")
+  })
+
+  test("puts back what it replaced in a folder when a later path cannot be moved into place", async () => {
+    const { root, manifest, trash, synced } = await pair()
+    const a = await synced("a")
+    const b = await synced("b", async () => {
+      await writeFile(join(root, "dist", "app.js"), "new\n")
+      await writeFile(join(root, "dist", "app.db"), "new rows\n")
+      await writeFile(join(root, "dist", "extra.js"), "extra\n")
+    })
+    // app.js is reported as made but is not there; app.db is. The whole folder fails the same way.
+    const clone = async (source: string, target: string) => {
+      if (basename(source) === "app.db") await cp(source, target)
+      return "clonefile" as const
+    }
+    await expect(matchCopiedContent({ manifest, trash, sides: [a, b], clone })).rejects.toThrow(/ENOENT/)
+    expect(await held(b, "dist/app.js")).toBe("new\n")
+    expect(await held(b, "dist/app.db")).toBe("new rows\n")
+    expect(await held(b, "dist/extra.js")).toBe("extra\n")
+    expect(await held(a, "dist/app.js")).toBe("app\n")
+  })
+
+  test.skipIf(cannotDenyReads)(
+    "takes the side that can be read, and leaves it whole when the other cannot",
+    async () => {
+      const { manifest, trash, synced } = await pair()
+      const [a, b] = [await synced("a"), await synced("b")]
+      await chmod(join(a.targetRoot, "dist", "app.js"), 0o000)
+      const matched = await matchCopiedContent({ manifest, trash, sides: [a, b] })
+      expect(matched.recopied.get("dist")?.to).toBe(0)
+      expect([await held(a, "dist/app.js"), await held(b, "dist/app.js")]).toEqual(["app\n", "app\n"])
+    },
+  )
+
+  test.skipIf(cannotDenyReads)("does not take a file it cannot look up for one that is not there", async () => {
+    const { manifest, trash, synced, without } = await pair()
+    const a = await synced("a")
+    const b = await without(await synced("b"), "dist/app.db")
+    const folders = [a, b].map((side) => join(side.targetRoot, "dist"))
+    // Names can be listed, but nothing under them looked up.
+    for (const folder of folders) await chmod(folder, 0o444)
+    try {
+      await expect(matchCopiedContent({ manifest, trash, sides: [a, b] })).rejects.toThrow(/dist\/app\.db$/)
+    } finally {
+      for (const folder of folders) await chmod(folder, 0o755)
+    }
+  })
+
+  test.skipIf(cannotDenyReads)(
+    "does not take two folders it cannot list for alike when one is short a file",
+    async () => {
+      const { root, manifest, trash, synced, without } = await pair()
+      await mkdir(join(root, "dist", "private"))
+      await writeFile(join(root, "dist", "private", "cache.db"), "rows\n")
+      const a = await synced("a")
+      const b = await without(await synced("b"), "dist/private/cache.db")
+      const folders = [a, b].map((side) => join(side.targetRoot, "dist", "private"))
+      for (const folder of folders) await chmod(folder, 0o111)
+      try {
+        await expect(matchCopiedContent({ manifest, trash, sides: [a, b] })).rejects.toThrow(/dist\/private$/)
+        // With nothing left out of either, two such folders are alike.
+        const full = [a, { ...b, leftOut: [] }] as const
+        expect((await matchCopiedContent({ manifest, trash, sides: full })).paths).toEqual([])
+      } finally {
+        for (const folder of folders) await chmod(folder, 0o755)
+      }
+    },
+  )
+
+  test("follows the spelling of the side it copies from", async () => {
+    const { root, manifest, trash, synced } = await pair()
+    const apart = !(await exists(join(root, "DIST")))
+    await mkdir(join(root, "dist", "Foo"))
+    await writeFile(join(root, "dist", "Foo", "index.js"), "upper\n")
+    if (apart) await mkdir(join(root, "dist", "foo"))
+    if (apart) await writeFile(join(root, "dist", "foo", "index.js"), "lower\n")
+    const a = await synced("a")
+    const b = await synced("b", async () => {
+      if (!apart) return rename(join(root, "dist", "Foo"), join(root, "dist", "foo"))
+      await writeFile(join(root, "dist", "Foo", "index.js"), "changed\n")
+      await writeFile(join(root, "dist", "foo", "index.js"), "changed too\n")
+    })
+    const matched = await matchCopiedContent({ manifest, trash, sides: [a, b] })
+    expect(matched.paths.length).toBe(apart ? 2 : 4)
+    expect((await readdir(join(b.targetRoot, "dist"))).sort()).toEqual(
+      apart ? ["Foo", "app.db", "app.js", "foo"] : ["Foo", "app.db", "app.js"],
+    )
+    expect(await held(b, "dist/Foo/index.js")).toBe("upper\n")
+    if (apart) expect(await held(b, "dist/foo/index.js")).toBe("lower\n")
+  })
+
+  test("stops while it compares, even when nothing differs, and passes Stop on to each copy", async () => {
+    const { root, manifest, trash, synced } = await pair()
+    const [a, same] = [await synced("a"), await synced("same")]
+    const reason = new Error("stopped")
+    const stopped = { manifest, trash, signal: AbortSignal.abort(reason) }
+    expect(await matchCopiedContent({ ...stopped, sides: [a, same] }).catch((cause: unknown) => cause)).toBe(reason)
+
+    const b = await synced("b", () => writeFile(join(root, "dist", "app.js"), "new\n"))
+    const stop = new AbortController()
+    const clone = async (_source: string, _target: string, options?: { readonly signal?: AbortSignal }) => {
+      expect(options?.signal).toBe(stop.signal)
+      stop.abort(reason)
+      throw reason
+    }
+    const failure = await matchCopiedContent({ manifest, trash, sides: [a, b], clone, signal: stop.signal }).catch(
+      (cause: unknown) => cause,
+    )
+    expect(failure).toBe(reason)
+    expect(await held(b, "dist/app.js")).toBe("new\n")
   })
 
   test("reuses a pair after Finder rewrote or added its files in the checkout", async () => {
