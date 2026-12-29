@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from "node:crypto"
-import { mkdir, open, readdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises"
+import { statSync, unlinkSync } from "node:fs"
+import { mkdir, open, readdir, readFile, rename, rm, stat, utimes, writeFile } from "node:fs/promises"
 import path from "node:path"
 import { Database, type SQLQueryBindings } from "bun:sqlite"
 import { z } from "zod"
@@ -35,7 +36,13 @@ const blindedTelemetryPrivacyVersion = "4"
  * yet: `artifact` writes the file before the record that names it.
  */
 const ARTIFACT_RECLAIM_GRACE_MS = 10 * 60_000
-/** Set when artifact records are deleted, so a start looks for unshared files only after that. */
+/** A clean-up reads every artifact record, so a start skips it this soon after a complete one. */
+const ARTIFACT_RECLAIM_INTERVAL_MS = 7 * 24 * 60 * 60_000
+/** Records read per step of a clean-up. */
+const ARTIFACT_RECLAIM_STEP = 50
+/** When the last complete clean-up began. */
+const artifactReclaimedAtKey = "artifacts.reclaimedAt"
+/** For earlier releases, which clean up at every start until this is "done". Here only a delete sets it. */
 const artifactReclaimKey = "artifacts.reclaim"
 
 function record(value: unknown): value is Record<string, unknown> {
@@ -109,70 +116,6 @@ async function removeUnreferencedArtifactFiles(database: Database, paths: readon
     })
   }
   return removed
-}
-
-/**
- * Delete the artifact files no record names. Deleting an artifact record leaves its file, because
- * files are content-addressed and another record can share it; this is where the unshared ones go.
- * Compared by name, the content hash, so a moved data directory does not orphan every file. A file
- * that cannot be deleted, such as a locked one, is left for a later pass and counted as deferred.
- */
-export async function reclaimArtifactFiles(
-  database: Database,
-  artifactsRoot: string,
-  now = Date.now(),
-): Promise<{ readonly removed: number; readonly deferred: number }> {
-  const referenced = new Set(
-    database
-      .query<{ artifactPath: string | null }, []>(
-        "SELECT json_extract(document, '$.artifactPath') AS artifactPath FROM arena_documents WHERE collection = 'artifacts'",
-      )
-      .all()
-      .flatMap((row) => (row.artifactPath ? [path.basename(row.artifactPath)] : [])),
-  )
-  let removed = 0
-  let deferred = 0
-  for (const name of await readdir(artifactsRoot).catch(() => [] as string[])) {
-    if (referenced.has(name)) continue
-    const file = path.join(artifactsRoot, name)
-    const modified = await stat(file).then(
-      (info) => (info.isFile() ? info.mtimeMs : undefined),
-      () => undefined,
-    )
-    if (modified === undefined) continue
-    if (now - modified < ARTIFACT_RECLAIM_GRACE_MS) {
-      deferred += 1
-      continue
-    }
-    const deleted = await rm(file, { force: true }).then(
-      () => true,
-      () => false,
-    )
-    if (deleted) removed += 1
-    else deferred += 1
-  }
-  return { removed, deferred }
-}
-
-/**
- * Reclaim at a start when records were deleted since the last complete pass, or when no pass has
- * run yet. Before the store opens, so nothing in this process writes a file while it looks. Never
- * fails the start: the files are only disk, and a store that does not open fails every battle.
- */
-async function reclaimArtifactFilesIfPending(database: Database, artifactsRoot: string) {
-  try {
-    const state = database
-      .query<{ value: string }, [string]>("SELECT value FROM arena_metadata WHERE key = ?")
-      .get(artifactReclaimKey)?.value
-    if (state === "done") return
-    const { deferred } = await reclaimArtifactFiles(database, artifactsRoot)
-    // A file inside the grace period may still be orphaned, and one that could not be deleted
-    // still is; the next start looks again.
-    if (deferred > 0) return
-    database.query("INSERT OR REPLACE INTO arena_metadata (key, value) VALUES (?, 'done')").run(artifactReclaimKey)
-  } catch (error) {
-    console.warn("[arena] artifact file cleanup failed", error)
-  }
 }
 
 /** Remove legacy per-side telemetry that can fingerprint a contestant before a vote. */
@@ -463,6 +406,9 @@ class LocalDatabase implements ArenaDb, ArenaClient {
   private readonly collections = new Map<string, ArenaCollection<ArenaRecord>>()
   private pendingMutations?: ArenaMutation[]
   private readonly collectionVersions = new Map<string, number>()
+  /** While a clean-up runs, the names of the artifact files written, or named by a record read, since it began. */
+  private usedDuringReclaim?: Set<string>
+  private closed = false
 
   constructor(
     readonly database: Database,
@@ -505,10 +451,12 @@ class LocalDatabase implements ArenaDb, ArenaClient {
       })
     }
   }
+  /** Changes for commits from other SQLite connections, including recovery tools. */
+  private externalVersion() {
+    return this.database.query<{ data_version: number }, []>("PRAGMA data_version").get()?.data_version
+  }
   cacheVersion(collection: string) {
-    // data_version changes for commits from other SQLite connections, including recovery tools.
-    const external = this.database.query<{ data_version: number }, []>("PRAGMA data_version").get()
-    return `${external?.data_version}:${this.collectionVersions.get(collection) ?? 0}`
+    return `${this.externalVersion()}:${this.collectionVersions.get(collection) ?? 0}`
   }
   command(command: Record<string, unknown>) {
     if (command.ping === 1) return Promise.resolve({ ok: 1 })
@@ -552,9 +500,7 @@ class LocalDatabase implements ArenaDb, ArenaClient {
       `SELECT document FROM arena_documents WHERE collection = ? AND ${predicate.sql}${order} LIMIT ? OFFSET ?`,
     )
     try {
-      return statement
-        .all(...parameters, limit, options.offset ?? 0)
-        .map((row) => decode(JSON.parse(row.document)) as ArenaRecord)
+      return statement.all(...parameters, limit, options.offset ?? 0).map((row) => this.decoded(row.document))
     } finally {
       statement.finalize()
     }
@@ -566,7 +512,14 @@ class LocalDatabase implements ArenaDb, ArenaClient {
         "SELECT document FROM arena_documents WHERE collection = ?1 AND id = ?2",
       )
       .get(name, id)
-    return result?.document ? (decode(JSON.parse(result.document)) as ArenaRecord) : undefined
+    return result?.document ? this.decoded(result.document) : undefined
+  }
+  private decoded(text: string) {
+    const document = decode(JSON.parse(text)) as ArenaRecord
+    // The caller may delete this record and store a copy later, so a clean-up keeps its file.
+    const artifactPath = at(document, "artifactPath")
+    if (typeof artifactPath === "string") this.usedDuringReclaim?.add(path.win32.basename(artifactPath))
+    return document
   }
   save(name: string, document: ArenaRecord, artifactPath?: string) {
     const stored = artifactPath ? { ...document, data: undefined, artifactPath } : document
@@ -617,10 +570,77 @@ class LocalDatabase implements ArenaDb, ArenaClient {
       console.warn("[arena] local mutation callback failed", error)
     }
   }
+  /**
+   * Delete the artifact files no record names. Deleting an artifact record leaves its file, because
+   * files are content-addressed and another record can share it; this is where the unshared ones go.
+   * Compared by name, the content hash, so a moved data directory does not orphan every file.
+   *
+   * On a large store the records take many seconds to read, and a read blocks the engine. So it
+   * reads a few at a time and then rests, and everything else goes on beside it.
+   */
+  async reclaimArtifactFiles() {
+    const began = Date.now()
+    const last = this.database
+      .query<{ value: string }, [string]>("SELECT value FROM arena_metadata WHERE key = ?")
+      .get(artifactReclaimedAtKey)?.value
+    if (Math.abs(began - Number(last)) < ARTIFACT_RECLAIM_INTERVAL_MS) return
+    const version = this.externalVersion()
+    const used = (this.usedDuringReclaim = new Set<string>())
+    // Resting three times as long as a step took leaves the engine most of its time on any disk.
+    const rest = (since: number) => Bun.sleep(Math.ceil(3 * (performance.now() - since)))
+    try {
+      // Listed before the records are read, so a file that first appears later is never deleted.
+      const unnamed = new Set(
+        await readdir(this.artifactsRoot).catch((error: NodeJS.ErrnoException) => {
+          // No folder, no files. After any other failure the next start tries again.
+          if (error.code !== "ENOENT") throw error
+          return [] as string[]
+        }),
+      )
+      const page =
+        "SELECT id, json_extract(document, '$.artifactPath') AS artifactPath FROM arena_documents WHERE collection = 'artifacts' AND id > ? ORDER BY id LIMIT ?"
+      for (let after = ""; unnamed.size > 0; ) {
+        if (this.closed) return
+        const since = performance.now()
+        const rows = this.database
+          .query<{ id: string; artifactPath: string | null }, [string, number]>(page)
+          .all(after, ARTIFACT_RECLAIM_STEP)
+        const end = rows.at(-1)
+        if (!end) break
+        // Understands both separators, so a store moved from Windows keeps its files too.
+        for (const row of rows) if (row.artifactPath) unnamed.delete(path.win32.basename(row.artifactPath))
+        after = end.id
+        await rest(since)
+      }
+      for (const name of unnamed) {
+        // Nothing waits between these checks and the delete. The engine stores an artifact with its
+        // bytes, which writes the file, and at most copies a name from a record it read, so what it
+        // names here is in `used`. A record of another connection could name any of these files, so
+        // after a commit there this stops, and the next start begins again.
+        if (this.closed || this.externalVersion() !== version) return
+        const since = performance.now()
+        const file = path.join(this.artifactsRoot, name)
+        try {
+          const info = used.has(name) ? undefined : statSync(file)
+          if (info?.isFile() && began - info.mtimeMs >= ARTIFACT_RECLAIM_GRACE_MS) unlinkSync(file)
+        } catch {
+          // Already gone, or locked. The next clean-up tries it again.
+        }
+        await rest(since)
+      }
+      if (this.closed) return
+      this.database
+        .query("INSERT OR REPLACE INTO arena_metadata (key, value) VALUES (?, ?)")
+        .run(artifactReclaimedAtKey, String(began))
+    } finally {
+      this.usedDuringReclaim = undefined
+    }
+  }
   async artifact(document: ArenaRecord & { readonly data?: Uint8Array }) {
     if (!document.data) return undefined
     const bytes = Buffer.from(document.data)
     const hash = createHash("sha256").update(bytes).digest("hex")
+    this.usedDuringReclaim?.add(hash)
     await mkdir(this.artifactsRoot, { recursive: true })
     const destination = path.join(this.artifactsRoot, hash)
     const temporary = `${destination}.${randomUUID()}.tmp`
@@ -635,6 +655,8 @@ class LocalDatabase implements ArenaDb, ArenaClient {
       await rename(temporary, destination).catch(async (error: unknown) => {
         // The name is the hash of the bytes, so a file already there holds them. Windows refuses to
         // rename over a file another process opened without delete sharing, as a virus scan does.
+        // A new date, where it can be set, keeps it from the clean-up of another handle on this directory.
+        await utimes(destination, new Date(), new Date()).catch(() => undefined)
         if (!(await stat(destination).then(Boolean, () => false))) throw error
         await rm(temporary, { force: true })
       })
@@ -788,6 +810,7 @@ class LocalDatabase implements ArenaDb, ArenaClient {
   }
 
   async close() {
+    this.closed = true
     await this.onClose?.()
     this.database.close()
   }
@@ -919,7 +942,7 @@ class LocalCollection<T extends ArenaRecord> implements ArenaCollection<T> {
         this.owner.remove(this.name, row._id)
         deletedCount += 1
       }
-      // The file can be shared, so it stays; the next start reclaims it if nothing names it.
+      // The file can be shared, so it stays; a later clean-up deletes it if nothing names it.
       if (this.name === "artifacts" && deletedCount > 0) {
         this.owner.database
           .query("INSERT OR REPLACE INTO arena_metadata (key, value) VALUES (?, 'pending')")
@@ -979,6 +1002,8 @@ export async function connectLocalStore(input: LocalStoreConfiguration): Promise
     readonly historicalWorklist: HistoricalWorklist | undefined
     readonly snapshotJobs: SnapshotJobs | undefined
     readonly database: Database
+    /** Settles when this start's clean-up of artifact files has ended or was not due. */
+    artifactsReclaimed: Promise<void>
     backfillResearch: (accountID: string, signal: AbortSignal, options?: ResearchBackfillOptions) => Promise<boolean>
   }
 > {
@@ -1011,7 +1036,6 @@ export async function connectLocalStore(input: LocalStoreConfiguration): Promise
     database.run(`CREATE INDEX IF NOT EXISTS arena_documents_${name} ON arena_documents(collection, ${value})${where}`)
   }
   await scrubLegacyBlindedTelemetry(database)
-  await reclaimArtifactFilesIfPending(database, path.join(input.directory, "artifacts", "sha256"))
   const local = new LocalDatabase(
     database,
     input.directory,
@@ -1036,7 +1060,11 @@ export async function connectLocalStore(input: LocalStoreConfiguration): Promise
     await store.close()
     throw error
   }
-  return store
+  // Not awaited: every chat waits for the store. A clean-up that fails costs only disk.
+  const artifactsReclaimed = local
+    .reclaimArtifactFiles()
+    .catch((error: unknown) => console.warn("[arena] artifact file cleanup failed", error))
+  return Object.assign(store, { artifactsReclaimed })
 }
 
 export * as ArenaLocalStore from "./local-store"

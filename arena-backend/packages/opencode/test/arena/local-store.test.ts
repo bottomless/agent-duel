@@ -1,9 +1,10 @@
 import { createHash } from "node:crypto"
-import { access, chmod, mkdir, mkdtemp, readdir, rm, unlink, utimes, writeFile } from "node:fs/promises"
+import { existsSync } from "node:fs"
+import { access, chmod, mkdir, mkdtemp, readdir, rm, stat, unlink, utimes, writeFile } from "node:fs/promises"
 import os from "node:os"
 import path from "node:path"
 import { Database } from "bun:sqlite"
-import { describe, expect, test } from "bun:test"
+import { afterEach, describe, expect, mock, spyOn, test } from "bun:test"
 import { connectLocalStore } from "@/arena/local-store"
 import { MAX_ARTIFACT_BYTES, MAX_RUN_ARTIFACT_BYTES } from "@/arena/artifact"
 import { compileFilter } from "@/arena/sqlite-query"
@@ -114,6 +115,89 @@ function storeWithIndexes(directory: string, indexes: Record<string, string>) {
   ])
   database.close()
 }
+
+const sha256 = (text: string) => createHash("sha256").update(text).digest("hex")
+const hourAgo = new Date(Date.now() - 60 * 60_000)
+
+/** A stored artifact with `text` as its content. */
+function artifact(_id: string, text: string) {
+  return {
+    _id,
+    runID: "run",
+    kind: "other" as const,
+    mimeType: "text/plain",
+    encoding: "binary" as const,
+    compression: "none" as const,
+    data: Buffer.from(text),
+    createdAt: now,
+  }
+}
+
+const daysFromNow = (days: number) => String(Date.now() + days * 24 * 60 * 60_000)
+
+/** Leave a store whose last complete clean-up of artifact files was over a week ago, or `at`, or never (`null`). */
+function makeReclaimDue(directory: string, at: string | null = daysFromNow(-8), mark = "pending") {
+  const database = new Database(path.join(directory, "arena.sqlite"))
+  const set = database.query("INSERT OR REPLACE INTO arena_metadata (key, value) VALUES (?, ?)")
+  if (at === null) database.run("DELETE FROM arena_metadata WHERE key = 'artifacts.reclaimedAt'")
+  else set.run("artifacts.reclaimedAt", at)
+  set.run("artifacts.reclaim", mark)
+  database.close()
+}
+
+/** When the last complete clean-up began, and the mark: earlier releases clean up at every start until it is "done". */
+function reclaimState(directory: string) {
+  const database = new Database(path.join(directory, "arena.sqlite"), { readonly: true })
+  try {
+    const query = database.query<{ value: string }, [string]>("SELECT value FROM arena_metadata WHERE key = ?")
+    return { at: query.get("artifacts.reclaimedAt")?.value, mark: query.get("artifacts.reclaim")?.value }
+  } finally {
+    database.close()
+  }
+}
+
+/**
+ * A closed store that is due for a clean-up: 120 records, "r000" to "r119", and an hour-old file
+ * with the content "old" that no record names, or only the record "z".
+ */
+async function storeWithOldFile(options: { readonly named: boolean } = { named: false }) {
+  const directory = await temporaryDirectory()
+  const store = await connectLocalStore({ directory })
+  await store.storeArtifact(artifact("z", "old"))
+  if (!options.named) await store.artifacts.deleteOne({ _id: "z" })
+  const insert = store.database.query(
+    "INSERT INTO arena_documents (collection, id, document) VALUES ('artifacts', ?, ?)",
+  )
+  for (let index = 0; index < 120; index++) insert.run(`r${String(index).padStart(3, "0")}`, "{}")
+  await store.close()
+  const file = path.join(directory, "artifacts", "sha256", sha256("old"))
+  await utimes(file, hourAgo, hourAgo)
+  makeReclaimDue(directory)
+  return { directory, file }
+}
+
+/** Stop a clean-up after its first step, the first 50 records, until `release`. */
+function pauseReclaim() {
+  const paused = Promise.withResolvers<boolean>()
+  const resumed = Promise.withResolvers<void>()
+  const sleep = spyOn(Bun, "sleep").mockImplementation(() => {
+    paused.resolve(true)
+    return resumed.promise
+  })
+  return {
+    async paused(store: { readonly artifactsReclaimed: Promise<void> }) {
+      const ended = Promise.resolve(store.artifactsReclaimed).then(() => false)
+      if (!(await Promise.race([paused.promise, ended]))) throw new Error("the clean-up ended before it could pause")
+    },
+    release() {
+      sleep.mockRestore()
+      resumed.resolve()
+    },
+  }
+}
+
+// Also after a test that timed out.
+afterEach(() => mock.restore())
 
 describe("local Arena store", () => {
   test("competing independent handles allow one compare-and-swap update", async () => {
@@ -758,40 +842,196 @@ describe("local Arena store", () => {
       }
     },
   )
-  test("reclaims artifact files no record names on the next start", async () => {
+  test("reclaims artifact files no record names", async () => {
     const directory = await temporaryDirectory()
     try {
       const store = await connectLocalStore({ directory })
-      const artifact = (_id: string, text: string) =>
-        store.storeArtifact({
-          _id,
-          runID: "run",
-          kind: "other",
-          mimeType: "text/plain",
-          encoding: "binary",
-          compression: "none",
-          data: Buffer.from(text),
-          createdAt: now,
-        })
-      await artifact("kept", "shared bytes")
-      await artifact("deleted-shared", "shared bytes")
-      await artifact("deleted", "only this record")
+      await store.storeArtifact(artifact("kept", "shared bytes"))
+      await store.storeArtifact(artifact("deleted-shared", "shared bytes"))
+      await store.storeArtifact(artifact("deleted", "only this record"))
       await store.artifacts.deleteMany({ _id: { $in: ["deleted-shared", "deleted"] } })
+      // A store that was moved here from Windows.
+      const moved = { _id: "moved", artifactPath: `C:\\arena\\artifacts\\sha256\\${sha256("moved")}` }
+      await store.db.collection<ArenaRecord>("artifacts").insertOne(moved)
       await store.close()
 
       const root = path.join(directory, "artifacts", "sha256")
-      const hash = (text: string) => createHash("sha256").update(text).digest("hex")
-      const fresh = path.join(root, "fresh-orphan")
-      await writeFile(fresh, "written by another handle a moment ago")
-      const hourAgo = new Date(Date.now() - 60 * 60_000)
-      for (const name of [hash("shared bytes"), hash("only this record")]) {
-        await utimes(path.join(root, name), hourAgo, hourAgo)
+      await writeFile(path.join(root, "fresh-orphan"), "written by another handle a moment ago")
+      await writeFile(path.join(root, sha256("moved")), "moved")
+      for (const text of ["shared bytes", "only this record", "moved"]) {
+        await utimes(path.join(root, sha256(text)), hourAgo, hourAgo)
       }
+      makeReclaimDue(directory)
 
       const reopened = await connectLocalStore({ directory })
-      expect((await readdir(root)).sort()).toEqual([hash("shared bytes"), "fresh-orphan"].sort())
+      await reopened.artifactsReclaimed
+      expect((await readdir(root)).sort()).toEqual([sha256("shared bytes"), sha256("moved"), "fresh-orphan"].sort())
       expect((await reopened.artifacts.findOne({ _id: "kept" }))?.data.toString()).toBe("shared bytes")
       await reopened.close()
+    } finally {
+      await rm(directory, { recursive: true, force: true })
+    }
+  })
+
+  test("opens before the clean-up of artifact files, which reads a few records at a time", async () => {
+    const { directory, file } = await storeWithOldFile()
+    const sleep = spyOn(Bun, "sleep")
+    try {
+      const store = await connectLocalStore({ directory })
+      expect(existsSync(file)).toBe(true)
+      await store.artifactsReclaimed
+      expect(existsSync(file)).toBe(false)
+      // 50, 50 and 20 records, then the one file, with a rest after each.
+      expect(sleep).toHaveBeenCalledTimes(4)
+      await store.close()
+    } finally {
+      sleep.mockRestore()
+      await rm(directory, { recursive: true, force: true })
+    }
+  })
+
+  type LocalStore = Awaited<ReturnType<typeof connectLocalStore>>
+  // The clean-up is paused after "r049", and no record names the file from then until it has ended.
+  test.each<[string, boolean, (store: LocalStore) => Promise<string>]>([
+    [
+      "written again",
+      false,
+      (store) => (store.db as unknown as { artifact(input: unknown): Promise<string> }).artifact(artifact("a", "old")),
+    ],
+    [
+      "named by a record that is read and then deleted",
+      true,
+      async (store) => {
+        const read = await store.artifacts.findOne({ _id: "z" }, { projection: { data: 0 } })
+        // Not `deleteOne`, which reads the record itself.
+        store.database.run("DELETE FROM arena_documents WHERE collection = 'artifacts' AND id = 'z'")
+        return (read as unknown as { artifactPath: string }).artifactPath
+      },
+    ],
+  ])("keeps an old file that is %s during a clean-up, for a record stored later", async (_, named, use) => {
+    const { directory, file } = await storeWithOldFile({ named })
+    const reclaim = pauseReclaim()
+    try {
+      const store = await connectLocalStore({ directory })
+      await reclaim.paused(store)
+      const artifactPath = await use(store)
+      await utimes(file, hourAgo, hourAgo)
+      reclaim.release()
+      await store.artifactsReclaimed
+      await store.db
+        .collection<ArenaRecord & { artifactPath: string }>("artifacts")
+        .insertOne({ _id: "a", artifactPath })
+      expect((await store.artifacts.findOne({ _id: "a" }))?.data.toString()).toBe("old")
+      await store.close()
+    } finally {
+      reclaim.release()
+      await rm(directory, { recursive: true, force: true })
+    }
+  })
+
+  test("renews the date of a file it cannot replace", async () => {
+    const directory = await temporaryDirectory()
+    try {
+      const store = await connectLocalStore({ directory })
+      await store.artifactsReclaimed
+      // A folder in its place refuses the rename on every system, as an open file does on Windows.
+      const file = path.join(directory, "artifacts", "sha256", sha256("old"))
+      await mkdir(file, { recursive: true })
+      await utimes(file, hourAgo, hourAgo)
+      await store.storeArtifact(artifact("a", "old"))
+      expect(Date.now() - (await stat(file)).mtimeMs).toBeLessThan(60_000)
+      await store.close()
+    } finally {
+      await rm(directory, { recursive: true, force: true })
+    }
+  })
+
+  test("stops a clean-up when another connection commits, and starts over at the next start", async () => {
+    const { directory, file } = await storeWithOldFile()
+    // Not due for a clean-up of its own.
+    makeReclaimDue(directory, daysFromNow(0))
+    const other = await connectLocalStore({ directory })
+    makeReclaimDue(directory)
+    const due = reclaimState(directory)
+    const reclaim = pauseReclaim()
+    try {
+      const store = await connectLocalStore({ directory })
+      await reclaim.paused(store)
+      await other.storeArtifact(artifact("a", "old"))
+      // As on Windows, where a file that is open elsewhere is kept instead of replaced.
+      await utimes(file, hourAgo, hourAgo)
+      reclaim.release()
+      await store.artifactsReclaimed
+      expect((await store.artifacts.findOne({ _id: "a" }))?.data.toString()).toBe("old")
+      expect(reclaimState(directory).at).toBe(due.at)
+      await store.close()
+    } finally {
+      reclaim.release()
+      await other.close()
+      await rm(directory, { recursive: true, force: true })
+    }
+  })
+
+  test("stops a clean-up when the store closes, and starts over at the next start", async () => {
+    const { directory, file } = await storeWithOldFile()
+    const reclaim = pauseReclaim()
+    const warn = spyOn(console, "warn")
+    try {
+      const store = await connectLocalStore({ directory })
+      await reclaim.paused(store)
+      await store.close()
+      reclaim.release()
+      await store.artifactsReclaimed
+      expect(warn).not.toHaveBeenCalled()
+      expect(existsSync(file)).toBe(true)
+
+      const reopened = await connectLocalStore({ directory })
+      await reopened.artifactsReclaimed
+      expect(existsSync(file)).toBe(false)
+      await reopened.close()
+    } finally {
+      reclaim.release()
+      warn.mockRestore()
+      await rm(directory, { recursive: true, force: true })
+    }
+  })
+
+  test("stays open when a clean-up fails", async () => {
+    const { directory } = await storeWithOldFile()
+    const error = new Error("clean-up failed")
+    spyOn(Bun, "sleep").mockRejectedValue(error)
+    const warn = spyOn(console, "warn").mockImplementation(() => {})
+    try {
+      const store = await connectLocalStore({ directory })
+      await store.artifactsReclaimed
+      expect(warn).toHaveBeenCalledWith("[arena] artifact file cleanup failed", error)
+      await store.storeArtifact(artifact("a", "new"))
+      expect((await store.artifacts.findOne({ _id: "a" }))?.data.toString()).toBe("new")
+      await store.close()
+    } finally {
+      await rm(directory, { recursive: true, force: true })
+    }
+  })
+
+  test("cleans up at the next start when the folder could not be listed", async () => {
+    const directory = await temporaryDirectory()
+    const root = path.join(directory, "artifacts", "sha256")
+    const warn = spyOn(console, "warn").mockImplementation(() => {})
+    const start = async () => {
+      const store = await connectLocalStore({ directory })
+      await store.artifactsReclaimed
+      await store.close()
+      return reclaimState(directory).at
+    }
+    try {
+      // A file in its place refuses the listing on every system.
+      await mkdir(path.dirname(root))
+      await writeFile(root, "")
+      expect(await start()).toBeUndefined()
+      expect(warn).toHaveBeenCalledTimes(1)
+      await rm(root)
+      expect(await start()).toBeString()
+      expect(warn).toHaveBeenCalledTimes(1)
     } finally {
       await rm(directory, { recursive: true, force: true })
     }
@@ -870,39 +1110,46 @@ describe("local Arena store", () => {
     }
   })
 
-  test("looks for unshared artifact files only after records were deleted", async () => {
-    const directory = await temporaryDirectory()
+  test("does not read every artifact record again at the starts after a clean-up", async () => {
+    const { directory, file } = await storeWithOldFile()
+    makeReclaimDue(directory, undefined, "done")
     try {
-      const root = path.join(directory, "artifacts", "sha256")
-      const store = await connectLocalStore({ directory })
-      await store.close()
-      // A file no record names, but no record was deleted since the last pass: it stays.
-      const stray = path.join(root, "stray")
-      await mkdir(root, { recursive: true })
-      await writeFile(stray, "left by something else")
-      const hourAgo = new Date(Date.now() - 60 * 60_000)
-      await utimes(stray, hourAgo, hourAgo)
-      await (await connectLocalStore({ directory })).close()
-      expect(await readdir(root)).toEqual(["stray"])
+      const query = spyOn(Database.prototype, "query")
+      /** Start once, and count the reads of artifact records. */
+      const start = async () => {
+        query.mockClear()
+        const store = await connectLocalStore({ directory })
+        await store.artifactsReclaimed
+        await store.close()
+        return query.mock.calls.filter(([sql]) => sql.includes("'$.artifactPath'")).length
+      }
+      expect(await start()).toBe(4)
+      expect(existsSync(file)).toBe(false)
+      // Earlier releases clean up at every start until this is "done".
+      expect(reclaimState(directory).mark).toBe("done")
 
-      // Deleting a record asks the next start to look again.
-      const writer = await connectLocalStore({ directory })
-      await writer.storeArtifact({
-        _id: "gone",
-        runID: "run",
-        kind: "other",
-        mimeType: "text/plain",
-        encoding: "binary",
-        compression: "none",
-        data: Buffer.from("gone"),
-        createdAt: now,
-      })
-      await writer.artifacts.deleteOne({ _id: "gone" })
-      await writer.close()
-      const gone = path.join(root, createHash("sha256").update("gone").digest("hex"))
-      await utimes(gone, hourAgo, hourAgo)
-      await (await connectLocalStore({ directory })).close()
-      expect(await readdir(root)).toEqual([])
+      // A start replaces records of its own, such as the last chat's copy manifest.
+      const store = await connectLocalStore({ directory })
+      await store.storeArtifact(artifact("gone", "old"))
+      await store.artifacts.deleteOne({ _id: "gone" })
+      await store.close()
+      await utimes(file, hourAgo, hourAgo)
+      expect(await start()).toBe(0)
+      expect(reclaimState(directory).mark).toBe("pending")
+      expect(existsSync(file)).toBe(true)
+
+      const never = null // As an earlier release leaves it.
+      const clockMovedBack = daysFromNow(8)
+      const overAWeekAgo = daysFromNow(-8)
+      for (const at of [never, clockMovedBack, overAWeekAgo]) {
+        await writeFile(file, "old")
+        await utimes(file, hourAgo, hourAgo)
+        makeReclaimDue(directory, at)
+        expect(reclaimState(directory).at).toBe(at ?? undefined)
+        expect(await start()).toBe(4)
+        expect(existsSync(file)).toBe(false)
+        expect(reclaimState(directory).mark).toBe("pending")
+      }
     } finally {
       await rm(directory, { recursive: true, force: true })
     }
@@ -914,31 +1161,28 @@ describe("local Arena store", () => {
     async () => {
       const directory = await temporaryDirectory()
       const root = path.join(directory, "artifacts", "sha256")
+      const openAWeekLater = async () => {
+        makeReclaimDue(directory)
+        const store = await connectLocalStore({ directory })
+        await store.artifactsReclaimed
+        await store.close()
+      }
       try {
         const writer = await connectLocalStore({ directory })
-        await writer.storeArtifact({
-          _id: "gone",
-          runID: "run",
-          kind: "other",
-          mimeType: "text/plain",
-          encoding: "binary",
-          compression: "none",
-          data: Buffer.from("locked"),
-          createdAt: now,
-        })
+        await writer.storeArtifact(artifact("gone", "locked"))
         await writer.artifacts.deleteOne({ _id: "gone" })
         await writer.close()
-        const locked = createHash("sha256").update("locked").digest("hex")
-        const hourAgo = new Date(Date.now() - 60 * 60_000)
+        const locked = sha256("locked")
         await utimes(path.join(root, locked), hourAgo, hourAgo)
         // A directory nobody may write to refuses the delete, as a locked file does.
         await chmod(root, 0o555)
 
-        await (await connectLocalStore({ directory })).close()
+        await openAWeekLater()
         expect(await readdir(root)).toEqual([locked])
+        expect(Date.now() - Number(reclaimState(directory).at)).toBeLessThan(60_000)
 
         await chmod(root, 0o755)
-        await (await connectLocalStore({ directory })).close()
+        await openAWeekLater()
         expect(await readdir(root)).toEqual([])
       } finally {
         await chmod(root, 0o755).catch(() => undefined)
