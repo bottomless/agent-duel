@@ -31,7 +31,7 @@ import {
   runPaymentMessage,
 } from "@agent-duel/arena-service/request-error"
 import { arenaCredentials } from "./credentials"
-import { waitSpans } from "./user-wait"
+import { pauseSpans } from "./user-wait"
 
 export type PublicIdentity = {
   readonly name: string
@@ -104,13 +104,15 @@ export type PublicRun = {
   readonly completedAt?: Date
   readonly durationMs: number | null
   readonly priorDurationMs?: number
-  /** When the run waited for the user, oldest first; see `waitSpans`. */
+  /** When the run waited for the user or the machine slept, oldest first; see `pauseSpans`. */
   readonly userWaits?: readonly PublicUserWait[]
   readonly promptMessageID?: string
   readonly diff?: RunDocument["diff"]
   /** The files in conflict in a merge the side left open, once its result is saved. */
   readonly unmergedPaths?: readonly string[]
   readonly finalCommit?: string
+  readonly blockedPublishing?: NonNullable<RunDocument["blockedPublishing"]>
+  readonly pushChoice?: { actions?: { args: string[]; branches: string[] }[]; branch: string; branches?: string[]; id: string; pullRequest?: { head: string; base?: string; draft?: boolean } }
   readonly finalTree?: string
   readonly permanentRef?: string
   readonly selectable: boolean
@@ -127,7 +129,7 @@ export type PublicRun = {
 
 /** A settled run waits on nothing: a request Core withdrew without an event ends with the run. */
 function userWaits(run: RunDocument): PublicUserWait[] {
-  const spans = waitSpans(run.userWaits, run.runState === "pending" ? undefined : run.completedAt)
+  const spans = pauseSpans(run, run.runState === "pending" ? undefined : run.completedAt)
   return spans.map((span) => ({
     startedAt: new Date(span.start),
     ...(span.end === null ? {} : { endedAt: new Date(span.end) }),
@@ -577,13 +579,25 @@ export function project(snapshot: BattleSnapshot, decision?: "submitting" | "ret
         ...(run.completedAt ? { completedAt: run.completedAt } : {}),
         durationMs: run.durationMs ?? null,
         ...(run.priorDurationMs ? { priorDurationMs: run.priorDurationMs } : {}),
-        ...(run.userWaits ? { userWaits: userWaits(run) } : {}),
+        ...(run.userWaits || run.sleeps ? { userWaits: userWaits(run) } : {}),
         ...(run.promptMessageID ? { promptMessageID: run.promptMessageID } : {}),
         ...(run.diff ? { diff: run.diff } : {}),
         ...(run.runState !== "pending" && hasCurrentResult(run) && run.unmergedPaths?.length
           ? { unmergedPaths: run.unmergedPaths }
           : {}),
         ...(run.finalCommit ? { finalCommit: run.finalCommit } : {}),
+        ...(run.blockedPublishing && run.runState !== "pending" ? { blockedPublishing: run.blockedPublishing } : {}),
+        ...(run.pushProposal && run.runState === "complete" && (!turn?.resolution || (turn.appliedSide === run.side && turn.gitApplication?.publishOffer?.id === run.pushProposal.id))
+          ? {
+              pushChoice: {
+                branch: run.pushProposal.branch,
+                branches: run.pushProposal.branches,
+                actions: run.pushProposal.actions,
+                id: run.pushProposal.id,
+                pullRequest: run.pushProposal.pullRequest && { head: run.pushProposal.pullRequest.head, base: run.pushProposal.pullRequest.base, draft: run.pushProposal.pullRequest.draft },
+              },
+            }
+          : {}),
         ...(run.finalTree ? { finalTree: run.finalTree } : {}),
         ...(run.permanentRef ? { permanentRef: run.permanentRef } : {}),
         selectable: run.selectable === true,

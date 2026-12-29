@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { i18n } from "@/i18n/i18next";
 import {
   activeTrunkConflicts,
   arenaParkedPromotion,
@@ -8,7 +9,7 @@ import {
   canStartBattleOnChat,
   CONFLICT_PROMPT,
   resolveBattlePause,
-  CONFLICT_CALLOUT_DETAIL,
+  conflictCalloutDetail,
   hidesBattleToggle,
   resolveBattleModeDisabled,
   resolveConflictGuard,
@@ -226,16 +227,28 @@ describe("resolveBattlePause", () => {
   });
 });
 
-describe("CONFLICT_CALLOUT_DETAIL", () => {
+describe("conflictCalloutDetail", () => {
   it("says what clears the pause", () => {
-    expect(CONFLICT_CALLOUT_DETAIL).toBe(
+    expect(conflictCalloutDetail()).toBe(
       "The files below have unresolved merge conflicts. Battles resume once the trunk is clean.",
     );
   });
 
   it("leaves the count to the list's heading and the paths to its rows", () => {
-    expect(CONFLICT_CALLOUT_DETAIL).not.toMatch(/\d/);
-    expect(CONFLICT_CALLOUT_DETAIL).not.toContain("packages/app");
+    expect(conflictCalloutDetail()).not.toMatch(/\d/);
+    expect(conflictCalloutDetail()).not.toContain("packages/app");
+  });
+
+  it("follows a language change without a reload", async () => {
+    const previousLanguage = i18n.language;
+    try {
+      await i18n.changeLanguage("es");
+      expect(conflictCalloutDetail()).toBe(
+        "Los archivos siguientes tienen conflictos sin resolver. Las batallas se reanudan cuando el trunk esté limpio.",
+      );
+    } finally {
+      await i18n.changeLanguage(previousLanguage);
+    }
   });
 });
 

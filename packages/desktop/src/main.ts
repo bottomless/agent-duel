@@ -48,6 +48,7 @@ import {
 import { createRunningWork, registerRunningWork } from "./window/running-work.js";
 import { setupDarwinCompositorWatchdog } from "./window/compositor-watchdog/index.js";
 import { showWindowWhenReady } from "./window/show-when-ready.js";
+import { pinKdeDecorations } from "./window/kde-decorations.js";
 import { resolveDesktopWindowChromeMode, windowChromeModeArgument } from "./window/chrome.js";
 import { recordSystemSleeps } from "./system/sleeps.js";
 import { registerDialogHandlers } from "./features/dialogs.js";
@@ -372,6 +373,7 @@ if (electronFlags) {
 refuseDebuggersInRelease();
 
 if (process.platform === "linux") {
+  pinKdeDecorations();
   // Keep the desktop/dock identity independent of the wrapped Electron filename.
   app.setDesktopName("Agent Duel.desktop");
   if (!app.commandLine.hasSwitch("class")) app.commandLine.appendSwitch("class", "Agent Duel");

@@ -60,7 +60,8 @@ routes; in a BYOK build read it as the in-process service.
 A hosted runtime journals research mutations with the local SQLite write, then validates and
 converts them after commit. Conversion or upload failures must not lose canonical local history.
 Pending revisions survive restarts and account changes; partition the queue by verified account and
-hosted destination so a new account cannot upload its predecessor's records. Account sessions are
+hosted destination so a new account cannot upload its predecessor's records under its own name.
+Account sessions are
 verified locally with the embedded public key, and signing out does not delete local data. BYOK
 creates no research queue or uploader.
 
@@ -90,6 +91,27 @@ For internal research, the hosted desktop collects one frozen starting tree per 
 verified patch to each contestant’s ending tree. This includes stopped runs that finalized their
 files. Every hosted project is eligible under the configured storage policy. BYOK creates no
 snapshot jobs or uploads.
+
+When you continue a local chat under another account, the desktop records the account that started
+each new battle. For research uploads, the desktop keeps a continuation receipt with each battle.
+When you switch accounts, the next battle can present the previous battle's receipt. The cloud
+verifies both hosted battles and their shared chat before linking the captures for internal research.
+The daemon can finish an active multipart transfer after sign-out, including renewing an expired
+URL for a part whose checksum the original account already authorized. The daemon saves that
+attempt's renewal key with its part plan in an owner-only file under
+`arena/research-snapshots/detached-uploads`, so a restart, also with no account signed in, finishes
+the upload. The key renews URLs only for those parts and stops at the cloud's renewal deadline. The
+daemon cannot reach the Keychain; the Electron app owns it.
+The desktop sends the starting-tree changes against the previous winner. Transcripts and images
+always upload whole: research rows never expire, and a diff would stop being readable when the
+captures it depends on expire. A winning patch that is still on the signed-out
+account can be bypassed by diffing against that battle’s uploaded base. Your local chat and
+transcript stay complete. While the previous upload finishes, the next battle waits, for at most
+an hour from admission. If its donor was skipped, expired, reached the restore depth limit, or
+is still uploading after that hour, or the control plane advertises no `battleLinkVersion`, the
+desktop uploads the current battle as an independent checkpoint. Its next round can use diffs
+again. Older battles without a recorded
+account use the chat owner for admission.
 
 Before export, project both contestants' Git trees through the same path exclusions. Environment
 files stay out even if a project overrides its exclusions. The recorded tree IDs identify the
@@ -147,14 +169,15 @@ a contestant. Its events carry `input-<n>/…`, never the path on the machine. `
 
 The desktop uploads a compressed file inventory before the starting archive. As each contestant
 finishes, it sends an inventory of that result before its bytes. The `environment` record needs no
-inventory. The upload queue prioritizes ready Git captures and the `environment` record across
-battles, followed by observed reads and then other ignored inputs.
+inventory. One desktop worker schedules uploads across accounts. It rotates through due research batches
+and gives ready Git captures and the `environment` record priority over observed reads and other
+ignored inputs. A single cleanup pass checks staging files against jobs from every account.
 An ignored workspace file opened by the read tool also travels with that side's reads. The
 last tier starts at 256 KB/s until an upload measures throughput, then uses 35% of that
 measurement. Slow transfers reduce the estimate. After five minutes without a fresh measurement,
 the cap falls back to the lower of the last estimate's share and the starting rate. A
-multipart upload yields after an acknowledged part only to work ranked strictly ahead. Engines of
-other accounts or control planes share one upload lock: a waiting engine renews a short lease with
+multipart upload yields after an acknowledged part for a due research batch or higher-priority
+capture. Engines sharing a desktop store use one upload lock: a waiting engine renews a short lease with
 its best due job's rank, and the holder steps aside for it between jobs (level or ahead) or after a
 part (ahead). A signed-out engine renews nothing, so its queued jobs block no one. A live base waits
 at most two minutes for its staged inputs to freeze, without polling; after that its inventory
@@ -187,9 +210,45 @@ The control plane holds each battle to one byte budget across all of its capture
 capture that does not fit with `battle_budget_exceeded`. The worker records that as the capture's
 skip; it never removes a stored capture to make room.
 
-The local queue belongs to the signed-in account and destination. The daemon forwards capture
-requests to `POST /api/research/snapshots`. The worker sends the bytes directly to the presigned
-part URLs the signed-in control plane returns, and follows no redirect. It accepts only
+The desktop keeps each battle’s records in its original account and destination partition. When the control plane reports
+collection off, the desktop pauses each job, releases any open upload attempt, and checks again
+every five minutes. It does not cancel them: one bad deploy can report collection off, and a
+cancelled base is never collected again, not even by the backfill. Local expiry ends jobs whose
+collection stays off. The daemon forwards capture
+requests to `POST /api/research/snapshots`. For a control plane that supports deferred completion,
+the daemon obtains signed URLs and registers the expected multipart checksum while the owner is
+signed in. When an account switch stops the engine, the daemon can finish those exact writes
+until the URLs expire. The cloud checks storage and records completion under the original account.
+The rest of a switched-out account's queued work goes on with battle keys.
+
+**Battle keys.** Uploads belong to the battle. While an account is
+signed in, each of its battles with queued snapshot jobs or research rows gets an Ed25519 key
+(`arena/battle-keys.ts`). The desktop registers the public key with `registerBattleKey`, which
+needs the session and the battle's hosted assignment. After a switch, the engine resumes battles
+with a live key on the same control plane. Older jobs saved the daemon's local URL, which can
+serve different backends. The queue partition identifies the original account and control plane,
+so the worker can correct that URL without the owner signing back in.
+
+For battles created before the desktop recorded a per-turn owner, edits belong to the chat
+owner. On upgrade, the desktop links queued records to their battles where possible, including
+when the snapshots have already finished. A record without a clear match waits for the owner.
+If another account signs in first, the desktop uses the random handle saved when the
+cloud accepted an upload for that battle. It proves possession without sending the handle to
+the registration route. Recovery is limited to 14 days from that capture's creation. Without
+a verifiable attempt, the job waits for its owner. An interrupted multipart upload resumes
+with the parts storage already has, even if a new desktop would package the files differently.
+
+Writes to another account's battle go into that account's queue. Each request carries a
+signed claim, and the daemon forwards it without a session. The control plane accepts
+it as the original account, on that battle's captures and records only. It refuses backfill,
+deletions and any record outside the battle, and those wait for the owner's session. A battle-key
+transfer sends its parts directly. It shares a storage lock with the daemon so a transfer that
+survived an account switch can finish its current part. The engine defers a capture the daemon
+is already sending. New keys last 14 days. With nobody signed in the engine does not run,
+so the work waits for any sign-in.
+
+The desktop sends the bytes directly
+to storage and follows no redirect. It accepts only
 presigned HTTPS URLs on a regional AWS S3 bucket endpoint (`<bucket>.s3.<region>.amazonaws.com`),
 so a packaged desktop needs no storage setting or credential. For local development against a
 loopback control plane, `RESEARCH_SNAPSHOT_S3_ENDPOINT` names a LocalStack origin; the worker then
@@ -240,7 +299,9 @@ Read a `battleMetrics` side's `retries` and `ttftMs` only where they are present
 mean unknown, and engine recovery rebuilds old rows only on desktops that upgrade, for turns still
 stored locally (`BattleSideMetrics` in `arena/records.ts`). The same holds for `durationMs` from
 `schemaVersion` 11: before, it counted the side's waits for an answer or a permission as worked, and
-a rebuilt row leaves it out for a run recorded before the engine timed those waits.
+a rebuilt row leaves it out for a run recorded before the engine timed those waits. A run whose
+`telemetryVersion` is below 3 also counted the machine's sleeps, which few runs had, so its row keeps
+the duration.
 
 Keep inline images in separate content-addressed artifacts and refer to them from archived
 transcripts as `arena-image:sha256:<hash>` (`arena/transcript-artifact.ts`). This avoids duplicating
@@ -813,13 +874,20 @@ Product decisions that are settled, so they do not get relitigated per feature:
   question or permission, so the engine records when each is asked and settled (`userWaits` on the
   run). Core withdraws an interrupted permission without an event, so Send now and the end of the run
   settle whatever is still open.
-  The live clock also leaves out a sleep of the machine; the settled duration does not, so the number
-  can rise when the run ends. The desktop's main process records each suspend and resume from
-  Electron's `powerMonitor` for as long as the app runs, so a reload or a sleep with no battle open
-  keeps them (`packages/desktop/src/system/sleeps.ts`). The renderer also checks whether the wall
-  clock moved further than the monotonic one, while a running battle's heading is mounted. That check
-  is the only one in the browser harness, and it misses every sleep on Windows, where Chromium's
-  monotonic clock counts the sleep too. A sleep both see counts once, as `powerMonitor` reported it.
+  A sleep of the machine is left out too, in the live clock and the settled duration. The engine
+  notices one by the gap it leaves between two reads of the wall clock and records it on every
+  pending run (`sleeps`, `arena/sleep-watch.ts`). It cannot compare that clock with the monotonic one,
+  which counts the sleep on Windows. With the lid closed macOS wakes every few minutes for up to 46
+  seconds; a wake under a minute between two sleeps of a run counts as part of the sleep. A sleep while the
+  engine is not running is not recorded, and a battle resumed after a restart counts the whole time the
+  engine was gone.
+  The app leaves a sleep out of the live clock before the engine's record arrives, about a second
+  after waking, and that record then replaces its own timing (`arenaRunSleptMs`). The desktop's main
+  process records each suspend and resume from Electron's `powerMonitor` for as long as the app runs,
+  so a reload or a sleep with no battle open keeps them (`packages/desktop/src/system/sleeps.ts`). The
+  renderer also checks whether the wall clock moved further than the monotonic one, while a running
+  battle's heading is mounted. That check is the only one in the browser harness, and it misses every
+  sleep on Windows. A sleep both see counts once, as `powerMonitor` reported it.
 - A battle chat reads the way its panes do, so a winner's transcript keeps its shape after the
   vote, and so does every later turn of that chat, single-agent ones included. Work before a
   turn's first text sits beneath it (`orderArenaChat`, `projectArenaActivitySegments`), unless that
@@ -985,7 +1053,24 @@ git directory without Arena's private refs (`refs/battles/`, `refs/heads/agent-d
 `refs/agent-duel/`), with the slot's index moved in. The host uses the developer's exact branch name,
 or a detached `HEAD` when the developer is detached. The fresh host is what keeps config, hooks,
 refs, reflogs and stash equal to the checkout's, whatever a previous contestant did to its
-repository. Adopt never follows the slot's `.git` link to find the old host, since a contestant can
+repository. During a battle, `origin` keeps its fetch URL but gets a disabled push URL in each
+contestant host. Fetch still works. Both vote buttons stay neutral. Once the vote is recorded
+and the winner is applied locally, a dialog appears if that contestant tried to push its
+committed tip to one or more named branches. A tie applies Agent A’s work and offers Agent A’s
+requested actions under the same conditions. The dialog shows the commit, the push destinations,
+and the head and base branches of any requested PR. It survives a reload. If applying the winner changes its commit, there is no publish offer.
+Run the listed actions together or cancel. Cancel dismisses the dialog and preserves the vote. A multi-branch push is atomic so a rejection
+on one branch leaves the others untouched. A supported `gh pr create` attempt appears after the pushes when its head is one of the requested destinations.
+Only publication from the developer checkout can push the verified winning SHA. A failed push
+leaves the commit local. A PR failure after a successful push can be retried without pushing again.
+
+Arena shows a separate note below each contestant’s answer when it blocks a push or PR.
+The winner keeps its full answer in chat. The note lives outside the conversation transcript.
+A contestant that only attempted a push proposes only that push. A PR attempt alone, a dry run,
+a losing contestant’s push, or an early pick does not open the dialog. The origin and CLI
+guards cover normal Git workflows; contestant processes still have network access.
+
+Adopt never follows the slot's `.git` link to find the old host, since a contestant can
 rewrite it. The copy still holds every object the checkout has, including earlier turns' losing
 results and other chats' results: dropping the refs hides them from `git log --all`, not from `git
 cat-file --batch-all-objects`. None of them is the other side of the battle the host serves, which
@@ -1663,7 +1748,7 @@ side temp directory. File tools and literal shell targets follow the same rule. 
 checkout's `.agent-duel` and other sides' temp directories are closed to reads too. The shared temp directories
 (`/tmp`, `/var/tmp` and the system temp directory) stay readable but not writable. Children inherit
 the side's rules and share its temp directory, even if a child was created before the parent moved.
-Background shell output belongs in that side's `$TMPDIR`, and the tool result names that file.
+Background shell output belongs in that side's temp directory, and the tool result names that file.
 The shared shell-output folder is closed to contestants: it can contain the user's commands and
 older battles. Keep side output until the run's sessions are disposed; releasing the run removes
 its temp directory. Winner transcripts retarget those temporary references before release.
@@ -1710,10 +1795,17 @@ and code. Programs' internal file operations also escape the scan, and searches 
 can enumerate restricted descendants. Do not claim that it confines arbitrary code.
 
 Each side has a temp directory under the system temp directory, `opencode/arena/<root session id>`.
-Shells in the side and its children export it as `TMPDIR`, `TMP` and `TEMP`. It is removed when the
-run gives up its worktree: released for the
-next pair (`releaseRunSlot`) or removed by archive, eviction or an environment release
-(`removeStoppedRun`).
+Shells in the side and its children export the `tmp` folder inside it as `TMPDIR`, `TMP` and `TEMP`.
+The engine saves command output and push receipts beside that folder, so a side that empties its
+`$TMPDIR` keeps them. Inside it, a command that emptied the folder read as having printed nothing, and
+the winner's push was never offered. A side that deletes the outer directory by its full path still
+loses them. The whole directory is removed when the run gives up its worktree: released for the next
+pair (`releaseRunSlot`) or removed by archive, eviction or an environment release (`removeStoppedRun`).
+Core's system text advises the temp folder every session shares, where a contestant may not write, so
+`prepareContext` names the side's own there. A chat from before OpenCode v2.6.7 also carries the
+advice in a message, which is rewritten the same way. Keep that text the same on every step, or the
+side loses its prompt cache. It calls the folder pre-created, so a contestant's first tool call
+creates it.
 File tools read a path that starts with `$TMPDIR`, `$TMP` or `$TEMP` as that directory as well
 (`battleToolInput`). The refusals below and a winner's history both name temp files as
 `$TMPDIR/…`, so models pass that to file tools too. Taken literally, it was a `$TMPDIR` folder in the

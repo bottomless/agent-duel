@@ -51,8 +51,8 @@ const RETRY_GAP_MS = 2_000;
 /**
  * How long each request of a run took, oldest first: the turn's prompt, then each follow-up sent
  * once the contestant had finished. A steer sent while it works stays inside the request it
- * redirected, as the engine counts it, and the time it waited for the user stays out. The running
- * request is null.
+ * redirected, as the engine counts it, and what the engine leaves out (`userWaits`) stays out. The
+ * running request is null.
  *
  * The engine moves the run's `startedAt` to each new request, so only the messages still know
  * when the earlier ones began and ended. A manual retry adds no message and the failed answer is

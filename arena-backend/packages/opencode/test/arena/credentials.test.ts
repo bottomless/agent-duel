@@ -23,6 +23,7 @@ test("receives the account credential without installing it in the process envir
       JSON.stringify({
         mode: "hosted",
         researchPartition: "test-research-partition",
+        researchDestination: "https://cloud.example",
         researchAccountID: "test-account",
         token: "test-session",
         controlPlaneUrl: "https://control.test/",
@@ -33,6 +34,7 @@ test("receives the account credential without installing it in the process envir
   expect(arenaCredentials()).toEqual({
     mode: "hosted",
     researchPartition: "test-research-partition",
+    researchDestination: "https://cloud.example",
     researchAccountID: "test-account",
     token: "test-session",
     controlPlaneUrl: "https://control.test",
@@ -55,6 +57,7 @@ test("receives the user's OpenRouter key without installing it in the process en
 const hosted = {
   mode: "hosted",
   researchPartition: "test-research-partition",
+  researchDestination: "https://cloud.example",
   researchAccountID: "test-account",
   token: "secret-input",
   controlPlaneUrl: "https://control.test",
@@ -85,6 +88,7 @@ test.each([
   setArenaCredentials({
     mode: "hosted",
     researchPartition: "test-research-partition",
+    researchDestination: "https://cloud.example",
     researchAccountID: "test-account",
     token: "old-session",
     controlPlaneUrl: "https://control.test",

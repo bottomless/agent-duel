@@ -1312,7 +1312,7 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
         return (
           <>
             {streamItem}
-            {after ? <ArenaContentColumn fullBleed>{after}</ArenaContentColumn> : null}
+            {after}
             {showForkBoundary ? <ForkedChatBoundary /> : null}
           </>
         );

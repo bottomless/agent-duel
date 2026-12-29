@@ -35,7 +35,8 @@ function parseTime(value: string | undefined): number | null {
  * A settled run reports the engine's own duration so the number stops moving
  * the moment the run finalizes; a pending run counts from when it started.
  * Both include the requests before a follow-up or a retry and leave out the
- * time the run waited for the user, as the engine's duration does.
+ * time the run waited for the user or the machine slept, as the engine's
+ * duration does.
  */
 export function arenaRunElapsedMs(run: ArenaRunTiming, now: number): number | null {
   if (typeof run.durationMs === "number" && run.durationMs >= 0) return run.durationMs;
@@ -49,9 +50,10 @@ export function arenaRunElapsedMs(run: ArenaRunTiming, now: number): number | nu
 }
 
 /**
- * How long the run waited for the user between `from` and `to`: for an answer
- * or a permission, from when it asked until it was settled. The engine merges
- * waits that overlap, and one still open runs to `to`.
+ * How long the run did not work between `from` and `to`: it waited for an
+ * answer or a permission, from when it asked until it was settled, or the
+ * engine saw the machine sleep. The engine merges stretches that overlap, and
+ * a wait still open runs to `to`.
  */
 export function arenaRunWaitedMs(
   run: Pick<ArenaRun, "userWaits">,
@@ -133,9 +135,17 @@ export function mergeArenaSleeps(
 }
 
 /**
+ * The engine records a sleep about a second after the machine wakes, and its
+ * record is what the settled duration leaves out. The app times the same sleep a
+ * few seconds longer, as macOS and Windows announce a sleep before it begins.
+ * What is left of a sleep within this is that difference, not time slept.
+ */
+const SLEEP_TIMING_SLACK_MS = 15_000;
+
+/**
  * The time of the sleeps that the run's clock still counts: the part of each
- * sleep inside the run, up to `to`, that is not already covered by a wait for
- * the user (the engine's `userWaits` leave that time out of the clock).
+ * sleep inside the run, up to `to`, that the engine's `userWaits` do not
+ * already leave out of the clock, as a wait for the user or as the same sleep.
  */
 export function arenaRunSleptMs(
   run: Pick<ArenaRun, "startedAt" | "userWaits">,
@@ -148,7 +158,9 @@ export function arenaRunSleptMs(
   for (const sleep of sleeps) {
     const from = Math.max(startedAt, sleep.startMs);
     const end = Math.min(to, sleep.endMs);
-    if (end > from) sleptMs += end - from - arenaRunWaitedMs(run, from, end);
+    if (end <= from) continue;
+    const countedMs = end - from - arenaRunWaitedMs(run, from, end);
+    if (countedMs > SLEEP_TIMING_SLACK_MS) sleptMs += countedMs;
   }
   return sleptMs;
 }

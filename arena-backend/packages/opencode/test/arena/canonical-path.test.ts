@@ -241,6 +241,23 @@ describe("Arena canonical path", () => {
       )
     })
 
+    test("reads a side's $TMPDIR and the output saved beside it as one $TMPDIR", async () => {
+      const own = `${TEMP}/ses_ecc459383ffesdiw7QdDMWaRmj`
+      const cases = [
+        [
+          `${own}/tmp/shots/a.png\n/private${own}/tmp\n${own}/sh_1.out`,
+          "$TMPDIR/shots/a.png\n$TMPDIR\n$TMPDIR/sh_1.out",
+        ],
+        [`Use the same name under $TMPDIR (${own}/tmp) instead.`, "Use the same name under $TMPDIR instead."],
+        [`Saved in ${own}/tmp.`, "Saved in $TMPDIR."],
+        [`${own}/tmp.txt ${own}/tmp-2/a`, "$TMPDIR/tmp.txt $TMPDIR/tmp-2/a"],
+      ] as const
+      for (const [before, after] of cases) {
+        const part = tool("bash", { input: { command: "x" }, output: before })
+        expect((await canonicalizeTranscriptPaths(part, paths, "assistant")).state.output).toBe(after)
+      }
+    })
+
     test("names the temp directory once where a refusal gave $TMPDIR with its path", async () => {
       const own = `${TEMP}/ses_ecc459383ffesdiw7QdDMWaRmj`
       const cases = [
