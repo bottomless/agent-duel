@@ -10,6 +10,11 @@ const asExternalUrl = (input: unknown): URL | undefined => {
   return EXTERNAL_PROTOCOLS.has(candidate.protocol) ? candidate : undefined;
 };
 
+/** Whether the system browser may open this address: plain http(s) only. */
+export function isExternalUrl(input: unknown): boolean {
+  return asExternalUrl(input) !== undefined;
+}
+
 export function createExternalUrlOpener(owner: ExternalUrlOwner) {
   return async (candidate: unknown): Promise<void> => {
     const url = asExternalUrl(candidate);
