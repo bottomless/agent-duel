@@ -6552,6 +6552,570 @@ describe("ArenaGit apply of a winner that stops ignoring files", () => {
 })
 
 /**
+ * Where the disk ignores capitals so does Git: it sees no rename from `Card.tsx` to `card.tsx`, though the
+ * disk has the new name. And Git tracks no folders, so one the winner emptied stays unless it is removed.
+ * Both are done when the vote is finished, since a restore before that looks for the old names.
+ */
+describe("ArenaGit capitals and emptied folders of an applied winner", () => {
+  const safetyRef = "refs/battles/names/public-safety"
+  const sh = (cwd: string, command: string) =>
+    Effect.promise(() => $`sh -c ${command}`.cwd(cwd).quiet().text()).pipe(Effect.map((text) => text.trim()))
+  /** Every file and folder as the disk spells it. */
+  const listing = (root: string) =>
+    sh(root, "find . -path ./.git -prune -o -print").pipe(
+      Effect.map((text) =>
+        text
+          .split("\n")
+          .filter((line) => line !== ".")
+          .map((line) => line.slice(2))
+          .sort(),
+      ),
+    )
+
+  /** `during` runs in the developer's checkout once the sides have started, `setup` before that. */
+  const battle = (winner: string, during = "true", setup = "true") =>
+    Effect.gen(function* () {
+      const root = (yield* scopedTmpdir({ git: true })).path
+      const candidate = (yield* scopedTmpdir()).path
+      yield* sh(root, "git config core.excludesFile /dev/null")
+      yield* sh(
+        root,
+        "mkdir -p src/old/deep lib && printf '1\\n2\\n3\\n4\\n5\\n' > src/Card.tsx && echo ./Card > src/app.ts && echo o > src/old/deep/o.ts && echo l > lib/l.ts && echo '*.log' > .gitignore && git add -A && git commit -q -m base",
+      )
+      yield* sh(root, setup)
+      const frozenHead = yield* sh(root, "git rev-parse HEAD")
+      const expectedBranch = yield* sh(root, "git branch --show-current")
+      yield* sh(root, `git worktree add -q --detach '${candidate}' ${frozenHead}`)
+      yield* Effect.addFinalizer(() => sh(root, `git worktree remove --force '${candidate}'`).pipe(Effect.ignore))
+      yield* sh(candidate, winner)
+      const result = yield* finalize({ worktree: candidate, baseSHA: frozenHead, permanentRef: "refs/battles/names/a" })
+      yield* sh(root, during)
+      const promote = (
+        publicChoice?: { action: "yours" | "agent"; paths: string[] },
+        branch: "yours" | "agent" = "agent",
+        targetBranch?: string,
+      ) =>
+        promoteWinnerState({
+          canonical: root,
+          expectedBranch,
+          frozenHead,
+          baseWorkingTree: frozenHead,
+          baseIndexTree: frozenHead,
+          resultCommit: result.finalCommit,
+          finalIndexTree: result.finalIndexTree,
+          safetyRef,
+          retainSafetyRef: true,
+          ...(publicChoice ? { publicChoice } : {}),
+          ...(targetBranch ? { targetBranch } : {}),
+          ...(result.agentCommit ? { checkoutAction: { action: branch, agent: result.agentCommit } } : {}),
+        })
+      const finish = finishWinnerPromotion({ canonical: root, safetyRef })
+      const restore = recoverFailedPromotion({ canonical: root, safetyRef, expectedBranch })
+      const ignoresCase = (yield* sh(root, "git config --bool core.ignoreCase || true")) === "true"
+      return { root, candidate, result, promote, finish, restore, ignoresCase }
+    })
+
+  const old = ["src/old", "src/old/deep", "src/old/deep/o.ts"]
+  const base = [".gitignore", "lib", "lib/l.ts", "src", "src/Card.tsx", "src/app.ts", ...old]
+  const without = (...gone: string[]) => base.filter((path) => !gone.includes(path))
+  for (const scenario of [
+    {
+      name: "renames a file by its capitals",
+      winner: "mv src/Card.tsx src/card.tsx && echo ./card > src/app.ts",
+      expected: [...without("src/Card.tsx"), "src/card.tsx"],
+    },
+    {
+      name: "commits its work and renames a file by its capitals",
+      winner: "mv src/Card.tsx src/card.tsx && echo ./card > src/app.ts && git add -A && git commit -q -m winner",
+      expected: [...without("src/Card.tsx"), "src/card.tsx"],
+    },
+    {
+      name: "commits renames by capitals with git mv",
+      winner:
+        "mkdir Ui && echo n > Ui/n.ts && git add -A && mkdir -p ui Lib && git mv Ui/n.ts ui/n.ts && git mv src/Card.tsx src/card.tsx && git mv lib/l.ts Lib/l.ts && git commit -q -m winner",
+      expected: [...without("src/Card.tsx", "lib", "lib/l.ts"), "Lib", "Lib/l.ts", "src/card.tsx", "ui", "ui/n.ts"],
+    },
+    {
+      name: "commits a rename by capitals that its own disk doesn't have",
+      winner: "git mv src/Card.tsx src/card.tsx && git commit -q -m winner && mv src/card.tsx src/Card.tsx",
+      expected: [...without("src/Card.tsx"), "src/card.tsx"],
+      onlyIgnoringCase: true,
+    },
+    {
+      name: "renames a folder and a file in it by their capitals",
+      winner: "mv lib Lib && mv Lib/l.ts Lib/L.ts && echo n > Lib/n.ts",
+      expected: [...without("lib", "lib/l.ts"), "Lib", "Lib/L.ts", "Lib/n.ts"],
+    },
+    {
+      name: "renames a folder where every file is new",
+      winner: "rm lib/l.ts && mv lib Lib && echo n > Lib/n.ts",
+      during: "echo k > lib/k.log",
+      expected: [...without("lib", "lib/l.ts"), "Lib", "Lib/k.log", "Lib/n.ts"],
+      onlyIgnoringCase: true,
+    },
+    {
+      name: "renames a file by its capitals that it added itself",
+      winner: "echo n > src/New.ts && git add -A && mv src/New.ts src/new.ts",
+      expected: [...base, "src/new.ts"],
+    },
+    {
+      name: "makes a rename the developer made too",
+      winner: "mv src/Card.tsx src/card.tsx",
+      during: "mv src/Card.tsx src/card.tsx",
+      expected: [...without("src/Card.tsx"), "src/card.tsx"],
+    },
+    {
+      name: "adds a file to a folder the developer renamed by its capitals",
+      winner: "echo n > lib/n.ts",
+      during: "mv lib Lib",
+      expected: [...without("lib", "lib/l.ts"), "Lib", "Lib/l.ts", "Lib/n.ts"],
+      onlyIgnoringCase: true,
+      onlyDisk: true,
+    },
+    {
+      name: "adds folders the developer added too, in other capitals",
+      winner: "mkdir utils logs && echo n > utils/n.ts && echo n > logs/n.ts",
+      during: "mkdir Utils Logs && echo mine > Utils/a.ts && echo k > Logs/k.log",
+      expected: [...base, "Logs", "Logs/k.log", "Logs/n.ts", "Utils", "Utils/a.ts", "Utils/n.ts"],
+      onlyIgnoringCase: true,
+      onlyDisk: true,
+    },
+    {
+      name: "renames a file the developer renamed too, to other capitals",
+      winner: "mv src/Card.tsx src/card.tsx",
+      during: "git mv src/Card.tsx src/CARD.tsx",
+      expected: [...without("src/Card.tsx"), "src/CARD.tsx"],
+      onlyIgnoringCase: true,
+    },
+    {
+      name: "renames a file by its capitals that the developer made a folder",
+      winner: "mv src/Card.tsx src/card.tsx",
+      during: "rm src/Card.tsx && mkdir src/Card.tsx && echo i > src/Card.tsx/i.ts",
+      expected: [...base, "src/Card.tsx/i.ts"],
+      onlyIgnoringCase: true,
+      onlyDisk: true,
+      status: " D src/Card.tsx\n?? src/Card.tsx/i.ts",
+    },
+    {
+      name: "renames a file and a folder by their capitals that became the other kind while the vote waited",
+      winner: "mv src/Card.tsx src/card.tsx && mv lib Lib",
+      parked:
+        "rm -r src/Card.tsx lib && mkdir src/Card.tsx && echo i > src/Card.tsx/i.ts && echo f > lib && git add -A",
+      expected: [...without("lib/l.ts"), "src/Card.tsx/i.ts"],
+      onlyIgnoringCase: true,
+      onlyDisk: true,
+    },
+    {
+      name: "renames a file by its capitals that the developer moved and put another in its place",
+      setup:
+        "seq 200 > src/Card.tsx && seq 300 500 > src/b.ts && git add -A && git commit -q -m long && git config diff.renameLimit 1",
+      winner: "mv src/Card.tsx src/card.tsx",
+      during:
+        "mkdir ui && (cat src/Card.tsx; echo x) > ui/Card.tsx && (cat src/b.ts; echo x) > ui/b.ts && rm src/b.ts && seq 600 900 > src/Card.tsx && git add -A && git commit -q -m mine",
+      expected: [...base, "ui", "ui/Card.tsx", "ui/b.ts"],
+      onlyIgnoringCase: true,
+      status: "",
+    },
+    {
+      name: "renames a file by its capitals that the developer deleted and later wrote anew",
+      setup: "seq 200 > src/Card.tsx && git commit -q -a -m long",
+      winner: "mv src/Card.tsx src/card.tsx",
+      during:
+        "git rm -q src/Card.tsx && git commit -q -m gone && seq 600 900 > src/Card.tsx && git add -A && git commit -q -m other",
+      expected: base,
+      onlyIgnoringCase: true,
+      status: "",
+    },
+    {
+      name: "renames a file by its capitals that the developer replaced with a link",
+      winner: "mv src/Card.tsx src/card.tsx",
+      during: "rm src/Card.tsx && ln -s app.ts src/Card.tsx",
+      expected: base,
+      onlyIgnoringCase: true,
+      status: " T src/Card.tsx",
+    },
+    {
+      name: "renames a folder by its capitals that the developer moved a file out of",
+      setup: "seq 200 > lib/m.ts && git add -A && git commit -q -m m",
+      winner: "mv lib Lib",
+      during: "git mv lib/m.ts src/m.ts",
+      expected: [...without("lib", "lib/l.ts"), "Lib", "Lib/l.ts", "src/m.ts"],
+      onlyIgnoringCase: true,
+      status: "R  lib/l.ts -> Lib/l.ts\nR  lib/m.ts -> src/m.ts",
+    },
+    {
+      name: "renames two folders by their capitals where the developer left only files of their own",
+      setup: "mkdir ui && echo u > ui/u.ts && git add -A && git commit -q -m ui",
+      winner: "mv lib Lib && mv ui Ui",
+      during: "git mv lib library && mkdir lib && echo own > lib/own.ts && rm ui/u.ts && echo mine > ui/mine.ts",
+      expected: [...without("lib/l.ts"), "lib/own.ts", "library", "library/l.ts", "ui", "ui/mine.ts"],
+      onlyIgnoringCase: true,
+      status: "R  lib/l.ts -> library/l.ts\n D ui/u.ts\n?? lib/own.ts\n?? ui/mine.ts",
+    },
+    {
+      name: "renames a file by its capitals that Git tracks and ignores",
+      winner: "echo '*.tsx' >> $(git rev-parse --git-common-dir)/info/exclude && mv src/Card.tsx src/card.tsx",
+      expected: [...without("src/Card.tsx"), "src/card.tsx"],
+      onlyIgnoringCase: true,
+    },
+    {
+      name: "renames two files by their capitals, one of which the developer deleted",
+      winner: "mv src/Card.tsx src/card.tsx && mv lib/l.ts lib/L.ts",
+      during: "rm src/Card.tsx",
+      expected: [...without("src/Card.tsx", "lib/l.ts"), "lib/L.ts"],
+      onlyIgnoringCase: true,
+      status: "R  lib/l.ts -> lib/L.ts\n D src/Card.tsx",
+    },
+    {
+      name: "renames a file by its capitals that the developer's index doesn't have",
+      winner: "mv src/Card.tsx src/card.tsx",
+      during: "git rm -q --cached src/Card.tsx",
+      expected: [...without("src/Card.tsx"), "src/card.tsx"],
+      onlyIgnoringCase: true,
+    },
+    { name: "deletes a folder", winner: "rm -rf src/old", expected: without(...old) },
+    {
+      name: "commits the deletion of a folder",
+      winner: "git rm -r -q src/old && git commit -q -m winner",
+      expected: without(...old),
+    },
+    {
+      name: "deletes a folder that holds the developer's ignored file",
+      winner: "rm -rf src/old",
+      during: "echo k > src/old/k.log",
+      expected: [...without("src/old/deep", "src/old/deep/o.ts"), "src/old/k.log"],
+    },
+    {
+      name: "deletes a folder beside the developer's empty one",
+      winner: "rm -rf src/old/deep",
+      during: "mkdir src/old/empty",
+      expected: [...without("src/old/deep", "src/old/deep/o.ts"), "src/old/empty"],
+    },
+    {
+      name: "puts a submodule in place of a folder",
+      winner:
+        'git init -q sub && git -C sub -c user.name=t -c user.email=t@t -c commit.gpgsign=false commit -q --allow-empty -m s && git rm -r -q src/old && git -c protocol.file.allow=always submodule add -q "$PWD/sub" src/old && rm -rf sub && git commit -q -m winner',
+      expected: [...without("src/old/deep", "src/old/deep/o.ts"), ".gitmodules"],
+      onlyDisk: true,
+    },
+    {
+      name: "puts a submodule in place of a folder, in other capitals",
+      winner:
+        'git init -q sub && git -C sub -c user.name=t -c user.email=t@t -c commit.gpgsign=false commit -q --allow-empty -m s && git rm -r -q src/old && git -c protocol.file.allow=always submodule add -q "$PWD/sub" src/Old && rm -rf sub && git commit -q -m winner',
+      expected: [...without(...old), ".gitmodules", "src/Old"],
+      onlyIgnoringCase: true,
+      onlyDisk: true,
+      status: "",
+    },
+    {
+      name: "deletes a folder where the developer staged a submodule while the vote waited",
+      winner: "git rm -r -q src/old && git commit -q -m winner",
+      parked: "mkdir -p src/old && git update-index --add --cacheinfo 160000,$(git rev-parse HEAD),src/old",
+      expected: without("src/old/deep", "src/old/deep/o.ts"),
+      onlyDisk: true,
+    },
+    {
+      name: "puts a link to the developer's folder in place of a folder",
+      winner: "rm -rf src/old && ln -s ../lib src/old",
+      during: "mkdir lib/deep",
+      expected: [...without("src/old/deep", "src/old/deep/o.ts"), "lib/deep"],
+      onlyDisk: true,
+    },
+  ])
+    it.live(`finishes a winner that ${scenario.name}`, () =>
+      Effect.gen(function* () {
+        const { root, promote, finish, ignoresCase } = yield* battle(scenario.winner, scenario.during, scenario.setup)
+        if (scenario.onlyIgnoringCase && !ignoresCase) return
+        expect((yield* promote()).conflicts).toEqual([])
+        if (scenario.parked) yield* sh(root, scenario.parked)
+        yield* finish
+        expect(yield* listing(root)).toEqual([...scenario.expected].sort())
+        if (scenario.status !== undefined) {
+          const status = yield* Effect.promise(() => $`git status --porcelain -uall`.cwd(root).quiet().text())
+          expect(status.trimEnd()).toBe(scenario.status)
+        }
+        if (scenario.onlyDisk) return
+        // Git has the same names, so the next battle starts with them.
+        const next = yield* snapshotBase({ canonical: root })
+        const files = (yield* listing(root)).filter((path) => /\.tsx?$|ignore$/.test(path))
+        expect((yield* sh(root, `git ls-tree -r --name-only ${next.baseTree}`)).split("\n").sort()).toEqual(files)
+      }),
+    )
+
+  it.live("restores the old names and folders when the vote was not finished", () =>
+    Effect.gen(function* () {
+      const { root, promote, restore } = yield* battle(
+        "mv src/Card.tsx src/card.tsx && echo 6 >> src/card.tsx && rm -rf src/old",
+        "echo mine > notes.txt",
+      )
+      const state = Effect.all([
+        listing(root),
+        sh(root, "git status --porcelain -uall; git ls-files -s; cat src/*.ts* notes.txt"),
+      ])
+      const before = yield* state
+      yield* promote()
+      expect(yield* restore).toBe(true)
+      expect(yield* state).toEqual(before)
+    }),
+  )
+
+  it.live("keeps the name and the edits of a file the developer edited", () =>
+    Effect.gen(function* () {
+      const { root, promote, finish, ignoresCase } = yield* battle(
+        "mv src/Card.tsx src/card.tsx && echo 6 >> src/card.tsx",
+        "sed -i.log s/1/mine/ src/Card.tsx && rm src/*.log",
+      )
+      if (!ignoresCase) return
+      expect((yield* promote()).conflicts).toEqual([])
+      yield* finish
+      expect(yield* listing(root)).toEqual([...base].sort())
+      expect(yield* sh(root, "cat src/Card.tsx && git diff --name-only")).toBe("mine\n2\n3\n4\n5\n6\nsrc/Card.tsx")
+    }),
+  )
+
+  it.live("keeps an edit the developer stages while the names are being changed", () =>
+    Effect.gen(function* () {
+      const { root, promote, finish, ignoresCase } = yield* battle("mv src/Card.tsx src/card.tsx")
+      if (!ignoresCase) return
+      yield* promote()
+      const real = yield* Git.Service
+      // The index is read for its submodules, for the names, and once more before the write.
+      let reads = 0
+      const git: Git.Interface = {
+        ...real,
+        run: (args, opts) =>
+          real.run(args, opts).pipe(
+            Effect.tap(() => {
+              if (!args.includes("-v") || ++reads !== 2) return Effect.void
+              return sh(root, "echo mine > src/Card.tsx && git add src/Card.tsx")
+            }),
+          ),
+      }
+      yield* finish.pipe(Effect.provideService(Git.Service, git))
+      expect(reads).toBe(3)
+      expect(yield* sh(root, "git show :src/card.tsx && cat src/card.tsx")).toBe("mine\nmine")
+    }),
+  )
+
+  it.live("gives the same commit when a side with many new names is saved again", () =>
+    Effect.gen(function* () {
+      const { candidate, result } = yield* battle(
+        "for i in 1 2 3 4 5 6 7 8; do mkdir c$i && echo n > c$i/New.ts; done && git add -A && for i in 1 2 3 4 5 6 7 8; do mv c$i/New.ts c$i/new.ts; done",
+      )
+      const baseSHA = yield* sh(candidate, "git rev-parse HEAD")
+      for (let i = 0; i < 10; i++) {
+        const again = yield* finalize({ worktree: candidate, baseSHA, permanentRef: "refs/battles/names/a" })
+        expect(again.finalCommit).toBe(result.finalCommit)
+      }
+    }),
+  )
+
+  it.live("keeps an edit hidden that the developer hides from Git", () =>
+    Effect.gen(function* () {
+      const { root, promote, finish, ignoresCase } = yield* battle(
+        "mv lib Lib",
+        "git update-index --assume-unchanged lib/l.ts && echo mine > lib/l.ts",
+      )
+      if (!ignoresCase) return
+      yield* promote()
+      yield* finish
+      expect(yield* sh(root, "cat lib/l.ts; git status --porcelain")).toBe("mine")
+    }),
+  )
+
+  it.live("leaves the name of a file the developer kept as theirs", () =>
+    Effect.gen(function* () {
+      const { root, promote, finish, ignoresCase } = yield* battle(
+        "mv src/Card.tsx src/card.tsx && echo winner > src/card.tsx && mv src Src",
+        "echo mine > src/Card.tsx",
+      )
+      if (!ignoresCase) return
+      yield* promote({ action: "yours", paths: ["src/Card.tsx"] })
+      yield* finish
+      // The other files in the folder are the winner's, so the folder has its new name.
+      expect(yield* listing(root)).toEqual(base.map((path) => path.replace(/^src/, "Src")).sort())
+      expect(yield* sh(root, "cat Src/Card.tsx")).toBe("mine")
+    }),
+  )
+
+  it.live("leaves every name when the developer kept their branch without the winner's commits", () =>
+    Effect.gen(function* () {
+      const { root, promote, finish, ignoresCase } = yield* battle(
+        "mv src/Card.tsx src/card.tsx && echo winner > src/card.tsx && mv lib Lib && git commit -q -a -m winner",
+        "echo mine > src/Card.tsx && git commit -q -a -m mine",
+      )
+      if (!ignoresCase) return
+      yield* promote(undefined, "yours")
+      yield* finish
+      expect(yield* listing(root)).toEqual([...base].sort())
+      expect(yield* sh(root, "cat src/Card.tsx && git status --porcelain")).toBe("mine")
+    }),
+  )
+
+  it.live("leaves the name of a file that is different on the branch the winner switched to", () =>
+    Effect.gen(function* () {
+      const { root, promote, finish, ignoresCase } = yield* battle(
+        "mv src/Card.tsx src/card.tsx && mv lib Lib",
+        "true",
+        "git switch -q -c other && echo other > src/Card.tsx && git commit -q -a -m other && git switch -q -",
+      )
+      if (!ignoresCase) return
+      yield* promote(undefined, "agent", "other")
+      yield* finish
+      expect(yield* listing(root)).toEqual(base.map((path) => path.replace(/^lib/, "Lib")).sort())
+      expect(yield* sh(root, "git branch --show-current && cat src/Card.tsx")).toBe("other\nother")
+    }),
+  )
+
+  it.live("keeps a staged copy that is in the way of a new name", () =>
+    Effect.gen(function* () {
+      const { root, promote, finish, ignoresCase } = yield* battle(
+        "echo w > src/Config && git add -A && mv src/Config src/config && mv lib Lib",
+        // Both copies are only in the index, a file under the new name and one that has the new name of a folder.
+        "mkdir src/config && echo mine > src/config/a.txt && git add -A && rm -r src/config && git update-index --add --cacheinfo 100644,$(git rev-parse :src/config/a.txt),Lib",
+      )
+      if (!ignoresCase) return
+      yield* promote()
+      yield* finish
+      expect(yield* sh(root, "git show :src/config/a.txt && git show :Lib")).toBe("mine\nmine")
+    }),
+  )
+
+  it.live("keeps a staged copy when two files would get the same new name", () =>
+    Effect.gen(function* () {
+      const { root, promote, finish, ignoresCase } = yield* battle(
+        "echo w > lib/a.ts && git add -A && mv lib/a.ts lib/A.ts && mv lib Lib",
+        "echo mine > lib/A.ts && git add -A && rm lib/A.ts",
+      )
+      if (!ignoresCase) return
+      yield* promote()
+      yield* finish
+      expect(yield* sh(root, "git ls-files -s | cut -d' ' -f2 | xargs -n1 git cat-file -p")).toContain("mine")
+      expect(yield* listing(root)).toContain("lib")
+    }),
+  )
+
+  it.live("leaves a folder's name when the developer kept their branch and the winner staged a new one", () =>
+    Effect.gen(function* () {
+      const { root, promote, finish, ignoresCase } = yield* battle(
+        "echo winner > src/Card.tsx && git commit -q -a -m winner && git mv lib tmp && git mv tmp Lib",
+        "echo mine > src/Card.tsx && git commit -q -a -m mine",
+      )
+      if (!ignoresCase) return
+      yield* promote(undefined, "yours")
+      yield* finish
+      expect(yield* listing(root)).toEqual([...base].sort())
+    }),
+  )
+
+  it.live("renames a file by its capitals that the developer took the winner's version of", () =>
+    Effect.gen(function* () {
+      const { root, promote, finish, ignoresCase } = yield* battle(
+        "mv src/Card.tsx src/card.tsx && echo winner > src/card.tsx",
+        "echo mine > src/Card.tsx",
+      )
+      if (!ignoresCase) return
+      yield* promote({ action: "agent", paths: ["src/Card.tsx"] })
+      yield* finish
+      expect(yield* listing(root)).toEqual([...without("src/Card.tsx"), "src/card.tsx"].sort())
+      expect(yield* sh(root, "cat src/card.tsx")).toBe("winner")
+    }),
+  )
+
+  it.live("finishes with the old names when they can't be checked", () =>
+    Effect.gen(function* () {
+      const { root, promote, finish, ignoresCase } = yield* battle(
+        "mv src/Card.tsx src/card.tsx && echo ./card > src/app.ts",
+      )
+      let failed = false
+      const real = yield* Git.Service
+      const git: Git.Interface = {
+        ...real,
+        run: (args, opts) => {
+          if (args[0] !== "cat-file" || args[1] !== "commit") return real.run(args, opts)
+          failed = true
+          return real.run(["cat-file", "nothing"], opts)
+        },
+      }
+      yield* promote().pipe(Effect.provideService(Git.Service, git))
+      yield* finish
+      expect(yield* sh(root, "cat src/app.ts")).toBe("./card")
+      if (!ignoresCase) return
+      expect(failed).toBe(true)
+      expect(yield* listing(root)).toEqual([...base].sort())
+      expect(yield* sh(root, "git ls-files src/card.tsx src/Card.tsx")).toBe("src/Card.tsx")
+    }),
+  )
+
+  it.live("takes no names from a note the winner forged for a file it doesn't have", () =>
+    Effect.gen(function* () {
+      const { root, promote, finish } = yield* battle(
+        `echo n > n.ts && git add -A && GIT_COMMITTER_NAME='OpenCode Arena' GIT_COMMITTER_EMAIL=arena@localhost git commit -q -m x -m 'Agent-Duel-Case-Renames: [["mine.ts","MINE.ts"]]'`,
+        "echo m > mine.ts",
+      )
+      yield* promote()
+      yield* finish
+      expect(yield* listing(root)).toEqual([...base, "mine.ts", "n.ts"].sort())
+    }),
+  )
+
+  it.live("leaves the names on a disk that tells capitals apart", () =>
+    Effect.gen(function* () {
+      // The names come from a disk that doesn't, so here the side writes the note itself.
+      const { root, promote, finish, ignoresCase } = yield* battle(
+        `echo n > n.ts && git add -A && GIT_COMMITTER_NAME='OpenCode Arena' GIT_COMMITTER_EMAIL=arena@localhost git commit -q -m x -m 'Agent-Duel-Case-Renames: [["src/Card.tsx","card.tsx"]]'`,
+      )
+      if (ignoresCase) return
+      yield* promote()
+      yield* finish
+      expect(yield* listing(root)).toEqual([...base, "n.ts"].sort())
+      expect(yield* sh(root, "git status --porcelain")).toBe("")
+    }),
+  )
+
+  it.live("removes an emptied folder beside a file with that name in other capitals", () =>
+    Effect.gen(function* () {
+      const { root, promote, finish, ignoresCase } = yield* battle(
+        "rm -r lib",
+        "true",
+        "[ $(git config core.ignoreCase) ] || (echo r > LIB && git add -A && git commit -q -m r)",
+      )
+      if (ignoresCase) return
+      yield* promote()
+      yield* finish
+      expect(yield* listing(root)).toEqual([...without("lib", "lib/l.ts"), "LIB"].sort())
+    }),
+  )
+
+  it.live("doesn't hide a renamed file's later edits under core.ignoreStat", () =>
+    Effect.gen(function* () {
+      const { root, promote, finish, ignoresCase } = yield* battle("mv src/Card.tsx src/card.tsx")
+      if (!ignoresCase) return
+      yield* sh(root, "git config core.ignoreStat true")
+      yield* promote()
+      yield* finish
+      expect(yield* sh(root, "git ls-files -v src/card.tsx")).toBe("H src/card.tsx")
+    }),
+  )
+
+  it.live("takes no names from a commit the winner wrote", () =>
+    Effect.gen(function* () {
+      const names = JSON.stringify([
+        ["src/Card.tsx", "../../Card.tsx"],
+        ["src/app.ts", "evil.ts"],
+        ["lib/", "Lib"],
+      ])
+      const { root, promote, finish } = yield* battle(
+        `echo n > n.ts && git add -A && git commit -q -m 'x' -m 'Agent-Duel-Case-Renames: ${names}'`,
+      )
+      yield* promote()
+      yield* finish
+      expect(yield* listing(root)).toEqual([...base, "n.ts"].sort())
+    }),
+  )
+})
+
+/**
  * The apply records what it is about to write, so a restore after a quit puts back only that. The
  * apply here is the real one, left as a quit leaves it by keeping its safety refs as the service does.
  */

@@ -13,6 +13,7 @@ import {
   realpath,
   rename,
   rm,
+  rmdir,
   stat,
   unlink,
   utimes,
@@ -2722,6 +2723,9 @@ type LayoutFindingKind = "case" | "nested_git" | "gitlink" | "special" | "missin
 type LayoutFinding = {
   readonly kind: LayoutFindingKind
   readonly path: string
+  /** What the disk calls it, for "case", and whether that is a folder. */
+  readonly found?: string
+  readonly folder?: boolean
 }
 
 /** The layout checks in the order verification reports them. */
@@ -2833,7 +2837,7 @@ async function walkLayout(root: string, layout: TrackedLayout, repair: boolean, 
           // Same inode under both names means the filesystem matched them; on a case-sensitive one
           // the two are different files and the extra one is not the snapshot's.
           if (exact !== undefined && (await sameEntry(join(absolute, name), join(absolute, exact)))) {
-            findings.push({ kind: "case", path: at(exact) })
+            findings.push({ kind: "case", path: at(exact), found: name, folder: entry.isDirectory() })
             if (repair) {
               const temporary = join(absolute, `.agent-duel-rename-${randomUUID()}`)
               change()
@@ -2929,6 +2933,86 @@ function snapshotLayout(listing: string) {
     entries.flatMap((entry) => (entry.fields[0] === "160000" ? [entry.path] : [])),
   )
 }
+
+/** A path as Git knows it, a folder's with a slash at the end, and its last part as the winner's disk has it. */
+type CaseRename = readonly [path: string, name: string]
+
+/** A name the disk has in other capitals. One that differs in its accents' encoding is the same name. */
+function respelled(finding: LayoutFinding): finding is LayoutFinding & { readonly found: string } {
+  return !!finding.found && finding.found.normalize("NFC") !== basename(finding.path).normalize("NFC")
+}
+
+/** A path to look up by the exact spelling of its last part, whatever the capitals of the folders above it. */
+function nameKey(path: string) {
+  return `${foldName(dirname(path))}/${basename(path).normalize("NFC")}`
+}
+
+/** Files and the folders above them, to look up with `nameKey`. */
+function nameKeys(files: readonly string[]) {
+  return new Set([...files, ...trackedLayout(files, []).names.keys()].map(nameKey))
+}
+
+const treeFiles = Effect.fnUntraced(function* (git: Git.Interface, root: string, tree: string) {
+  const listing = yield* run(git, root, "read_tree_files", ["ls-tree", "-r", "-z", "--name-only", tree])
+  return listing.text().split("\0").filter(Boolean)
+})
+
+/**
+ * The names a side changed only in their capitals. With `core.ignoreCase` Git sees no such rename until it
+ * is staged with `git mv`, so `tree` still has the old ones. `git mv lib/a.ts Lib/a.ts` is the other way
+ * round, the disk keeps `lib`. So a name the disk still has from `base` is not a new one, and of a folder
+ * `base` didn't have nothing tells which name is the new one, so Git's stays.
+ */
+const caseRenames = Effect.fn("ArenaGit.caseRenames")(function* (
+  git: Git.Interface,
+  root: string,
+  tree: string,
+  base: string,
+) {
+  const layout = snapshotLayout((yield* run(git, root, "read_result_names", ["ls-tree", "-r", "-z", tree])).text())
+  const findings = (yield* reconcileLayout(root, layout, false)).filter(respelled)
+  if (findings.length === 0) return []
+  const known = nameKeys(yield* treeFiles(git, root, base))
+  // The folders are read side by side. In a fixed order, the same side gives the same commit again.
+  findings.sort((left, right) => byPath(left.path, right.path))
+  return findings.flatMap(({ path, found }): CaseRename[] => {
+    const folder = layout.names.has(path)
+    if (known.has(nameKey(`${dirname(path)}/${found}`)) || (folder && !known.has(nameKey(path)))) return []
+    return [[folder ? `${path}/` : path, found.normalize("NFC")]]
+  })
+})
+
+const CASE_RENAMES = "Agent-Duel-Case-Renames: "
+
+/** A commit message that carries the names, for Git's stdin since a long list doesn't fit in an argument. */
+function withCaseRenames(message: string, renames?: readonly CaseRename[]) {
+  const text = renames ? `${message}\n\n${CASE_RENAMES}${JSON.stringify(renames)}\n` : `${message}\n`
+  return Stream.make(new TextEncoder().encode(text))
+}
+
+/**
+ * The names a commit of Arena's carries, if it has the line. A side can write the same line, so only a
+ * change of capitals is taken.
+ */
+const readCaseRenames = Effect.fnUntraced(function* (git: Git.Interface, root: string, commit: string) {
+  const text = (yield* run(git, root, "read_case_renames", ["cat-file", "commit", commit])).text()
+  const line = text.split("\n").find((item) => item.startsWith(CASE_RENAMES))
+  if (!line || !text.includes("\ncommitter OpenCode Arena <arena@localhost> ")) return undefined
+  let names: unknown
+  try {
+    names = JSON.parse(line.slice(CASE_RENAMES.length))
+  } catch {
+    return undefined
+  }
+  if (!Array.isArray(names)) return undefined
+  return names.filter(
+    (item): item is CaseRename =>
+      Array.isArray(item) &&
+      typeof item[0] === "string" &&
+      typeof item[1] === "string" &&
+      foldName(basename(item[0])) === foldName(item[1]),
+  )
+})
 
 /**
  * Bring a kept contestant worktree, in whatever state its previous occupant left it, to the exact
@@ -3784,14 +3868,18 @@ export const finalize = Effect.fn("ArenaGit.finalize")(function* (input: Finaliz
   const rawTree = yield* read(git, root, "read_raw_tree", ["rev-parse", `${rawHead}^{tree}`])
   const rawHeadDescendsFromBase = yield* isAncestor(git, root, frozenHead, rawHead)
   const agentCommits = yield* readCommitChain(git, root, frozenHead, rawHead)
-  const wrapperCreated = finalTree !== rawTree || !rawHeadDescendsFromBase
+  const renames = yield* caseRenames(git, root, finalTree, input.baseSHA).pipe(
+    Effect.catch((cause) => Effect.logWarning("Arena could not read a side's names", { cause }).pipe(Effect.as([]))),
+  )
+  const wrapperCreated = finalTree !== rawTree || !rawHeadDescendsFromBase || renames.length > 0
   const finalCommit = wrapperCreated
     ? yield* read(
         git,
         root,
         "create_wrapper_commit",
-        ["commit-tree", finalTree, "-p", rawHeadDescendsFromBase ? rawHead : input.baseSHA, "-m", "Arena result"],
+        ["commit-tree", finalTree, "-p", rawHeadDescendsFromBase ? rawHead : input.baseSHA],
         {
+          stdin: withCaseRenames("Arena result", renames.length > 0 ? renames : undefined),
           env: {
             GIT_AUTHOR_NAME: "OpenCode Arena",
             GIT_AUTHOR_EMAIL: "arena@localhost",
@@ -4283,8 +4371,10 @@ const snapshotCommit = Effect.fn("ArenaGit.snapshotCommit")(function* (
   tree: string,
   parent: string,
   message: string,
+  renames?: readonly CaseRename[],
 ) {
-  return yield* read(git, root, "create_promotion_snapshot", ["commit-tree", tree, "-p", parent, "-m", message], {
+  return yield* read(git, root, "create_promotion_snapshot", ["commit-tree", tree, "-p", parent], {
+    stdin: withCaseRenames(message, renames),
     env: {
       GIT_AUTHOR_NAME: "OpenCode Arena",
       GIT_AUTHOR_EMAIL: "arena@localhost",
@@ -4956,11 +5046,38 @@ export const promoteWinnerState = Effect.fn("ArenaGit.promoteWinnerState")(funct
     )
   }
 
+  // The names wait in the record for `finishWinnerPromotion`: until then this can be undone, and the undo
+  // finds each file by the name it had. A file gets its new name only when the developer's own is still the one
+  // the battle started from, and a folder when such a file, or one the winner added, is in it.
+  // With no list at all, no name on the disk is changed. An empty list still lets the finish correct the
+  // names Git already has right.
+  const renames = yield* Effect.gen(function* () {
+    // Keeping their branch without the winner's commits keeps its names too.
+    const { action, agent } = input.checkoutAction ?? {}
+    if (action === "yours" && agent && !(yield* isAncestor(git, root, agent, resultingHead))) return undefined
+    const noted = yield* readCaseRenames(git, root, input.resultCommit)
+    if (!noted) return []
+    const changed = new Set<string>()
+    for (const theirs of existingTargetTip ? [publicWorkingTree, existingTargetTip] : [publicWorkingTree]) {
+      const args = ["diff-tree", "-r", "-z", "--no-renames", "--name-only", baseWorkingTree, theirs]
+      for (const path of (yield* run(git, root, "read_changed_files", args)).text().split("\0")) changed.add(path)
+    }
+    // Only names the result has, since a side can write the note itself.
+    const result = yield* treeFiles(git, root, resultTree)
+    const files = new Set(result.filter((path) => (chosen.has(path) ? choice?.action === "agent" : !changed.has(path))))
+    const folders = trackedLayout(files, []).names
+    return noted.filter(([path]) => (path.endsWith("/") ? folders.has(path.slice(0, -1)) : files.has(path)))
+  }).pipe(
+    // Without the names the vote ends with the old ones. That is no reason to refuse it.
+    Effect.catch((cause) =>
+      Effect.logWarning("Arena could not check the winner's names", { cause }).pipe(Effect.as(undefined)),
+    ),
+  )
   yield* recordApplied(
     git,
     root,
     input.safetyRef,
-    yield* snapshotCommit(git, root, worktreeTree, resultingHead, "Agent Duel applied state"),
+    yield* snapshotCommit(git, root, worktreeTree, resultingHead, "Agent Duel applied state", renames),
     yield* snapshotCommit(git, root, indexTree, resultingHead, "Agent Duel applied index"),
   )
 
@@ -5703,6 +5820,124 @@ const holdsApplied = Effect.fn("ArenaGit.holdsApplied")(function* (
   )
 })
 
+/**
+ * What the apply leaves to do once nothing undoes it any more: remove the folders it emptied, as `git
+ * checkout` does, and give the index and the disk the capitals of the winner's names.
+ */
+const tidyApplied = Effect.fn("ArenaGit.tidyApplied")(function* (git: Git.Interface, root: string, safetyRef: string) {
+  const applied = appliedRef(safetyRef)
+  if ((yield* git.run(["rev-parse", "--verify", "--quiet", applied], { cwd: root })).exitCode !== 0) return
+  const delta = yield* run(git, root, "read_applied_names", [
+    "diff-tree",
+    "-r",
+    "-z",
+    "--no-renames",
+    safetyRef,
+    applied,
+  ])
+  const fields = delta.text().split("\0")
+  const paths = (change: RegExp) => fields.filter((_, i) => i % 2 === 1 && change.test(fields[i - 1]))
+  const result = yield* treeFiles(git, root, applied)
+  const submodules = paths(/^:\d+ 160000 .*A$/)
+  const readIndex = run(git, root, "read_index_names", ["ls-files", "-s", "-v", "-z"]).pipe(
+    Effect.map((listing) => listedEntries(listing.text())),
+  )
+  // The winner's new submodules, and those the developer staged while the vote waited.
+  const staged = (yield* readIndex).filter(({ fields: [, mode] }) => mode === "160000").map(({ path }) => path)
+  const links = new Set([...submodules, ...staged].map(foldName))
+  const folders = [...trackedLayout(paths(/D$/), []).names.keys()].filter(Boolean)
+  yield* Effect.promise(async () => {
+    // Not through a link the winner put in place of a folder.
+    const real = new Set(["."])
+    for (const folder of folders.sort((a, b) => a.length - b.length)) {
+      const entry = await lstat(join(root, folder)).catch(() => undefined)
+      if (real.has(dirname(folder)) && entry?.isDirectory()) real.add(folder)
+    }
+    // Deepest first. `rmdir` refuses a folder that holds anything, ignored files and repositories included.
+    // A submodule's, in any capitals, stays though it is empty.
+    for (const folder of [...real].slice(1).reverse())
+      if (!links.has(foldName(folder))) await rmdir(join(root, folder)).catch(() => undefined)
+  })
+
+  const names = yield* readCaseRenames(git, root, applied)
+  if (!names) return
+  const renames = new Map(names)
+  const respell = (path: string) => {
+    const parts = path.split("/")
+    const at = (i: number) => parts.slice(0, i + 1).join("/") + (i < parts.length - 1 ? "/" : "")
+    return parts.map((part, i) => renames.get(at(i)) ?? part).join("/")
+  }
+  const readMoves = Effect.gen(function* () {
+    if (renames.size === 0) return []
+    const entries = yield* readIndex
+    // Writing an entry evicts the one with its name, the ones it lies in and the ones that lie in it, even if
+    // they are the only copy. A new name differs only in capitals, so if no two entries meet without them, none
+    // is evicted. If two do, every name stays.
+    const folded = entries.map(({ path }) => foldName(path))
+    const folders = trackedLayout(folded, []).names
+    if (new Set(folded).size < folded.length || folded.some((path) => folders.has(path))) return undefined
+    return entries.flatMap(({ fields, path }) => {
+      const to = respell(path)
+      return to === path ? [] : [{ fields, path, to }]
+    })
+  })
+  // Only where this disk holds both names as one file, and the developer didn't delete it or put a folder there.
+  const moves = yield* readMoves
+  if (!moves) return
+  const same = yield* Effect.promise(() =>
+    Promise.all(
+      moves.map(async ({ fields: [, mode], path, to }) => {
+        const entry = await lstat(join(root, path)).catch(() => undefined)
+        if (!entry || (entry.isDirectory() && mode !== "160000")) return false
+        return sameEntry(join(root, path), join(root, to)).catch(() => false)
+      }),
+    ),
+  )
+  const held = new Set(moves.filter((_, i) => same[i]).map(({ path }) => path))
+  // Read again right before the write: with many files the look at the disk takes long enough to stage an edit.
+  const latest = held.size > 0 ? yield* readMoves : []
+  if (!latest) return
+  const renamed = latest.filter(({ path }) => held.has(path))
+  // The names stay when an entry has a flag that hides the developer's edits, which writing it again would
+  // drop, or is a submodule, whose old path `.gitmodules` still has.
+  if (renamed.some(({ fields: [tag, mode] }) => tag !== "H" || mode === "160000")) return
+  if (renamed.length > 0) {
+    const zero = "0".repeat(renamed[0].fields[2].length)
+    const lines = [
+      ...renamed.map(({ path }) => `0 ${zero}\t${path}\0`),
+      ...renamed.map(({ fields, to }) => `${fields.slice(1).join(" ")}\t${to}\0`),
+    ]
+    yield* run(git, root, "write_renamed_index", ["update-index", "-z", "--index-info"], {
+      stdin: Stream.make(new TextEncoder().encode(lines.join(""))),
+    })
+    yield* git.run(["update-index", "-q", "--refresh"], { cwd: root })
+  }
+
+  // Writing to `Lib/a.ts` where the disk has `lib` leaves the folder `lib`, so names Git had right are looked
+  // at too. The disk's name is an old one if the project had it before or the apply wrote it, and the result
+  // doesn't have it. Any other is the developer's own, and so is a folder in the place of a file.
+  const written = [...paths(/A$/), ...result.filter((path) => respell(path) !== path)].map(respell)
+  if (written.length === 0) return
+  const layout = trackedLayout(written, submodules)
+  const isFolder = (path: string) => layout.names.has(path) || layout.gitlinks.has(path)
+  const findings = (yield* reconcileLayout(root, layout, false))
+    .filter(respelled)
+    .filter(({ path, folder }) => folder === isFolder(path))
+  if (findings.length === 0) return
+  const before = nameKeys([...(yield* treeFiles(git, root, safetyRef)), ...result])
+  const after = nameKeys(result.map(respell))
+  const isOld = (name: string) => before.has(name) && !after.has(name)
+  yield* Effect.forEach(
+    findings.filter(({ path, found }) => isOld(nameKey(`${dirname(path)}/${found}`))),
+    ({ path, found }) =>
+      Effect.tryPromise({
+        try: () => rename(join(root, dirname(path), found), join(root, path)),
+        catch: (cause) => new OperationError("rename_applied_file", String(cause)),
+      }).pipe(Effect.catch((cause) => Effect.logWarning("Arena could not rename a file", { cause }))),
+    { discard: true },
+  )
+})
+
 /** Complete a successful promotion after its result has been durably persisted by the service. */
 export const finishWinnerPromotion = Effect.fn("ArenaGit.finishWinnerPromotion")(function* (input: {
   readonly canonical: string
@@ -5720,6 +5955,10 @@ export const finishWinnerPromotion = Effect.fn("ArenaGit.finishWinnerPromotion")
   if (conflicts.length > 0) {
     return yield* Effect.fail(new OperationError("verify_winner_conflicts", `Unresolved files: ${conflicts.join(", ")}`))
   }
+  // The winner's content is in place, so a name or folder that can't be changed doesn't fail the vote.
+  yield* tidyApplied(trackingStat(git), root, input.safetyRef).pipe(
+    Effect.catch((cause) => Effect.logWarning("Arena could not finish the winner's names", { cause })),
+  )
   if (input.retainSafetyRef) {
     yield* deleteRefs(git, root, "delete_winner_branch_marker", [
       promotionBranchMarkerRef(input.safetyRef),
