@@ -22,7 +22,7 @@ import {
 } from "fs/promises"
 import { tmpdir } from "os"
 import { pathToFileURL } from "node:url"
-import { basename, dirname, join, resolve } from "path"
+import { basename, dirname, join, resolve, sep } from "path"
 import { Git } from "@/git"
 import { safeDirectory } from "@opencode/core/util/git-safe-directory"
 import { FSUtil } from "@opencode/util/fs-util"
@@ -631,6 +631,9 @@ const readBranch = Effect.fn("ArenaGit.readBranch")(function* (git: Git.Interfac
  * no such file, and list them. `write-tree` refuses an index that still holds them. HEAD's version
  * leaves a file with conflict markers as an unstaged edit; staging the markers would say the conflict
  * was resolved. Only for an index copy: on the real one this ends the merge. `only` limits it to those paths.
+ *
+ * Stage 2 is Git's entry for HEAD's side, but it holds the markers when both branches renamed the file.
+ * It is used only for HEAD's content at a name HEAD does not have, as when the other branch renamed it.
  */
 const settleUnmergedEntries = Effect.fnUntraced(function* (
   git: Git.Interface,
@@ -639,17 +642,31 @@ const settleUnmergedEntries = Effect.fnUntraced(function* (
   only?: ReadonlySet<string>,
 ) {
   const listed = yield* run(git, root, "read_unmerged_entries", ["ls-files", "--unmerged", "-z"], { env })
-  const entries = new Map<string, string>()
-  for (const entry of listed.text().split("\0")) {
-    const match = entry.match(/^(\d+) ([0-9a-f]+) ([123])\t([\s\S]+)$/)
+  const conflicts = listed
+    .text()
+    .split("\0")
+    .flatMap((entry) => {
+      const match = entry.match(/^(\d+) ([0-9a-f]+) ([123])\t([\s\S]+)$/)
+      if (!match || (only && !only.has(match[4]!))) return []
+      return [{ mode: match[1]!, oid: match[2]!, stage: match[3]!, path: match[4]! }]
+    })
+  if (conflicts.length === 0) return []
+  const head = new Map<string, string>()
+  const headOids = new Set<string>()
+  const committed = yield* run(git, root, "read_conflicted_head", ["ls-tree", "-r", "-z", "--full-tree", "HEAD"])
+  for (const entry of committed.text().split("\0")) {
+    const match = entry.match(/^(\d+) \w+ ([0-9a-f]+)\t([\s\S]+)$/)
     if (!match) continue
-    const [, mode, oid, stage, path] = match
-    if (only && !only.has(path!)) continue
-    // Stage 2 is HEAD's side of the merge.
-    if (stage === "2") entries.set(path!, `${mode} ${oid} 0\t${path}`)
-    else if (!entries.has(path!)) entries.set(path!, `0 ${"0".repeat(oid!.length)}\t${path}`)
+    head.set(match[3]!, `${match[1]} ${match[2]} 0\t${match[3]}`)
+    headOids.add(match[2]!)
   }
-  if (entries.size === 0) return []
+  const entries = new Map<string, string>()
+  for (const { mode, oid, stage, path } of conflicts) {
+    const own = head.get(path)
+    if (own) entries.set(path, own)
+    else if (stage === "2" && headOids.has(oid)) entries.set(path, `${mode} ${oid} 0\t${path}`)
+    else if (!entries.has(path)) entries.set(path, `0 ${"0".repeat(oid.length)}\t${path}`)
+  }
   yield* run(git, root, "settle_unmerged_entries", ["update-index", "-z", "--add", "--replace", "--index-info"], {
     env,
     stdin: Stream.make(new TextEncoder().encode(`${[...entries.values()].join("\0")}\0`)),
@@ -3270,6 +3287,8 @@ interface WorkingTreeSnapshotOptions {
   readonly unreadable?: "leave_out" | "refuse"
   /** With `leave_out` and `keepFilesOf`: see `FinalizeInput.baseIndexTree`. */
   readonly baseIndexTree?: string
+  /** The commit the side started from, for the same purpose. */
+  readonly baseHead?: string
 }
 
 interface SnapshotIndexInput extends WorkingTreeSnapshotOptions {
@@ -3395,6 +3414,46 @@ const PASSED_OVER =
 const passedOverPaths = (stderr: string) =>
   Array.from(stderr.matchAll(PASSED_OVER), (match) => match[1] ?? match[2]!)
 
+const onDisk = (files: readonly string[]) =>
+  Effect.promise(() =>
+    Promise.all(
+      files.map((file) =>
+        lstat(file).then(
+          () => true,
+          () => false,
+        ),
+      ),
+    ),
+  )
+
+const UNREADABLE_RULES = /^warning: unable to access '(.*)': (?:Permission denied|Operation not permitted)$/gm
+
+/**
+ * Fail when Git listed the files of `directory` without ignore rules it could not read. It only warns,
+ * and lists what they ignore, such as `.env`, as new files: the result would carry them. The rules cannot
+ * be left out like another unreadable file, so the save fails until they can be read. They are a
+ * `.gitignore`, `info/exclude`, or the file `core.excludesFile` names. One of the user's own outside the
+ * project was as unreadable when the battle started, so the base has those files too.
+ */
+const requireIgnoreRules = Effect.fnUntraced(function* (git: Git.Interface, directory: string, stderr: string) {
+  for (const [, rules] of stderr.matchAll(UNREADABLE_RULES)) {
+    const file = resolve(directory, rules!)
+    if (!rules!.endsWith("info/exclude") && !file.startsWith(join(directory, sep))) continue
+    // Git also warns about a folder it may list but not enter, whether or not it has a `.gitignore`. No
+    // file in there can be read, so none gets into the result. The other rules are not beside their files.
+    if (basename(file) === ".gitignore" && !(yield* onDisk([file]))[0]) {
+      const configured = yield* git.run(["config", "--type=path", "core.excludesFile"], { cwd: directory })
+      if (configured.exitCode !== 0 || resolve(directory, output(configured)) !== file) continue
+    }
+    return yield* Effect.fail(
+      new OperationError(
+        "read_ignore_rules",
+        `Permission denied: ${file}. Without it, ignored files would be saved as part of the result.`,
+      ),
+    )
+  }
+})
+
 const refused = (cause: NodeJS.ErrnoException) => cause.code === "EACCES" || cause.code === "EPERM"
 
 /**
@@ -3429,6 +3488,28 @@ async function refusedPaths(root: string, paths: readonly string[], unlisted = f
   return paths.filter((_, index) => checked[index])
 }
 
+/** The paths whose entry in the scratch index is in none of `trees`. */
+const stagedBySide = Effect.fnUntraced(function* (
+  git: Git.Interface,
+  root: string,
+  env: Record<string, string>,
+  trees: readonly (string | undefined)[],
+) {
+  const differing = yield* Effect.forEach(
+    trees.filter((tree) => tree !== undefined),
+    (tree) =>
+      run(git, root, "read_staged_by_side", ["diff-index", "--cached", "--no-renames", "--name-only", "-z", tree], {
+        env,
+      }).pipe(
+        Effect.map((result) => new Set(result.text().split("\0").filter(Boolean))),
+        // The side's repository can have dropped that tree. The developer's edits then come first.
+        Effect.catch(() => Effect.succeed(new Set<string>())),
+      ),
+  )
+  const [first, ...rest] = differing
+  return new Set([...(first ?? [])].filter((path) => rest.every((paths) => paths.has(path))))
+})
+
 /**
  * Stage the files of `tree` that `add -A` left out only because they are ignored now. A contestant
  * that writes a `.gitignore` hides public files it never touched, such as a Finder `.DS_Store`
@@ -3436,16 +3517,21 @@ async function refusedPaths(root: string, paths: readonly string[], unlisted = f
  * them from the developer's checkout. A file the contestant deleted is gone from disk and stays out.
  *
  * With `unreadable`, a file that is there but cannot be read, itself or through its folder, keeps
- * its entry from `tree` for the same reason. So does one whose index entry is still the one of
- * `unreadable.indexTree`: the index has the developer's staged version, `tree` their unstaged edits,
- * and the staged one would read as the side undoing those, a deletion included. Returns those files.
+ * its entry from `tree` for the same reason. So does one the index holds in another version, since
+ * `tree` has the developer's unstaged edits, and a deletion among them, which the index lacks. What the
+ * side itself staged counts instead: an entry that differs from both `unreadable.indexTree`, the
+ * developer's staged version, and `unreadable.head`, which it gets by unstaging that.
+ *
+ * A file the side took out of the index can still be on disk, and its folder can hide that. It counts as
+ * deleted then only if `unreadable.head` has the same version: the vote deletes it from the developer's
+ * checkout, and an edit of theirs would have no other copy. Returns the files kept.
  */
 const stageMissingFiles = Effect.fnUntraced(function* (
   git: Git.Interface,
   root: string,
   tree: string,
   env: Record<string, string>,
-  unreadable?: { readonly refused: boolean; readonly indexTree?: string },
+  unreadable?: { readonly refused: boolean; readonly indexTree?: string; readonly head?: string },
 ) {
   const listed = yield* run(
     git,
@@ -3465,22 +3551,28 @@ const stageMissingFiles = Effect.fnUntraced(function* (
     ;(status === "D" ? entries : changed).set(path, `${mode} ${oid} 0\t${path}`)
   }
   if (entries.size === 0 && changed.size === 0) return []
-  const kept = unreadable ? yield* Effect.promise(() => refusedPaths(root, [...entries.keys()], true)) : []
-  const older = yield* Effect.promise(() => refusedPaths(root, [...changed.keys()]))
-  if (older.length > 0) {
-    const staged = unreadable?.indexTree
-      ? yield* run(
-          git,
-          root,
-          "read_staged_by_side",
-          ["diff-index", "--cached", "--no-renames", "--name-only", "-z", unreadable.indexTree],
-          { env },
-        ).pipe(
-          Effect.map((result) => new Set(result.text().split("\0"))),
-          // The side's repository can have dropped that tree. The developer's edits then come first.
-          Effect.catch(() => Effect.succeed(new Set<string>())),
-        )
-      : new Set<string>()
+  const kept: string[] = []
+  if (unreadable) {
+    const gone = yield* Effect.promise(() => refusedPaths(root, [...entries.keys()], true))
+    const older = yield* Effect.promise(() => refusedPaths(root, [...changed.keys()]))
+    const staged =
+      gone.length + older.length > 0
+        ? yield* stagedBySide(git, root, env, [unreadable.indexTree, unreadable.head])
+        : new Set<string>()
+    const edited =
+      gone.length > 0 && unreadable.head
+        ? yield* run(git, root, "read_base_edits", [
+            "diff-tree",
+            "-r",
+            "--no-renames",
+            "--name-only",
+            "-z",
+            unreadable.head,
+            tree,
+          ]).pipe(Effect.map((result) => new Set(result.text().split("\0"))))
+        : new Set<string>()
+    const there = yield* onDisk(gone.map((path) => join(root, path)))
+    kept.push(...gone.filter((path, index) => there[index] || !staged.has(path) || edited.has(path)))
     for (const path of older) {
       if (staged.has(path)) continue
       kept.push(path)
@@ -3496,7 +3588,7 @@ const stageMissingFiles = Effect.fnUntraced(function* (
   }
   const missing = [...entries.keys()]
   // A path that became a directory would stage everything under it, ignored setup output included.
-  const onDisk = (yield* Effect.promise(() =>
+  const hidden = (yield* Effect.promise(() =>
     Promise.all(
       missing.map((path) =>
         lstat(join(root, path)).then(
@@ -3506,11 +3598,11 @@ const stageMissingFiles = Effect.fnUntraced(function* (
       ),
     ),
   )).filter((path): path is string => path !== undefined)
-  if (onDisk.length === 0) return kept
+  if (hidden.length === 0) return kept
   const checked = yield* git.run(["check-ignore", "--no-index", "--stdin", "-z"], {
     cwd: root,
     env,
-    stdin: Stream.make(new TextEncoder().encode(`${onDisk.join("\0")}\0`)),
+    stdin: Stream.make(new TextEncoder().encode(`${hidden.join("\0")}\0`)),
   })
   // 1 is "none of them is ignored": what `add -A` left out is a nested repository, not an ignored file.
   if (checked.exitCode === 1 && !checked.unfinished) return kept
@@ -3553,14 +3645,16 @@ const untrackedExclusions = Effect.fnUntraced(function* (
   git: Git.Interface,
   root: string,
   env: Record<string, string>,
+  unreadableFiles: WorkingTreeSnapshotOptions["unreadable"],
 ) {
   const listed = yield* run(
     git,
     root,
     "list_embedded_repositories",
     ["ls-files", "-z", "--others", "--exclude-standard"],
-    { env },
+    { env: { ...env, ...MESSAGES_UNTRANSLATED } },
   )
+  if (unreadableFiles) yield* requireIgnoreRules(git, root, listed.stderr.toString("utf8"))
   const repositories: string[] = []
   const unreadable: string[] = []
   for (const entry of listed.text().split("\0")) {
@@ -3579,6 +3673,7 @@ const embeddedRepositoryFiles = Effect.fnUntraced(function* (
   git: Git.Interface,
   root: string,
   repository: string,
+  unreadableFiles: WorkingTreeSnapshotOptions["unreadable"],
 ): Effect.fn.Return<{ readonly files: string[]; readonly passedOver: string[] }, OperationError> {
   const listed = yield* run(
     git,
@@ -3587,13 +3682,14 @@ const embeddedRepositoryFiles = Effect.fnUntraced(function* (
     ["ls-files", "-z", "--cached", "--others", "--exclude-standard"],
     { env: MESSAGES_UNTRANSLATED },
   )
+  if (unreadableFiles) yield* requireIgnoreRules(git, join(root, repository), listed.stderr.toString("utf8"))
   const files: string[] = []
   const passedOver = passedOverPaths(listed.stderr.toString("utf8")).map((path) => `${repository}/${path}`)
   for (const entry of new Set(listed.text().split("\0"))) {
     if (!entry) continue
     const path = `${repository}/${entry}`
     if (entry.endsWith("/")) {
-      const nested = yield* embeddedRepositoryFiles(git, root, path.slice(0, -1))
+      const nested = yield* embeddedRepositoryFiles(git, root, path.slice(0, -1), unreadableFiles)
       files.push(...nested.files)
       passedOver.push(...nested.passedOver)
     } else if (!entry.split("/").includes(".git")) files.push(path)
@@ -3629,7 +3725,7 @@ const stageEmbeddedRepositories = Effect.fnUntraced(function* (
       cwd: join(root, repository),
     })
     if (common.exitCode === 0 && output(common) === commonGitDir) continue
-    const { files, passedOver } = yield* embeddedRepositoryFiles(git, root, repository)
+    const { files, passedOver } = yield* embeddedRepositoryFiles(git, root, repository, unreadableFiles)
     if (unreadableFiles) left.push(...passedOver)
     for (const path of files) {
       if (windowsUnreadablePath(path)) unreadable.push(path)
@@ -3816,7 +3912,12 @@ const readWorkingTreeState = Effect.fn("ArenaGit.readWorkingTreeState")(function
   return yield* Effect.gen(function* () {
     const env = { GIT_INDEX_FILE: index }
     const seeded = yield* seedSnapshotIndex({ git, root, index, ...options })
-    const { repositories: embedded, unreadable } = yield* untrackedExclusions(git, root, env)
+    const { repositories: embedded, unreadable } = yield* untrackedExclusions(
+      git,
+      root,
+      env,
+      options?.unreadable,
+    )
     const leaveOut = options?.unreadable === "leave_out"
     const refusedFiles = yield* stageWorkingTree(git, root, env, [...embedded, ...unreadable], options?.unreadable)
     if (unreadable.length > 0) yield* Effect.logWarning(UNREADABLE_WARNING, { paths: unreadable })
@@ -3827,7 +3928,9 @@ const readWorkingTreeState = Effect.fn("ArenaGit.readWorkingTreeState")(function
           root,
           options.keepFilesOf,
           env,
-          leaveOut ? { refused: refusedFiles.length > 0, indexTree: options.baseIndexTree } : undefined,
+          leaveOut
+            ? { refused: refusedFiles.length > 0, indexTree: options.baseIndexTree, head: options.baseHead }
+            : undefined,
         )
       : []
     if (refusedFiles.length > 0 || kept.length > 0) {
@@ -4050,6 +4153,7 @@ export const finalize = Effect.fn("ArenaGit.finalize")(function* (input: Finaliz
     keepFilesOf: input.baseSHA,
     unreadable: "leave_out",
     baseIndexTree: input.baseIndexTree ?? input.baseSHA,
+    baseHead: frozenHead,
   })
   const openOperation = yield* repositoryOperation(root).pipe(Effect.catch(() => Effect.succeed(undefined)))
   const rawTree = yield* read(git, root, "read_raw_tree", ["rev-parse", `${rawHead}^{tree}`])

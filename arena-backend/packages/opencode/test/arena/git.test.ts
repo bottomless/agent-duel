@@ -961,6 +961,148 @@ describe("ArenaGit", () => {
     }),
   )
 
+  unreadableTest("tells what a side staged from what it only unstaged or deleted before a lock", () =>
+    Effect.gen(function* () {
+      const canonical = yield* scopedTmpdir({ git: true })
+      const candidate = yield* scopedTmpdir()
+      const write = (root: string, file: string, content: string) =>
+        Effect.promise(async () => {
+          await fs.mkdir(path.dirname(path.join(root, file)), { recursive: true })
+          await fs.writeFile(path.join(root, file), content)
+        })
+      const committed = [
+        "unstaged.txt",
+        "src/obsolete.txt",
+        "src/removed.txt",
+        "src/keep.txt",
+        "src/config.txt",
+        "open/untracked.txt",
+      ]
+      for (const file of committed) yield* write(canonical.path, file, "committed\n")
+      yield* git(canonical.path, "add", "-A")
+      yield* git(canonical.path, "commit", "-qm", "files")
+      // Committed, staged and unstaged versions that all differ, and a new file that is only staged.
+      yield* write(canonical.path, "unstaged.txt", "staged\n")
+      yield* write(canonical.path, "src/new.txt", "staged\n")
+      yield* git(canonical.path, "add", "-A")
+      yield* write(canonical.path, "unstaged.txt", "unfinished work\n")
+      yield* write(canonical.path, "src/config.txt", "unfinished work\n")
+      const base = yield* snapshotBase({ canonical: canonical.path })
+      yield* git(canonical.path, "worktree", "add", "--detach", candidate.path, base.frozenHead)
+      yield* prepareContestantState({
+        worktree: candidate.path,
+        frozenHead: base.frozenHead,
+        indexTree: base.indexTree,
+        workingTree: base.baseTree,
+      })
+      // One deletion is committed and one only staged. The unstaged files are still on disk.
+      yield* git(candidate.path, "restore", "--staged", "unstaged.txt", "src/new.txt")
+      yield* git(candidate.path, "rm", "-q", "src/obsolete.txt")
+      yield* git(candidate.path, "commit", "-qm", "remove")
+      yield* git(candidate.path, "rm", "-q", "src/removed.txt")
+      // Out of the index but not deleted. Behind the closed folder that looks the same as a deletion, and
+      // only the working tree has the developer's version of this one.
+      yield* git(candidate.path, "rm", "-q", "--cached", "open/untracked.txt", "src/config.txt")
+      yield* lock(path.join(candidate.path, "unstaged.txt"), 0)
+      yield* lock(path.join(candidate.path, "open/untracked.txt"), 0)
+      yield* lock(path.join(candidate.path, "src"), 0)
+
+      const result = yield* finalize({
+        worktree: candidate.path,
+        baseSHA: base.baseCommit,
+        baseIndexTree: base.indexTree,
+        frozenHead: base.frozenHead,
+        permanentRef: "refs/battles/unstaged-by-side/a",
+      })
+      expect(yield* git(canonical.path, "diff", "--name-status", base.baseCommit, result.finalCommit)).toBe(
+        "D\tsrc/obsolete.txt\nD\tsrc/removed.txt",
+      )
+    }),
+  )
+
+  // Without its rules, Git lists the ignored files as new ones.
+  for (const [locked, rules, folder] of [
+    [".gitignore", ".gitignore", "."],
+    ["nested/.gitignore", "nested/.gitignore", "nested"],
+    ["embedded/.gitignore", "embedded/.gitignore", "embedded"],
+    ["embedded/.git/info", "embedded/.git/info/exclude", "embedded"],
+    // Named by `core.excludesFile`, once itself and once through its folder.
+    [".ignore-rules", ".ignore-rules", "."],
+    ["config", "config/ignore-rules", "."],
+    ["config", "config/.gitignore", "."],
+  ] as const)
+    unreadableTest(`does not save ignored files when a side locks ${locked} for ${rules}`, () =>
+      Effect.gen(function* () {
+        const { path: cwd } = yield* scopedTmpdir({ git: true })
+        if (rules.startsWith("embedded")) yield* embeddedRepository(cwd, "embedded", { "kept.txt": "kept" })
+        yield* Effect.promise(async () => {
+          await fs.mkdir(path.dirname(path.join(cwd, rules)), { recursive: true })
+          await fs.writeFile(path.join(cwd, rules), ".env\n")
+          await fs.writeFile(path.join(cwd, folder, ".env"), "SECRET=1\n")
+        })
+        if (rules.endsWith("ignore-rules") || rules.startsWith("config/")) yield* git(cwd, "config", "core.excludesFile", rules)
+        const baseSHA = yield* git(cwd, "rev-parse", "HEAD")
+        const save = finalize({ worktree: cwd, baseSHA, permanentRef: "refs/battles/locked-rules/a" })
+        const refused = yield* Effect.scoped(
+          lock(path.join(cwd, locked), 0).pipe(Effect.andThen(Effect.exit(save))),
+        )
+        if (Exit.isSuccess(refused)) throw new Error("The save should have been refused")
+        expect((Cause.squash(refused.cause) as OperationError).message).toContain(rules)
+        // Retry works once the rules can be read again.
+        const saved = yield* save
+        expect(yield* git(cwd, "ls-tree", "-r", "--name-only", saved.finalCommit)).not.toContain(".env")
+      }),
+    )
+
+  unreadableTest("saves when the user's own ignore file, outside the project, cannot be read", () =>
+    Effect.gen(function* () {
+      const { path: cwd } = yield* scopedTmpdir({ git: true })
+      const { path: home } = yield* scopedTmpdir()
+      yield* Effect.promise(() => fs.writeFile(path.join(home, "ignore"), ".env\n"))
+      yield* git(cwd, "config", "core.excludesFile", path.join(home, "ignore"))
+      yield* Effect.promise(() => fs.writeFile(path.join(cwd, "answer.txt"), "answer\n"))
+      yield* lock(path.join(home, "ignore"), 0)
+      const baseSHA = yield* git(cwd, "rev-parse", "HEAD")
+      const saved = yield* finalize({ worktree: cwd, baseSHA, permanentRef: "refs/battles/home-rules/a" })
+      expect(yield* git(cwd, "diff", "--name-only", baseSHA, saved.finalCommit)).toBe("answer.txt")
+    }),
+  )
+
+  it.live("does not stage conflict markers when both branches renamed the file", () =>
+    Effect.gen(function* () {
+      const { path: cwd } = yield* scopedTmpdir({ git: true })
+      const body = (line: string) => ["one", "two", "three", "four", line, "six", "seven", "eight", ""].join("\n")
+      const write = (file: string, line: string) =>
+        Effect.promise(() => fs.writeFile(path.join(cwd, file), body(line)))
+      const commit = git(cwd, "add", "-A").pipe(Effect.andThen(git(cwd, "commit", "-qm", "change")))
+      const branch = yield* git(cwd, "branch", "--show-current")
+      for (const file of ["both.txt", "theirs.txt"]) yield* write(file, `base ${file}`)
+      yield* commit
+      const baseSHA = yield* git(cwd, "rev-parse", "HEAD")
+      yield* git(cwd, "checkout", "-qb", "other")
+      yield* git(cwd, "mv", "both.txt", "both-theirs.txt")
+      yield* git(cwd, "mv", "theirs.txt", "theirs-renamed.txt")
+      yield* write("both-theirs.txt", "theirs")
+      yield* write("theirs-renamed.txt", "theirs")
+      yield* commit
+      yield* git(cwd, "checkout", "-q", branch)
+      yield* git(cwd, "mv", "both.txt", "both-ours.txt")
+      yield* write("both-ours.txt", "ours")
+      yield* write("theirs.txt", "ours")
+      yield* commit
+      yield* Effect.promise(() => $`git merge other`.cwd(cwd).quiet().nothrow())
+      // Git's own entry for HEAD's side already holds the markers here.
+      expect(yield* git(cwd, "show", ":2:both-ours.txt")).toContain("<<<<<<<")
+
+      const result = yield* finalize({ worktree: cwd, baseSHA, permanentRef: "refs/battles/rename-conflict/a" })
+      const staged = (file: string) => git(cwd, "show", `${result.finalIndexTree}:${file}`)
+      expect(`${yield* staged("both-ours.txt")}\n`).toBe(body("ours"))
+      // Only the other branch renamed this one. HEAD's content is staged at the new name, so it is not lost.
+      expect(`${yield* staged("theirs-renamed.txt")}\n`).toBe(body("ours"))
+      expect(yield* git(cwd, "show", `${result.finalCommit}:both-ours.txt`)).toContain("<<<<<<<")
+    }),
+  )
+
   it.live("finalizes a result whose file a running process deleted while it was staged", () =>
     Effect.gen(function* () {
       const canonical = yield* scopedTmpdir({ git: true })
