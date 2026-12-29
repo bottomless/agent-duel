@@ -5807,7 +5807,7 @@ export const layer: Layer.Layer<
      * in a run nothing waits for. The contestant ends when the last of those runs ends, no child
      * works and no background command it still waits for runs (`awaitedShells`): that command's result
      * wakes the session the same way. A run fails alone, so follow each one: a parent that fails stops
-     * the wait.
+     * the wait, unless input queued behind the failure started a run that recovered (`prompts.join`).
      */
     /**
      * Whether any session of the side waits for the user's machine or account (the network, a
@@ -5822,6 +5822,11 @@ export const layer: Layer.Layer<
         }
         return false
       }).pipe(Effect.catch(() => Effect.succeed(false)))
+
+    // A failed step closes the side to steers (`keepFailedSteers`). One whose session recovered goes on.
+    const reopenRecovered = (run: SideRuntime, result: Exit.Exit<SessionV1.WithParts | void, unknown>) => {
+      if (Exit.isSuccess(result) && !promptFailed(result)) closingRuns.delete(run.runID)
+    }
 
     const awaitChildren = Effect.fn("Arena.awaitChildren")(function* (
       store: Store,
@@ -5852,6 +5857,7 @@ export const layer: Layer.Layer<
         if (parent.type !== "idle") {
           waited = true
           latest = yield* Effect.exit(inDirectory(run.worktree.directory, prompts.join({ sessionID: run.sessionID })))
+          reopenRecovered(run, latest)
           continue
         }
         const children = yield* descendants(run.sessionID)
@@ -6206,6 +6212,7 @@ export const layer: Layer.Layer<
         if (!steer || promptBlocked(result)) {
           // A read that fails here leaves the turn to close, and finalization checks every session.
           const answered = result
+          reopenRecovered(run, answered)
           result = yield* withChildWaitLimit(awaitChildren(store, run, answered), {
             runID: run.runID,
             cancel: cancelRun(run.worktree.directory, run.sessionID),

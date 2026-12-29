@@ -4,7 +4,7 @@ import { mkdtempSync } from "node:fs"
 import { tmpdir } from "node:os"
 import path from "node:path"
 import { eq } from "drizzle-orm"
-import { DateTime, Effect, Layer, Schema } from "effect"
+import { Cause, DateTime, Effect, Exit, Layer, Schema } from "effect"
 import { AIError, HttpContext } from "@opencode/ai/effect"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
 import { Database } from "@opencode/core/database/database"
@@ -1559,6 +1559,94 @@ describe("Arena V2 failed contestant run", () => {
       expect(yield* settle("unfinished", unfinished)).toBe(true)
       expect(yield* settle("unknown-finish", unknownFinish)).toBe(true)
       expect(yield* settle("malformed", malformed)).toBe(false)
+    }),
+  )
+
+  // Core starts another run at once for input queued behind a failed one, before `resume` returns.
+  const settleAfter = (name: string, failure: StepFailedError, later: readonly SessionMessage.Info[]) =>
+    Effect.gen(function* () {
+      const database = yield* Database.Service
+      const { id } = yield* session(name)
+      yield* insert(database, id, user(`msg_${name}_user`, at), 0)
+      yield* insert(database, id, finished(`msg_${name}_earlier`), 1)
+      yield* insert(database, id, idle(`msg_${name}_idle`, "succeeded"), 2)
+      resume = (sessionID) =>
+        Effect.forEach([idle(`msg_${name}_failed`, "failed", failure.error), ...later], (message, index) =>
+          insert(database, sessionID, message, index + 3),
+        ).pipe(Effect.orDie, Effect.andThen(Effect.fail(failure)))
+      return yield* Effect.exit((yield* ArenaPrompt).loop({ sessionID: id }))
+    })
+  const idle = (
+    id: string,
+    outcome: SessionMessage.Idle["outcome"],
+    error?: SessionMessage.Idle["error"],
+  ): SessionMessage.Idle => ({
+    id: SessionMessage.ID.make(id),
+    type: "idle",
+    outcome,
+    ...(error ? { error } : {}),
+    time: { created: at },
+  })
+  const finished = (id: string): SessionMessage.Assistant => ({
+    id: SessionMessage.ID.make(id),
+    type: "assistant",
+    agent: Agent.ID.make("build"),
+    model: { providerID: Provider.ID.make("arena"), id: Model.ID.make("contestant") },
+    content: [{ type: "text", text: "done" }],
+    finish: "stop",
+    time: { created: at, completed: at },
+  })
+  const cutSummary = new StepFailedError({
+    error: { type: "compaction.failed", message: "Compaction summary reached the output token limit" },
+  })
+
+  it.effect("settles on the latest run when the session goes on after a failed one", () =>
+    Effect.gen(function* () {
+      const info = (exit: Effect.Success<ReturnType<typeof settleAfter>>) =>
+        Exit.isSuccess(exit) ? exit.value?.info : undefined
+
+      const recovered = yield* settleAfter("recovered", cutSummary, [
+        finished("msg_recovered_answer"),
+        idle("msg_recovered_done", "succeeded"),
+      ])
+      expect(info(recovered)).toMatchObject({ id: "msg_recovered_answer" })
+      expect(info(recovered)).not.toHaveProperty("error")
+
+      // A run with nothing left to do ends without an answer, so it recovers nothing.
+      const empty = yield* settleAfter("empty", cutSummary, [idle("msg_empty_done", "succeeded")])
+      expect(info(empty)).toMatchObject({ error: { data: { message: cutSummary.error.message } } })
+
+      // Nor does it hide the answer of the run before it.
+      const answered = yield* settleAfter("answered", cutSummary, [
+        finished("msg_answered_answer"),
+        idle("msg_answered_done", "succeeded"),
+        idle("msg_answered_empty", "succeeded"),
+      ])
+      expect(info(answered)).toMatchObject({ id: "msg_answered_answer" })
+
+      const again = yield* settleAfter("again", cutSummary, [
+        finished("msg_again_answer"),
+        idle("msg_again_done", "succeeded"),
+        idle("msg_again_failed_too", "failed", { type: "provider.auth", message: "Unauthorized", status: 401 }),
+      ])
+      expect(info(again)).toMatchObject({ error: { data: { message: "Unauthorized", statusCode: 401 } } })
+
+      // Stop, Send now or a dismissed question ended the recovered run.
+      const interrupted = yield* settleAfter("interrupted", cutSummary, [idle("msg_interrupted_stop", "interrupted")])
+      expect(Exit.isFailure(interrupted) && Cause.hasInterruptsOnly(interrupted.cause)).toBe(true)
+    }),
+  )
+
+  it.effect("keeps a content filter's refusal although the session ran on", () =>
+    Effect.gen(function* () {
+      const refused = yield* settleAfter(
+        "refused",
+        new StepFailedError({ error: { type: "provider.content-filter", message: "Provider detail" } }),
+        [finished("msg_refused_answer"), idle("msg_refused_done", "succeeded")],
+      )
+      expect(Exit.isSuccess(refused) ? refused.value?.info : undefined).toMatchObject({
+        error: { name: "ContentFilterError" },
+      })
     }),
   )
 

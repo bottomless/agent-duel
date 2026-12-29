@@ -155,8 +155,9 @@ export type ProxyOptions = {
    */
   readonly mediaUpload?: (input: string, init: RequestInit) => Promise<Response>
   /**
-   * Runs when a content filter refuses a session's main request, before the model call sees the
-   * refusal. Core starts the steps a refused run must not take as soon as that call fails.
+   * Runs when a content filter refuses a session's main request or the summary it needs to go on,
+   * before the model call sees the refusal. Core starts the steps a refused run must not take as
+   * soon as that call fails.
    */
   readonly spendingRefusal?: (
     assignment: Assignment,
@@ -872,7 +873,8 @@ export async function proxy(request: Request, registry: AssignmentRegistry, opti
     await telemetry?.start?.(metadata, rewritten)
     const contentFilter = options.contentFilter
     const blocked = async () => {
-      if (kind === "generation" && contentFilter) await settleContentFilter(() => contentFilter(sessionID))
+      if ((kind === "generation" || kind === "compaction") && contentFilter)
+        await settleContentFilter(() => contentFilter(sessionID))
     }
 
     const upstream = options.upstream.replace(/\/$/, "")

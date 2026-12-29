@@ -37,7 +37,7 @@ import type { Tool } from "@opencode/schema/tool"
 import { AbsolutePath } from "@opencode/schema/schema"
 import { makeGlobalNode, tags } from "@opencode/util/effect/app-node"
 import { LayerNode } from "@opencode/util/effect/layer-node"
-import { failedAnswer, pendingMessage, project, projectSession, partID } from "./projection"
+import { failedAnswer, latestRun, pendingMessage, project, projectSession, partID } from "./projection"
 import { joinPrompt, replaceWords } from "./message-attachments"
 import { CurrentDirectory } from "@/project/instance-context"
 import { getArenaAutoAccept, idleRecovery, setArenaAutoAccept } from "@/arena/engine-runtime"
@@ -958,29 +958,43 @@ const promptLayer: Layer.Layer<
     // A failed drain comes back as an error, not as the errored assistant that 1.x returned.
     // Settle on that assistant instead, so the run fails the way Arena classifies (and offers
     // Retry for). Interruption is not an error here and still ends the loop.
-    const answer = Effect.fnUntraced(function* (
+    const failedRun = Effect.fnUntraced(function* (
       sessionID: SessionSchema.ID,
       started: number,
-      failure?: Parameters<typeof toSessionError>[0],
+      failure: Parameters<typeof toSessionError>[0],
+      error: NonNullable<SessionMessage.Idle["error"]> = toSessionError(failure),
     ) {
-      yield* sessions.wait(sessionID)
-      const transcript = yield* arena.messages({ sessionID })
-      if (failure === undefined) return transcript.findLast((entry) => entry.info.role === "assistant")
       const failed = failedAnswer(
-        transcript,
-        toSessionError(failure),
+        yield* arena.messages({ sessionID }),
+        error,
         { started, now: yield* Clock.currentTimeMillis },
-        incompleteStream(failure),
+        // Only the failure itself tells an unfinished stream; a later run's stored error cannot.
+        incompleteStream(failure) && error.type === toSessionError(failure).type,
       )
       if (!failed) return yield* Effect.fail(failure)
       return failed
     })
+    const answer = Effect.fnUntraced(function* (sessionID: SessionSchema.ID) {
+      yield* sessions.wait(sessionID)
+      return (yield* arena.messages({ sessionID })).findLast((entry) => entry.info.role === "assistant")
+    })
+    // Core starts another run at once for input queued behind a failed one, such as a child's result,
+    // and that run can finish the work. So the session's latest run decides how the side did. A
+    // refusal is final: its session is not waited for, and the side's end stops what still runs.
     const settle = Effect.fnUntraced(function* (sessionID: SessionSchema.ID, started: number) {
+      const [before] = yield* sessions.messages({ sessionID, type: "idle", order: "desc", limit: 1 })
       const failure = yield* sessions.resume(sessionID).pipe(
         Effect.as(undefined),
         Effect.catch((cause) => Effect.succeed(cause)),
       )
-      return yield* answer(sessionID, started, failure)
+      if (failure === undefined) return yield* answer(sessionID)
+      if (toSessionError(failure).type === "provider.content-filter")
+        return yield* failedRun(sessionID, started, failure)
+      yield* sessions.wait(sessionID)
+      const latest = latestRun(yield* sessions.messages({ sessionID, order: "asc" }), before?.id)
+      if (latest?.outcome === "succeeded") return yield* answer(sessionID)
+      if (latest?.outcome === "interrupted") return yield* Effect.interrupt
+      return yield* failedRun(sessionID, started, failure, latest?.error)
     })
     const loop = Effect.fn("ArenaSessionPrompt.loop")(function* (
       input: Parameters<PromptInterface["loop"]>[0],
@@ -1011,7 +1025,7 @@ const promptLayer: Layer.Layer<
     const join = Effect.fn("ArenaSessionPrompt.join")(function* (input: { readonly sessionID: SessionSchema.ID }) {
       const started = yield* Clock.currentTimeMillis
       if ((yield* sessions.active).has(input.sessionID)) return yield* settle(input.sessionID, started)
-      return yield* answer(input.sessionID, started)
+      return yield* answer(input.sessionID)
     })
     // Admission is durable once it returns. `wake` starts the runner, or rings the doorbell of the
     // one already running so it drains again before it goes idle.

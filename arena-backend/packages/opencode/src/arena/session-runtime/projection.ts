@@ -384,6 +384,26 @@ export function failedAnswer(
 }
 
 /**
+ * How the session's latest run after the idle marker `after` ended. Core closes each run with one. A
+ * run that succeeded without an answer had nothing left to do, so it says nothing about the work and
+ * the run before it decides.
+ */
+export function latestRun(
+  messages: readonly CanonicalMessage[],
+  after: SessionMessage.ID | undefined,
+): SessionMessage.Idle | undefined {
+  let latest: SessionMessage.Idle | undefined
+  let answered = false
+  for (const message of messages.slice(messages.findIndex((entry) => entry.id === after) + 1)) {
+    if (message.type === "assistant") answered = message.error === undefined && message.time.completed !== undefined
+    if (message.type !== "idle") continue
+    if (message.outcome !== "succeeded" || answered) latest = message
+    answered = false
+  }
+  return latest
+}
+
+/**
  * The note Core added after a cut answer so the next step continued it. Core stopped writing it in
  * OpenCode 2.3 (a cut stream is now retried from its last local call that ran); chats from before
  * that still have it.
