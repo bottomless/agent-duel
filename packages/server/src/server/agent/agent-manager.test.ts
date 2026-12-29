@@ -13188,7 +13188,7 @@ test("arena winner hydration reloads the subagents that rebuilding the timeline 
       chat: {
         id: "chat",
         status: "ready",
-        canonicalSessionID: "canonical",
+        canonicalSessionID: agent.session.id,
         canonicalSHA: "sha",
         trunk: { worktreeName: "trunk" },
       },
@@ -13261,7 +13261,7 @@ test("a stuck arena winner hydration releases its callers and yields to the next
       chat: {
         id: "chat",
         status: "ready",
-        canonicalSessionID: "canonical",
+        canonicalSessionID: agent.session.id,
         canonicalSHA: "sha",
         trunk: { worktreeName: "trunk" },
       },
@@ -13340,7 +13340,7 @@ test("a stuck arena winner hydration logs its step once and when it settles", as
     chat: {
       id: "chat",
       status: "ready",
-      canonicalSessionID: "canonical",
+      canonicalSessionID: agent.session.id,
       canonicalSHA: "sha",
       trunk: { worktreeName: "trunk" },
     },
@@ -13491,7 +13491,7 @@ test.each([
       chat: {
         id: "chat",
         status: "ready",
-        canonicalSessionID: "canonical",
+        canonicalSessionID: agent.session.id,
         canonicalSHA: "sha",
         trunk: { worktreeName: "trunk" },
       },

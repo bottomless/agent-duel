@@ -4175,6 +4175,11 @@ export class AgentManager {
 
   async hydrateArenaWinner(agentId: string, snapshot: ArenaSnapshot): Promise<void> {
     const agent = this.requireSessionAgent(agentId);
+    // "Show battle" on a battle a fork copied reads the source chat, so that chat's snapshot can
+    // arrive here. A load reads only this session's history, so it could add nothing and would
+    // reset a running reply. Without an id yet there is nothing to compare, so load as usual.
+    const sessionId = agent.session.id;
+    if (sessionId !== null && snapshot.chat.canonicalSessionID !== sessionId) return;
     const timeoutMs = this.rescueTimeouts.arenaWinnerHydrationMs;
     const hydration = hydrateArenaWinner(
       agent,
