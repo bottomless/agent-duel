@@ -1144,7 +1144,8 @@ the checkout's HEAD, branch, index and working tree, its ignored content, the gi
 copies once (config, hooks, `info`, and the stash, notes and replace refs the ref mirror skips), and
 both slots. Otherwise it adopts the same two slots again in place, which rebuilds their hosts and
 rewrites only the difference. The watches answer whether the ignored content moved
-(`warmPairIsUsable`). Without a watcher backend (Windows) the digests a scanned sync records for each
+(`warmPairIsUsable`). A `.DS_Store` or other file-manager metadata at an ignored root never counts as
+a move. Without a watcher backend (Windows) the digests a scanned sync records for each
 copied directory root, in the checkout and in the copy, answer it instead (`scannedPairIsUsable`):
 the pair is reused while both still match, which took a second message from 4.0 s to 0.7 s. A copy
 records the checkout's digest from the walk that measured the root for the copy manifest
@@ -1179,6 +1180,20 @@ reservation would treat it as a directory without git. A refreshed pair keeps
 both guards in place until its environments pass the pair comparison. Result finalization waits for
 preparation too, because it writes Git state even when the model used no tools. A fully matching
 warm pair needs no guard.
+
+The two sides of a pair copy the checkout at different moments, and one can keep a file the other
+copies again. A log, local database or build output written, locked or removed meanwhile then reaches
+them in two versions, or only one of them. The pair comparison (`matchCopiedContent`) never reads the
+checkout again, which would race the same program: it copies what differs from the side that holds a
+complete copy, as its sync left it, to the other, side A first. The engine log names the paths. Setup
+fails, naming them, only when neither side holds such a copy. The research snapshot of side A is
+frozen after this, since evening out can change side A. File-manager metadata is never compared.
+
+A copied file is compared by its content. Inside a copied folder, two files of one size and
+modification time count as equal, and only the others are read, because reading a dependency tree on
+every refresh costs seconds. `treeDigest` cannot answer this: it covers inodes and change times, which
+two copies never share. A cold send is compared only by what each copy left out, since its sides open
+their tools independently, so it can still start with two versions of a file that is being written.
 
 Stop does not wait for the copy. It aborts the clone between two `clonefile(2)` calls, the worktree
 loses its sync record so its next sync clones every root again, and both sides finalize at once as

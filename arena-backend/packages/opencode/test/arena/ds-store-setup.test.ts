@@ -1,6 +1,6 @@
 import { $ } from "bun"
 import { afterAll, beforeAll, describe, expect, test } from "bun:test"
-import { mkdir, mkdtemp, writeFile } from "fs/promises"
+import { mkdir, mkdtemp, realpath, rm, writeFile } from "fs/promises"
 import { tmpdir } from "os"
 import { join } from "path"
 import {
@@ -12,7 +12,7 @@ import {
   type CopyManifest,
   type RootObservation,
 } from "@/arena/copy-snapshot"
-import { cloneTree } from "@/util/copy-tree"
+import { cloneTree, copyDirectory } from "@/util/copy-tree"
 
 // macOS Finder writes `.DS_Store` into any folder someone browses, and most macOS developers ignore
 // it in their global gitignore. A side's setup plans the ignored roots to copy, copies them, then
@@ -129,6 +129,73 @@ describe("a .DS_Store Finder writes into a side's folder during setup", () => {
     expect(await setupCheck(directory, manifest)).toEqual({ extra: [], missing: [] })
   })
 
+  test("one planned for the bin that Finder removes first does not fail setup", async () => {
+    const root = await checkout()
+    const manifest = await createIgnoredContentSnapshot({ canonical: root })
+    const directory = await side(root)
+    const plan = await planIgnoredResync({
+      targetRoot: directory,
+      manifest,
+      slotRoots: [".DS_Store"],
+      canonical: quiet,
+      slot: quiet,
+    })
+    expect(plan.discard).toEqual([".DS_Store"])
+    const applied = await applyIgnoredResync({ targetRoot: directory, manifest, plan })
+    expect(applied.discarded).toBe(0)
+    expect(await setupCheck(directory, manifest)).toEqual({ extra: [], missing: [] })
+  })
+
+  test("one Finder removes as soon as it is copied does not fail setup", async () => {
+    const root = await checkout()
+    const manifest = await createIgnoredContentSnapshot({ canonical: root })
+    const directory = await side(root)
+    const plan = await planIgnoredResync({
+      targetRoot: directory,
+      manifest,
+      slotRoots: [],
+      canonical: quiet,
+      slot: quiet,
+    })
+    const applied = await applyIgnoredResync({
+      targetRoot: directory,
+      manifest,
+      plan,
+      clone: async (source, target, options) =>
+        source.endsWith(".DS_Store") ? "clonefile" : cloneTree(source, target, options),
+    })
+    expect([...applied.records.keys()]).toEqual(["dist"])
+    expect(await setupCheck(directory, manifest)).toEqual({ extra: [], missing: [] })
+  })
+
+  test("a folder copied without one still counts as a complete copy", async () => {
+    const root = await checkout()
+    const finder = join(await realpath(root), "dist", ".DS_Store")
+    await writeFile(finder, "finder\n")
+    const manifest = await createIgnoredContentSnapshot({ canonical: root })
+    const directory = await side(root)
+    const plan = await planIgnoredResync({
+      targetRoot: directory,
+      manifest,
+      slotRoots: [],
+      canonical: quiet,
+      slot: quiet,
+    })
+    const applied = await applyIgnoredResync({
+      targetRoot: directory,
+      manifest,
+      plan,
+      clone: async () => undefined,
+      copy: async (source, target) => {
+        if (!source.endsWith("dist")) return copyDirectory(source, target)
+        await rm(finder)
+        throw Object.assign(new Error("ENOENT"), { code: "ENOENT", path: finder })
+      },
+    })
+    expect(applied.leftOut).toEqual(["dist/.DS_Store"])
+    expect([...applied.records.keys()]).toContain("dist")
+  })
+
   test("one written into a planned folder is replaced by the copy", async () => {
     const root = await checkout()
     const manifest = await createIgnoredContentSnapshot({ canonical: root })
@@ -154,10 +221,10 @@ describe("ignoredRootsMismatch", () => {
     })
   })
 
-  test("still fails when a copied .DS_Store is missing", () => {
-    expect(ignoredRootsMismatch(["dist"], manifest("dist", "docs/.DS_Store"))).toEqual({
+  test("leaves out a copied .DS_Store that is gone again, and no other missing root", () => {
+    expect(ignoredRootsMismatch(["dist"], manifest("dist", "docs/.DS_Store", ".env"))).toEqual({
       extra: [],
-      missing: ["docs/.DS_Store"],
+      missing: [".env"],
     })
   })
 })

@@ -1,6 +1,20 @@
 import { $ } from "bun"
 import { describe, expect, test } from "bun:test"
-import { chmod, lstat, mkdir, mkdtemp, readFile, readdir, rename, rm, symlink, writeFile } from "fs/promises"
+import {
+  chmod,
+  cp,
+  lstat,
+  mkdir,
+  mkdtemp,
+  readFile,
+  readdir,
+  readlink,
+  rename,
+  rm,
+  symlink,
+  utimes,
+  writeFile,
+} from "fs/promises"
 import { tmpdir } from "os"
 import { join } from "path"
 import {
@@ -12,6 +26,7 @@ import {
   fingerprintCopiedContent,
   ignoredRootsMismatch,
   listIgnoredRoots,
+  matchCopiedContent,
   matchesIgnoredContentSnapshot,
   parseIgnoredRoots,
   PATCH_PATH_LIMIT,
@@ -21,6 +36,7 @@ import {
   type RootObservation,
   type SlotRootRecord,
 } from "@/arena/copy-snapshot"
+import { copyDirectory } from "@/util/copy-tree"
 
 const canClone = process.platform === "darwin" || process.platform === "linux"
 /** File modes deny nothing to root, and Windows has none. */
@@ -1289,6 +1305,236 @@ describe("Arena ignored content another process is changing", () => {
     expect(await fingerprintCopiedContent({ targetRoot: b, manifest })).not.toBe(fingerprint)
   })
 
+  /** Two synced worktrees of a checkout holding files, a folder, a link and Finder's own. */
+  async function pair() {
+    const root = await repository("*.log\n*.db\n.DS_Store\nlink\ndist/\n")
+    await writeFile(join(root, "dev.log"), "one\n")
+    await writeFile(join(root, "dev.db"), "rows\n")
+    await writeFile(join(root, ".DS_Store"), "finder\n")
+    await mkdir(join(root, "dist"))
+    await writeFile(join(root, "dist", "app.js"), "app\n")
+    await writeFile(join(root, "dist", "app.db"), "rows\n")
+    await symlink("dev.log", join(root, "link"))
+    const manifest = await createIgnoredContentSnapshot({ canonical: root })
+    const trash = join(await mkdtemp(join(tmpdir(), "arena-pair-trash-")), "trash")
+    /** A side as its sync leaves it, after the checkout changed the way `change` says. */
+    const synced = async (name: string, change?: () => Promise<unknown>) => {
+      await change?.()
+      const targetRoot = await contestant(name)
+      await copyIgnoredSeed({ targetRoot, manifest, trash })
+      return { targetRoot, records: await recordIgnoredSeed({ targetRoot, manifest }), leftOut: [] as string[] }
+    }
+    /** The same side when its copy could not take one path. */
+    const without = async (side: Awaited<ReturnType<typeof synced>>, path: string) => {
+      await rm(join(side.targetRoot, path), { recursive: true })
+      const records = new Map(side.records)
+      records.delete(path.split("/")[0]!)
+      return { ...side, records, leftOut: [path] }
+    }
+    return { root, manifest, trash, synced, without }
+  }
+  const held = (side: { readonly targetRoot: string }, path: string) => readFile(join(side.targetRoot, path), "utf8")
+
+  test("leaves a pair that already matches alone, whatever Finder wrote", async () => {
+    const { manifest, trash, synced } = await pair()
+    const [a, b] = [await synced("a"), await synced("b")]
+    await writeFile(join(a.targetRoot, ".DS_Store"), "browsed\n")
+    await rm(join(b.targetRoot, ".DS_Store"))
+    const matched = await matchCopiedContent({ manifest, trash, sides: [a, { ...b, leftOut: [".DS_Store"] }] })
+    expect(matched.recopied.size).toBe(0)
+    expect(matched.fingerprint).toBe(await fingerprintCopiedContent({ targetRoot: b.targetRoot, manifest }))
+    expect(await held(a, ".DS_Store")).toBe("browsed\n")
+  })
+
+  test("gives side B what side A copied, without reading the checkout again", async () => {
+    const { root, manifest, trash, synced } = await pair()
+    const a = await synced("a")
+    const b = await synced("b", () => writeFile(join(root, "dev.log"), "one\ntwo\n"))
+    // By now the checkout holds a folder where the file was.
+    await rm(join(root, "dev.log"))
+    await mkdir(join(root, "dev.log"))
+    const matched = await matchCopiedContent({ manifest, trash, sides: [a, b] })
+    expect([...matched.recopied.keys()]).toEqual(["dev.log"])
+    expect([await held(a, "dev.log"), await held(b, "dev.log")]).toEqual(["one\n", "one\n"])
+    // The record describes the new copy, so the next resync keeps it while the checkout holds still.
+    const stats = await lstat(join(b.targetRoot, "dev.log"))
+    expect(matched.recopied.get("dev.log")).toMatchObject({
+      to: 1,
+      record: { targetIdentity: { inode: stats.ino, ctimeMs: stats.ctimeMs } },
+    })
+  })
+
+  test("takes a file or folder one side went without from the side that has it", async () => {
+    const { manifest, trash, synced, without } = await pair()
+    const a = await without(await synced("a"), "dev.db")
+    const b = await without(await synced("b"), "dist/app.db")
+    const matched = await matchCopiedContent({ manifest, trash, sides: [a, b] })
+    // The folder's own mode never differed; only what side B left out says it is short a file.
+    expect(new Map([...matched.recopied].map(([root, { to }]) => [root, to]))).toEqual(
+      new Map([
+        ["dev.db", 0],
+        ["dist", 1],
+      ]),
+    )
+    for (const side of [a, b]) {
+      expect(await held(side, "dev.db")).toBe("rows\n")
+      expect(await held(side, "dist/app.db")).toBe("rows\n")
+    }
+  })
+
+  test("evens out a file deep in a folder, writing only what differs", async () => {
+    const { root, manifest, trash, synced } = await pair()
+    await mkdir(join(root, "dist", "deep", "er"), { recursive: true })
+    await writeFile(join(root, "dist", "deep", "er", "build.txt"), "one\n")
+    await writeFile(join(root, "dist", "deep", "gone.txt"), "here\n")
+    const a = await synced("a")
+    const b = await synced("b", async () => {
+      // The same size, a file added and a file removed: no root-level identity shows any of them.
+      await writeFile(join(root, "dist", "deep", "er", "build.txt"), "two\n")
+      await writeFile(join(root, "dist", "deep", "new.txt"), "new\n")
+      await rm(join(root, "dist", "deep", "gone.txt"))
+    })
+    const untouched = await lstat(join(b.targetRoot, "dist", "app.js"))
+    const matched = await matchCopiedContent({ manifest, trash, sides: [a, b] })
+    expect(matched.paths).toEqual(["dist/deep/er/build.txt", "dist/deep/gone.txt", "dist/deep/new.txt"])
+    expect(matched.recopied.get("dist")).toEqual({ to: 1, record: b.records.get("dist")! })
+    for (const side of [a, b]) {
+      expect(await held(side, "dist/deep/er/build.txt")).toBe("one\n")
+      expect(await held(side, "dist/deep/gone.txt")).toBe("here\n")
+      expect(await exists(join(side.targetRoot, "dist/deep/new.txt"))).toBe(false)
+    }
+    expect((await lstat(join(b.targetRoot, "dist", "app.js"))).ino).toBe(untouched.ino)
+  })
+
+  test("leaves a folder alone when only times or Finder's files differ in it", async () => {
+    const { manifest, trash, synced } = await pair()
+    const [a, b] = [await synced("a"), await synced("b")]
+    await utimes(join(b.targetRoot, "dist", "app.js"), new Date(0), new Date(0))
+    await writeFile(join(b.targetRoot, "dist", ".DS_Store"), "browsed\n")
+    const matched = await matchCopiedContent({ manifest, trash, sides: [a, b] })
+    expect(matched.recopied.size).toBe(0)
+    expect(matched.paths).toEqual([])
+    expect(await held(b, "dist/.DS_Store")).toBe("browsed\n")
+  })
+
+  test("takes a cloned and a plainly copied folder as equal without reading them", async () => {
+    const { root, manifest, trash, synced } = await pair()
+    const [a, b] = [await synced("a"), await synced("b")]
+    await rm(join(b.targetRoot, "dist"), { recursive: true })
+    await copyDirectory(join(root, "dist"), join(b.targetRoot, "dist"))
+    const copied = { ...b, records: await recordIgnoredSeed({ targetRoot: b.targetRoot, manifest }) }
+    // Only reading would tell these bytes apart, so finding no difference shows nothing was read.
+    const app = join(b.targetRoot, "dist", "app.js")
+    const { atime, mtime } = await lstat(app)
+    await writeFile(app, "ppa\n")
+    await utimes(app, atime, mtime)
+    const matched = await matchCopiedContent({ manifest, trash, sides: [a, copied] })
+    expect(matched.paths).toEqual([])
+  })
+
+  test("evens out a folder both sides went without the same file of", async () => {
+    const { root, manifest, trash, synced, without } = await pair()
+    const a = await without(await synced("a"), "dist/app.db")
+    const b = await without(await synced("b", () => writeFile(join(root, "dist", "app.js"), "new\n")), "dist/app.db")
+    const matched = await matchCopiedContent({ manifest, trash, sides: [a, b] })
+    expect(matched.recopied.get("dist")).toEqual({ to: 1 })
+    expect([await held(a, "dist/app.js"), await held(b, "dist/app.js")]).toEqual(["app\n", "app\n"])
+  })
+
+  test("copies a folder whole when too much of it differs, and names it when neither side is complete", async () => {
+    const { root, manifest, trash, synced, without } = await pair()
+    const a = await synced("a")
+    const b = await synced("b", () =>
+      Promise.all(
+        Array.from({ length: PATCH_PATH_LIMIT + 1 }, (_, i) => writeFile(join(root, "dist", `${i}.js`), "x")),
+      ),
+    )
+    const matched = await matchCopiedContent({ manifest, trash, sides: [a, b] })
+    expect(matched.recopied.get("dist")).toEqual({ to: 1 })
+    expect((await readdir(join(b.targetRoot, "dist"))).sort()).toEqual(["app.db", "app.js"])
+
+    const sides = [await without(a, "dist/app.db"), await without(b, "dist/app.js")] as const
+    await expect(matchCopiedContent({ manifest, trash, sides })).rejects.toThrow(/dist\/app\.db, dist\/app\.js$/)
+  })
+
+  test("takes side B's copy when something wrote into side A since its sync", async () => {
+    const { manifest, trash, synced } = await pair()
+    const [a, b] = [await synced("a"), await synced("b")]
+    await writeFile(join(a.targetRoot, "dev.log"), "from inside\n")
+    const matched = await matchCopiedContent({ manifest, trash, sides: [a, b] })
+    expect(matched.recopied.get("dev.log")?.to).toBe(0)
+    expect([await held(a, "dev.log"), await held(b, "dev.log")]).toEqual(["one\n", "one\n"])
+  })
+
+  test("names a file neither side still holds as its sync left it, and leaves both as they are", async () => {
+    const { root, manifest, trash, synced } = await pair()
+    const a = await synced("a")
+    const b = await synced("b", () => writeFile(join(root, "dev.log"), "two\n"))
+    await writeFile(join(b.targetRoot, "dev.log"), "from inside B\n")
+    // Side A is written to while it is read.
+    const copying = async () => {
+      await writeFile(join(a.targetRoot, "dev.log"), "from inside A\n")
+      return undefined
+    }
+    await expect(matchCopiedContent({ manifest, trash, sides: [a, b], clone: copying })).rejects.toThrow(/dev\.log$/)
+    expect(await held(b, "dev.log")).toBe("from inside B\n")
+  })
+
+  test.skipIf(process.platform === "win32")("does not spread a link that leaves the checkout", async () => {
+    const { root, manifest, trash, synced } = await pair()
+    // As a contestant's worktree sits in the checkout, `..` still lands inside it from there.
+    const a = await synced("a", async () => {
+      await rm(join(root, "link"))
+      await symlink("../outside", join(root, "link"))
+    })
+    const b = await synced("b", async () => {
+      await rm(join(root, "link"))
+      await symlink("dev.log", join(root, "link"))
+    })
+    const matched = await matchCopiedContent({ manifest, trash, sides: [a, b] })
+    expect(matched.recopied.get("link")?.to).toBe(0)
+    expect(await readlink(join(a.targetRoot, "link"))).toBe("dev.log")
+  })
+
+  test("stops with the signal's own reason and leaves the target's version in place", async () => {
+    const { root, manifest, trash, synced } = await pair()
+    const a = await synced("a")
+    const b = await synced("b", () => writeFile(join(root, "dev.log"), "two\n"))
+    const stop = new AbortController()
+    const reason = new Error("stopped")
+    // A plain copy takes no signal: it finishes after Stop, and must still not be installed.
+    const clone = async (source: string, target: string) => {
+      await cp(source, target, { recursive: true })
+      stop.abort(reason)
+      return "clonefile" as const
+    }
+    const failure = await matchCopiedContent({ manifest, trash, sides: [a, b], clone, signal: stop.signal }).catch(
+      (cause: unknown) => cause,
+    )
+    expect(failure).toBe(reason)
+    expect(await held(b, "dev.log")).toBe("two\n")
+  })
+
+  test("puts the target's version back when the new copy cannot be moved into place", async () => {
+    const { root, manifest, trash, synced } = await pair()
+    const a = await synced("a")
+    const b = await synced("b", () => writeFile(join(root, "dev.log"), "two\n"))
+    // Reported as made but not there, so the move fails as one Windows refuses would.
+    const clone = async () => "clonefile" as const
+    await expect(matchCopiedContent({ manifest, trash, sides: [a, b], clone })).rejects.toThrow(/ENOENT/)
+    expect(await held(b, "dev.log")).toBe("two\n")
+  })
+
+  test("reuses a pair after Finder rewrote or added its files in the checkout", async () => {
+    const { root, manifest } = await pair()
+    await writeFile(join(root, ".DS_Store"), "browsed\n")
+    await mkdir(join(root, "docs"))
+    await writeFile(join(root, "docs", ".DS_Store"), "browsed\n")
+    expect(await matchesIgnoredContentSnapshot({ canonical: root, manifest })).toBe(true)
+    await writeFile(join(root, "dev.log"), "two\n")
+    expect(await matchesIgnoredContentSnapshot({ canonical: root, manifest })).toBe(false)
+  })
+
   test("tells two sides that went without different roots apart", () => {
     expect(differentlyLeftOut([], [])).toEqual([])
     expect(differentlyLeftOut(["dev.db", "dist"], ["dist", "dev.db"])).toEqual([])
@@ -1296,6 +1542,7 @@ describe("Arena ignored content another process is changing", () => {
     expect(differentlyLeftOut(["dist"], [])).toEqual(["dist"])
     expect(differentlyLeftOut(["dev.db"], ["dist", "dev.db"])).toEqual(["dist"])
     expect(differentlyLeftOut(["out"], ["dist"])).toEqual(["dist", "out"])
+    expect(differentlyLeftOut([".DS_Store", "dist/.DS_Store"], [])).toEqual([])
   })
 
   test.skipIf(process.platform !== "win32")("goes without an ignored file a running program holds", async () => {
