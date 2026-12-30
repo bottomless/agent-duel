@@ -282,11 +282,19 @@ describe.skipIf(process.platform !== "win32")("Windows process table", () => {
     const beat = path.join(outside, "beat")
     await writeFile(path.join(outside, "writer.cjs"), writer)
     spawnSync("git", ["init", "-q"], { cwd: worktree, windowsHide: true })
-    const shell = spawn("cmd.exe", ["/d", "/c", process.execPath, path.join(outside, "writer.cjs")], {
+    // The paths go through the environment, so one with a space keeps its quotes.
+    const shell = spawn("cmd.exe", ["/d", "/s", "/c", '""%RUNTIME%" "%WRITER%""'], {
       cwd: worktree,
       stdio: "ignore",
       windowsHide: true,
-      env: { ...process.env, ...marker, BEAT: beat },
+      windowsVerbatimArguments: true,
+      env: {
+        ...process.env,
+        ...marker,
+        RUNTIME: process.execPath,
+        WRITER: path.join(outside, "writer.cjs"),
+        BEAT: beat,
+      },
     })
     const read = () => readFile(beat, "utf8").catch(() => "")
     const deadline = Date.now() + 10_000
