@@ -129,7 +129,8 @@ export async function copyTree(source: string, target: string): Promise<"cloned"
 
 /**
  * Copy a file or directory tree in full, for when it cannot be cloned. Links are copied as links,
- * as `cp` with `verbatimSymlinks` does.
+ * as `cp` with `verbatimSymlinks` does. Files keep their modification times, as a clone's do: the
+ * two sides of a battle are told apart by them (`matchCopiedContent`).
  *
  * Windows has no clone to reach for, and `cp` copies one file at a time while an antivirus scans
  * each new one: a 9,600-file `node_modules` took 7s, and a turn copies every dependency root of
@@ -155,7 +156,7 @@ export async function copyDirectory(source: string, target: string, signal?: Abo
     if (code < 8) return
     await rm(target, { recursive: true, force: true })
   }
-  await cp(source, target, { recursive: true, verbatimSymlinks: true })
+  await cp(source, target, { recursive: true, verbatimSymlinks: true, preserveTimestamps: true })
 }
 
 type CloneStrategy = {
