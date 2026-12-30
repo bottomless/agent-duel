@@ -1546,6 +1546,9 @@ its pool; which one lands on side A is part of the draw. It stores the private m
 in `arenaAssignmentSets` and returns one opaque assignment id per side. The set is account- and
 turn-scoped and idempotent for retries. The local turn and run records contain those opaque ids, not
 model names or slugs, until resolution. Changing a pool does not change assignments already stored.
+A hosted engine sends a draw or reply check once more after a 5xx or a lost answer
+(`arena/assignment-client.ts`). Never add a vote, a discard or an invalidation to that. A vote token is
+spent once, and the engine settles a lost decision [its own way](#the-reveal).
 
 In hosted mode the control plane draws from its active model set.
 Development is the default and uses `defaultPool` (`arena-service/src/default-pool.ts`). Production
@@ -2949,9 +2952,13 @@ sees why. It logs `[arena-service] OpenRouter refused a contestant request` with
 (`scopeID`), assignment, generation, model, status and OpenRouter's answer. For a hosted build that
 line is in the control plane's Vercel runtime logs, which keep about a day:
 `vercel logs --query '"<battleID>"' --since 1d`. A BYOK build writes it to the daemon log.
-An assignment request that answers 400 or 500 logs `[arena-service] Arena assignment request failed` in
-the same place, with the battle ID, action, kind, status and error. A 400 is a request the caller got
-wrong, a 500 is the service's own failure. The 404, 409 and 503 answers don't write this line.
+An assignment request the service refuses logs `[arena-service] Arena assignment request failed` in
+the same place, with the status, the error, and the action, kind and scope ID the request had. A 400 is
+a request the caller got wrong, a 500 is the service's own failure. A refusal given while the caller is
+identified doesn't write this line. On the user's machine, the daemon of a hosted build logs `Arena
+control plane refused an assignment` with the same request fields, the status and the first 500
+characters of the answer. It covers both kinds of refusal, except any 401 and those the app names
+itself: a terms, update, payment or allowance refusal.
 
 `No recent activity` means the run has had no event and no part of its model stream for 90 seconds;
 it is not proof of a stalled process. Count every stream part, as the engine's idle deadline does
