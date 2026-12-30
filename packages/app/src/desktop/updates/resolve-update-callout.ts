@@ -17,7 +17,7 @@ export interface UpdateCalloutActionDescriptor {
 
 export interface UpdateCalloutDescriptor {
   id: "desktop-update";
-  dismissalKey: string;
+  dismissible: boolean;
   priority: number;
   title: string;
   body: UpdateCalloutBody;
@@ -53,7 +53,6 @@ export function resolveUpdateCalloutDescriptor(
   const isAvailable = !isInstalling && !isError;
 
   const latestVersion = input.availableUpdate?.latestVersion ?? null;
-  const dismissalKey = `desktop-update:${input.status}:${latestVersion ?? "unknown"}`;
 
   let title: string;
   let body: UpdateCalloutBody;
@@ -89,7 +88,9 @@ export function resolveUpdateCalloutDescriptor(
 
   return {
     id: "desktop-update",
-    dismissalKey,
+    // An update stays until it is installed. A failure can be closed, and nothing remembers it, so the
+    // update shows again after the next check.
+    dismissible: isError,
     priority: 200,
     title,
     body,
