@@ -7630,6 +7630,10 @@ export type ArenaActivityResponses = {
         additions: number
         deletions: number
       }
+      previewRoutes?: Array<{
+        hostname: string
+        port: number
+      }>
     }>
     comparisonState?: "pending" | "running" | "complete" | "skipped" | "failed"
     summary?: string

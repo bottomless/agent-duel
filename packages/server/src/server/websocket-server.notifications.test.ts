@@ -12,7 +12,9 @@ import { asInternals, createStub } from "./test-utils/class-mocks.js";
 import { createProviderSnapshotManagerStub } from "./test-utils/session-stubs.js";
 import type { PushNotificationSender, PushPayload } from "./push/index.js";
 import type { WorkspaceAutoName } from "./workspace-auto-name.js";
-import type { ArenaActivityOwner } from "./arena/activity-service.js";
+import type { ArenaSessionActivity } from "@getpaseo/protocol/arena/activity";
+import type { ArenaActivityOwner, ArenaActivityService } from "./arena/activity-service.js";
+import type { ServiceProxySubsystem } from "./service-proxy.js";
 import {
   createPersistedWorkspaceRecord,
   type ProjectRegistry,
@@ -56,6 +58,7 @@ interface WebSocketServerInternals {
   workspaceRegistry: WorkspaceRegistry;
   projectRegistry: ProjectRegistry;
   listArenaActivityOwners(): Promise<ArenaActivityOwner[]>;
+  arenaActivity: ArenaActivityService;
   broadcastAgentAttention(params: {
     agentId: string;
     reason: string;
@@ -91,7 +94,10 @@ class RecordingPushNotificationSender implements PushNotificationSender {
   }
 }
 
-function createServer(agentManagerOverrides?: Record<string, unknown>) {
+function createServer(
+  agentManagerOverrides?: Record<string, unknown>,
+  serviceProxy?: ServiceProxySubsystem,
+) {
   const pushNotifications = new RecordingPushNotificationSender();
   const agentManager = {
     subscribe: vi.fn(() => () => {}),
@@ -111,6 +117,7 @@ function createServer(agentManagerOverrides?: Record<string, unknown>) {
   };
   const daemonConfigStore = {
     get: vi.fn(() => ({})),
+    onPrepare: vi.fn(() => () => {}),
     onApply: vi.fn(() => () => {}),
     onChange: vi.fn(() => () => {}),
   };
@@ -147,7 +154,7 @@ function createServer(agentManagerOverrides?: Record<string, unknown>) {
       })),
       dispose: vi.fn(),
     }),
-    undefined,
+    serviceProxy,
     undefined,
     undefined,
     undefined,
@@ -248,11 +255,11 @@ describe("VoiceAssistantWebSocketServer notification payloads", () => {
         updatedAt: "2026-09-08T00:00:00.000Z",
       });
       internals.workspaceRegistry = createStub<WorkspaceRegistry>({
-        list: async () => [workspace],
+        listAll: async () => [workspace],
       });
       internals.projectRegistry = createStub<ProjectRegistry>({ list: async () => [] });
       internals.agentStorage = createStub<AgentStorage>({
-        list: async () => [
+        listAll: async () => [
           {
             id: "agent-1",
             provider: "opencode",
@@ -277,6 +284,43 @@ describe("VoiceAssistantWebSocketServer notification payloads", () => {
       ]);
     },
   );
+
+  it("reserves a working contestant's preview names with no window open", async () => {
+    const previewRoutes = [{ hostname: "turn1-a--abcd.localhost", port: 23_716 }];
+    const run = { side: "a", startedAt: null, completedAt: null, needsInput: false } as const;
+    const battle: ArenaSessionActivity = {
+      sessionID: "session-1",
+      chatID: "chat",
+      turnID: "turn",
+      state: "running",
+      resolved: false,
+      requiresDecision: false,
+      runs: [{ ...run, id: "run-a", runState: "pending", previewRoutes }],
+    };
+    let rows = [battle];
+    const setReservedArenaRoutes = vi.fn();
+    const { server } = createServer(
+      { openArenaActivitySource: async () => ({ read: async () => rows, close: async () => {} }) },
+      createStub<ServiceProxySubsystem>({ setReservedArenaRoutes }),
+    );
+    const internals = asInternals<WebSocketServerInternals>(server);
+    internals.listArenaActivityOwners = async () => [
+      { agentId: "agent-1", sessionID: "session-1", workspaceId: "w", cwd: "/repo", title: "" },
+    ];
+    expect(internals.sessions.size).toBe(0);
+    try {
+      await vi.waitFor(async () => {
+        await internals.arenaActivity.refresh();
+        expect(setReservedArenaRoutes).toHaveBeenLastCalledWith(previewRoutes);
+      });
+
+      rows = [{ ...battle, runs: [{ ...run, id: "run-a", runState: "complete" }] }];
+      await internals.arenaActivity.refresh();
+      expect(setReservedArenaRoutes).toHaveBeenLastCalledWith([]);
+    } finally {
+      await internals.arenaActivity.close();
+    }
+  });
 
   afterEach(() => {
     vi.clearAllMocks();

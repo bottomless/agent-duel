@@ -878,6 +878,13 @@ export class VoiceAssistantWebSocketServer {
       openSource: (cwd) => this.agentManager.openArenaActivitySource(cwd),
       logger: this.logger,
       onChange: (activities, removedAgentIds, workspaceIds) => {
+        // A contestant checks its own preview link even while no window shows its chat. These reads
+        // need no window, unlike the snapshots a session registers observed listeners from.
+        this.serviceProxy?.setReservedArenaRoutes(
+          this.arenaActivity
+            .snapshot()
+            .flatMap((activity) => activity.runs.flatMap((run) => run.previewRoutes ?? [])),
+        );
         for (const session of this.listSessions()) {
           session.publishArenaActivity(activities, removedAgentIds, workspaceIds);
         }
