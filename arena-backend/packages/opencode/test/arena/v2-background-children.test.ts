@@ -12,6 +12,14 @@ type Completion = {
   readonly messages: string
 }
 
+/** A model request as the control plane receives it. */
+type ModelRequest = {
+  readonly side: "a" | "b"
+  readonly kind: string
+  readonly child: boolean
+  readonly messages: string
+}
+
 const stream = (delta: object, finish: string) =>
   new Response(
     `data: ${JSON.stringify({ id: "r", choices: [{ index: 0, delta, finish_reason: finish }] })}\n\ndata: [DONE]\n`,
@@ -42,7 +50,7 @@ const shellCall = (command: string, background = true) =>
     "tool_calls",
   )
 
-const subagentCall = (id = "call_child") =>
+const subagentCall = (id = "call_child", prompt = "Do the slow part.") =>
   stream(
     {
       role: "assistant",
@@ -56,7 +64,7 @@ const subagentCall = (id = "call_child") =>
             arguments: JSON.stringify({
               agent: "general",
               description: "Background child",
-              prompt: "Do the slow part.",
+              prompt,
               background: true,
             }),
           },
@@ -96,7 +104,12 @@ describe("Arena background child agents", () => {
    * In worker tests the same gate holds the model response after the shell tool returns.
    */
   const battle = async (
-    options: { readonly answerAtOnce?: "a" | "b"; readonly manual?: "a" | "b" | "neither" | "both" } = {},
+    options: {
+      readonly answerAtOnce?: "a" | "b"
+      readonly manual?: "a" | "b" | "neither" | "both"
+      /** Answers a request before the script below does; undefined leaves the request to it. */
+      readonly answer?: (request: ModelRequest) => Promise<Response | undefined>
+    } = {},
   ) => {
     const [{ Server }, credentials] = await Promise.all([import("@/server/server"), import("@/arena/credentials")])
     home = await mkdtemp(path.join(os.tmpdir(), "agent-duel-v2-children-home-"))
@@ -148,11 +161,22 @@ describe("Arena background child agents", () => {
         return Response.json({ provider: "test", choices: [{ message: { content: "comparison" } }] })
       if (url.pathname !== "/api/openrouter/api/v1/chat/completions") return originalFetch!(input, init)
       const body = (await request.json()) as { messages?: readonly unknown[]; tools?: readonly unknown[] }
+      const messages = JSON.stringify(body.messages ?? [])
+      const child = messages.includes("You are a subagent spawned by another session")
+      const answer = await options.answer?.({
+        side: request.headers.get("x-arena-assignment-id")?.startsWith("b-") ? "b" : "a",
+        kind: /You MUST summarize the conversation|Update the existing checkpoint/.test(messages)
+          ? "compaction"
+          : body.tools?.length
+            ? "step"
+            : "title",
+        child,
+        messages,
+      })
+      if (answer) return answer
       // Native root sessions also request a title, which carries no tools.
       if (!body.tools?.length) return text("Battle title")
-      const messages = JSON.stringify(body.messages ?? [])
       const side = /generation-\d+-([ab])/.exec(messages)?.[1] ?? "unknown"
-      const child = messages.includes("You are a subagent spawned by another session")
       if (options.manual && !completions.some((item) => item.side === side)) {
         completions.push({ side, role: "parent-start", messages })
         // Allow 60s for release so a worker cannot expire before the 45s test timeout.
@@ -382,6 +406,159 @@ describe("Arena background child agents", () => {
     }
     // Each parent ran once more for its child's result, and only once.
     expect(completions.filter((completion) => completion.role === "parent-woken").length).toBe(2)
+  }, 60_000)
+
+  /**
+   * Both sides lose the summary their main agent needs, with their first child's result already in
+   * the queue behind it. Core starts a new run at once for a result that waits behind a failed one.
+   */
+  const loseSummary = async (finish: "length" | "content_filter") => {
+    type CoreEvent = {
+      readonly type: string
+      readonly data: { sessionID?: string; item?: { payload?: { text?: string } }; error?: { message?: string } }
+    }
+    const events: CoreEvent[] = []
+    const checks = new Set<() => void>()
+    const onEvent = (event: { payload: { type?: unknown; properties?: unknown } }) => {
+      const { type, properties } = event.payload
+      if (typeof type !== "string" || !type.startsWith("session.")) return
+      events.push({ type, data: (properties ?? {}) as CoreEvent["data"] })
+      for (const check of checks) check()
+    }
+    const find = (sessionID: string, type: string, input = "") =>
+      events.findIndex(
+        (event) =>
+          event.type === type &&
+          event.data.sessionID === sessionID &&
+          (!input || event.data.item?.payload?.text?.includes(input)),
+      )
+    const once = (...event: Parameters<typeof find>) =>
+      new Promise<void>((resolve) => {
+        const check = () => {
+          if (find(...event) < 0) return
+          checks.delete(check)
+          resolve()
+        }
+        checks.add(check)
+        check()
+      })
+    // Events reach this listener late, so the script follows its own answers and waits on events only
+    // to hold a request open.
+    const script = () => ({
+      firstChild: Promise.withResolvers<void>(),
+      stage: "start" as "start" | "refused" | "cut off" | "summarized" | "waiting",
+      /** Model requests of the main agent after its first run lost its summary. */
+      afterFailure: 0,
+    })
+    const sides = { a: script(), b: script() }
+    const { GlobalBus } = await import("@/bus/global")
+    GlobalBus.on("event", onEvent)
+    try {
+      const started: ReturnType<typeof battle> = battle({
+        answer: async ({ side, kind, child, messages }) => {
+          if (kind === "title") return undefined
+          const current = sides[side]
+          const parent = async () =>
+            (await (await started).snapshot()).runs?.find((run) => run.side === side)?.sessionID ?? ""
+          if (child) {
+            if (!messages.includes("Do the second part.")) {
+              await current.firstChild.promise
+              return text("first child finished")
+            }
+            // Works until the run that started it has ended.
+            await once(await parent(), "session.execution.succeeded")
+            return text("second child finished")
+          }
+          if (current.stage !== "start" && current.stage !== "refused") current.afterFailure++
+          if (kind === "compaction") {
+            if (current.stage !== "refused") {
+              current.stage = "summarized"
+              return text("## Objective\n- Work so far")
+            }
+            // The summary is cut off only once the first child's result waits in the parent's queue.
+            current.firstChild.resolve()
+            await once(await parent(), "session.inbox.enqueued", "first child finished")
+            current.stage = "cut off"
+            return stream({ role: "assistant", content: "## Objective" }, finish)
+          }
+          if (current.stage === "start") {
+            current.stage = "refused"
+            return subagentCall()
+          }
+          if (current.stage === "refused" || current.stage === "cut off")
+            return Response.json({ error: { type: "arena_compaction_required", message: "" } }, { status: 413 })
+          if (current.stage === "summarized") {
+            current.stage = "waiting"
+            return subagentCall("call_second", "Do the second part.")
+          }
+          return text(messages.includes("second child finished") ? "final answer" : "Waiting for the second child.")
+        },
+      })
+      const { exportedMessages, until } = await started
+      const ended = (state: string) => state === "complete" || state === "error"
+      const done = await until(
+        (current) =>
+          current.turn?.state !== "running" &&
+          current.runs?.length === 2 &&
+          current.runs.every((run) => ended(run.runState)),
+        "both sides to end",
+      )
+      for (const run of done.runs ?? []) {
+        await once(run.sessionID, "session.execution.failed")
+        // The first run failed on its summary, with the first child's result already behind it.
+        const order = [
+          find(run.sessionID, "session.inbox.enqueued", "first child finished"),
+          find(run.sessionID, "session.compaction.failed"),
+          find(run.sessionID, "session.execution.failed"),
+        ]
+        expect(order).not.toContain(-1)
+        expect(order).toEqual(order.toSorted((left, right) => left - right))
+      }
+      return await Promise.all(
+        (done.runs ?? []).map(async (run) => ({
+          state: run.runState,
+          error: run.error,
+          afterFailure: sides[run.side].afterFailure,
+          // Core starts the next run as soon as the failed one ends, before the side does.
+          laterRuns: events
+            .slice(find(run.sessionID, "session.execution.failed"))
+            .filter((event) => event.type === "session.execution.started" && event.data.sessionID === run.sessionID)
+            .length,
+          summaryError: events[find(run.sessionID, "session.compaction.failed")]?.data.error?.message,
+          messages: await exportedMessages(run.sessionID),
+        })),
+      )
+    } finally {
+      GlobalBus.off("event", onEvent)
+    }
+  }
+
+  // The recovered run compacts and starts a second child, so the side must also wait for that one.
+  test("a side goes on when its session recovers from a failed summary", async () => {
+    const runs = await loseSummary("length")
+    expect(runs).toHaveLength(2)
+    for (const run of runs) {
+      expect(run.summaryError).toBe("Compaction summary reached the output token limit")
+      expect(run).toMatchObject({ state: "complete" })
+      expect(run.error).toBeFalsy()
+      expect(run.messages).toContain("second child finished")
+      expect(run.messages).toContain("final answer")
+    }
+  }, 60_000)
+
+  test("a content filter on the summary ends the side, with a child's result behind it", async () => {
+    const runs = await loseSummary("content_filter")
+    expect(runs).toHaveLength(2)
+    for (const run of runs) {
+      expect(run).toMatchObject({
+        state: "error",
+        error: "A content filter blocked this response.",
+        afterFailure: 0,
+        laterRuns: 0,
+      })
+      expect(run.messages).toContain("first child finished")
+      expect(run.messages).not.toContain("too large to process")
+    }
   }, 60_000)
 
   test("a reply reaches a parent that waits for its child", async () => {

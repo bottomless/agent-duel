@@ -49,6 +49,7 @@ import { createRunningWork, registerRunningWork } from "./window/running-work.js
 import { setupDarwinCompositorWatchdog } from "./window/compositor-watchdog/index.js";
 import { showWindowWhenReady } from "./window/show-when-ready.js";
 import { pinKdeDecorations } from "./window/kde-decorations.js";
+import { setupWindowOpenPolicy } from "./window/window-open.js";
 import { resolveDesktopWindowChromeMode, windowChromeModeArgument } from "./window/chrome.js";
 import { recordSystemSleeps } from "./system/sleeps.js";
 import { registerDialogHandlers } from "./features/dialogs.js";
@@ -768,6 +769,13 @@ async function createWindow(
   }
   setupDefaultContextMenu(mainWindow);
   setupDragDropPrevention(mainWindow);
+  setupWindowOpenPolicy(mainWindow, {
+    openExternalUrl: (url) => {
+      void shell.openExternal(url).catch((error) => {
+        log.error("[window-open] failed to open the system browser", error);
+      });
+    },
+  });
   mainWindow.webContents.on("will-attach-webview", (event, webPreferences, params) => {
     if (!isPaseoBrowserWebviewAttach(params)) {
       event.preventDefault();

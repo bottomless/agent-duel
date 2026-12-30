@@ -145,7 +145,9 @@ export function legacyNames(reason: AIError["reason"]): { tag: string; kind: str
     case "Provider":
       if (reason.problem === "internal") return { tag: "ProviderInternal", kind: "provider", type: "provider.internal" }
       if (reason.problem === "unknown") return { tag: "UnknownProvider", kind: "provider", type: "provider.unknown" }
-      return { tag: "InvalidProviderOutput", kind: "provider", type: "provider.invalid-output" }
+      // Agent Duel vendor patch: upstream stores this as `provider.invalid-output`, like malformed output. Arena offers
+      // Retry for a stream that ended early and reads which one it was from the stored error.
+      return { tag: "InvalidProviderOutput", kind: "provider", type: "provider.incomplete-stream" }
     case "InvalidOutput":
       return { tag: "InvalidProviderOutput", kind: "invalid-output", type: "provider.invalid-output" }
     // Only a job's poll deadline was a timeout of its own; an HTTP timeout was a transport failure.

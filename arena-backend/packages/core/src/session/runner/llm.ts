@@ -467,13 +467,20 @@ const layer = Layer.effect(
               }),
             recoverContinuation,
             // Agent Duel vendor patch: a refusal marked as a requested compaction still fits, so it compacts unchanged
-            // rather than as an overflow (`SessionCompactionRequest.overflowReason`).
+            // rather than as an overflow (`SessionCompactionRequest.overflowReason`). A summary a content filter blocked
+            // fails the step as that refusal: the overflow error would offer a Retry that is refused again.
             recoverOverflow: (failure) =>
               Effect.suspend(() =>
                 recoverOverflow
                   ? compaction
                       .compact({ reason: SessionCompactionRequest.overflowReason(failure), context: loaded, estimate })
-                      .pipe(Effect.map((result) => result.status === "completed"))
+                      .pipe(
+                        Effect.flatMap((result) =>
+                          result.status === "failed" && result.error.type === "provider.content-filter"
+                            ? Effect.fail(new StepFailedError({ error: result.error }))
+                            : Effect.succeed(result.status === "completed"),
+                        ),
+                      )
                   : Effect.succeed(false),
               ),
             recoverMedia: (failure, request) =>

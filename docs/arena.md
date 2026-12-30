@@ -756,9 +756,10 @@ is delivered as an unanswered message so the thread and a kept side's history ag
 queued behind a step that fails without a retry: Core starts a new execution for queued input as
 soon as the failed drain ends, before the side's prompt returns, so the side's failure handler
 (`runtime.ts` `onRunFailure`) closes the side and delivers the queue first. The final retry decision
-in `engine-runtime/plugin.ts` runs it; Retry then answers the steer from the thread. A failure that
-never reaches the retry decision (an exhausted retry schedule, a failed compaction) leaves the queue
-for Retry.
+in `engine-runtime/plugin.ts` runs it; Retry then answers the steer from the thread. Some failures never
+reach the retry decision: an exhausted retry schedule, or a summary cut off at its output limit. They
+leave the queue to Core, which starts the next run with it, and that run decides how the side did (see
+"The session's latest run decides" below).
 An engine restart leaves it in the inbox: the interrupted run's archive shows it, and Retry delivers it.
 The toolbar stays on one row.
 When its own available width is narrow, shorten the target labels, show tool permissions as a
@@ -1844,6 +1845,18 @@ The side's prompt fiber therefore follows those runs (`awaitChildren`) until the
 no child works, and every result has reached the parent. Join with `prompts.join`: `prompts.loop`
 on an idle session pays to answer the last message again.
 
+The session's latest run decides how a side did, not the first one that failed. A child's result or a
+steer queued behind a failed run starts another run before the failure reaches Arena, and that run can
+compact and finish the work. Arena once waited for such a run and still ended the side with the old
+error, after minutes of good work (#535). So a side whose session recovers goes on, and one with
+nothing queued ends and offers Retry. A second failure ends the side with its own error, and a run
+that had nothing to do changes nothing (`latestRun` in `session-runtime/projection.ts`). A content
+filter's refusal of the main agent is the exception: it always ends the side, whichever run it
+stopped and whatever ran after it. A refused child fails like any other child: its parent gets the
+error and goes on. Retry judges the run that decided from its stored error alone, so a vendor patch
+stores a stream that ended early as `provider.incomplete-stream`, apart from malformed output
+(`core/src/session/to-session-error.ts`).
+
 Allow five hours before cancelling a hung child and failing the side. Store the reason in its error
 and the engine log, and let the battle reach a decision. Do not show a countdown. Leave out the time
 any session of the side shows **Waiting for network**, or waits for a sign-in or the terms: that is
@@ -2369,6 +2382,14 @@ A safety snapshot alone cannot tell which changes happened later. If the apply r
 or restoring a path could overwrite later work, leave the checkout and remaining refs untouched.
 This includes ignored files on disk and files whose only copy is staged.
 
+A contestant starts with a copy of the developer's ignored files, so a winner that stops ignoring
+`.env` has that copy in its result, and the developer's own, in no snapshot, would read as a file the
+winner adds. The apply does not write over such a file (`occupiedPaths`). It leaves the path out of
+what it writes, and the index still follows the winner. The record names the paths left out, so a
+restore neither removes such a file nor stops because its content on disk changed since. Where leaving
+a path out is not enough, an ignored file where the result needs a folder or a folder of them where it
+has a file, the apply stops before it writes anything (`write_over_ignored_files`).
+
 The checkout branch and the switch target are never in the locked set,
 which is what lets the checkout be written while the locks are held. A promotion that stops for any
 other reason offers an agent too, with the reason in its prompt.
@@ -2625,20 +2646,24 @@ credit-limit, and unknown payment failures, but Core classifies HTTP 402 as nonr
 failure (`ai/src/provider-error.ts`). There is no automatic temporary-budget retry in the V2 path.
 Never switch contestants or replay partial work to recover payment failures.
 
-A content filter ends the contestant's run. Keep its partial answer and saved files available through
-**Accept**, without a leaderboard vote. Do not run pending tools, retry the request or send it to a
-different host. A filtered stream and a filtered complete response are detected and handled alike, and
-both show the same neutral reason; the provider's explanation can identify the contestant or quote the
-prompt, so only the service logs it. Record a filtered call as an error, not a completion, but keep its
-usage: the response ended, so its tokens are final. The reveal returns only complete calls, so the
-engine's generation record is the one that keeps a refused call's tokens. A filtered stream carries its
-usage on the finish; a filtered complete response becomes an HTTP 400, so the service sends the usage
-beside the neutral error and the engine proxy takes it for the record before the model call sees the
-error alone.
+A content filter ends the contestant's run, also when it refuses the summary the run needs to go on.
+Core would report that one as the oversized request behind it, whose Retry is refused again, so a
+vendor patch keeps the refusal (`recoverOverflow` in `core/src/session/runner/llm.ts`). Keep its
+partial answer and saved files available through **Accept**, without a leaderboard vote. Do not run
+pending tools, retry the request or send it to a different host. A filtered stream and a filtered
+complete response are detected and handled alike, and both show the same neutral reason; the
+provider's explanation can identify the contestant or quote the prompt, so only the service logs it.
+Record a filtered call as an error, not a completion, but keep its usage: the response ended, so its
+tokens are final. The reveal returns only complete calls, so the engine's generation record is the
+one that keeps a refused call's tokens. A filtered stream carries its usage on the finish; a
+filtered complete response becomes an HTTP 400, so the service sends the usage beside the neutral
+error and the engine proxy takes it for the record before the model call sees the error alone.
 
 A steer queued behind the refused step starts no step; it is delivered unanswered, as for any step
 that fails without a retry (see the steer rules above). The engine proxy runs the side's failure
-handler before it hands the refusal to the model call.
+handler before it hands the refusal to the model call. The summary of a `/compact` is the exception,
+whether a filter or another failure ends it: the side goes on without the summary, so its queued
+steers are answered.
 
 The desktop lets Core budget up to 256,000 output tokens for either contestant. OpenRouter
 filters endpoints by requested output length even when the call succeeds. Using the top provider's

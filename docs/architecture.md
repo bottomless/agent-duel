@@ -315,7 +315,9 @@ file after the daemon confirms persistence.
 >
 > **In-app browser window opens.** Ordinary link opens, including Shift-clicked links, become Paseo workspace tabs. Script-created opens with popup features or a named window target and POST-backed opens remain secured Electron child windows in the shared browser profile, preserving `window.opener`, `postMessage`, named-window reuse, request bodies, and `window.close()` for OAuth, payment, and similar popup protocols. Unsupported URL schemes are denied before either path.
 >
-> **Workspace Markdown links.** HTTP(S) links rendered in a workspace open as in-app browser tabs on primary click. Right click exposes the external-browser action. Non-Electron clients keep their platform URL opener, and workspace file links keep the file-pane resolver.
+> **App window opens.** An app window opens no window for a link. Its window-open handler denies every request and sends web pages outside the app's own origin to the system browser (`packages/desktop/src/window/window-open.ts`).
+>
+> **Workspace Markdown links.** HTTP(S) links rendered in a workspace open as in-app browser tabs on primary or middle click. Right click exposes the external-browser action. Non-Electron clients keep their platform URL opener, and workspace file links keep the file-pane resolver.
 >
 > **In-app browser ownership.** Each registered guest records its owning host window. The active browser is keyed by `(host window, workspace)`, and application-menu Reload / Force Reload resolve only within the window Electron supplies to the menu callback. A non-null active update must name a browser owned by that host; a null update clears only that host/workspace. Browser automation continues to target explicit browser ids returned by `browser_new_tab` or `browser_list_tabs`.
 >

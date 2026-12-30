@@ -63,9 +63,9 @@ interface Input {
   /**
    * The runner owns compaction policy; the attempt invokes it only before durable output. Agent Duel vendor patch:
    * it gets the failure, so a refusal marked as a requested compaction is not summarized as an overflow
-   * (`SessionCompactionRequest.overflowReason`).
+   * (`SessionCompactionRequest.overflowReason`), and fails the attempt when a content filter blocked the summary.
    */
-  readonly recoverOverflow: (failure: unknown) => Effect.Effect<boolean>
+  readonly recoverOverflow: (failure: unknown) => Effect.Effect<boolean, StepFailedError>
   /** Tightens learned media bounds after a media-limit or payload-too-large rejection before durable output. */
   readonly recoverMedia?: (failure: AIError, request: LLMRequest) => Effect.Effect<boolean>
   /** Records that the route rejects empty thinking signatures, so the retry drops unsigned thinking. */

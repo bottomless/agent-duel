@@ -48,7 +48,7 @@ let request: (route: string, init?: { method?: string; body?: unknown; directory
 let completions: Completion[] = []
 let draws: string[] = []
 let judged: string[] = []
-let respond: (completion: Completion) => string | Promise<string> = () => "Done."
+let respond: (completion: Completion) => string | Response | Promise<string | Response> = () => "Done."
 
 beforeAll(async () => {
   home = await realpath(await mkdtemp(path.join(os.tmpdir(), "agent-duel-slash-")))
@@ -100,7 +100,9 @@ beforeAll(async () => {
         review: JSON.stringify(body.messages.at(-1)).includes("You are now the reviewer"),
       }
       completions.push(completion)
-      const content = JSON.stringify(await respond(completion))
+      const answer = await respond(completion)
+      if (answer instanceof Response) return answer
+      const content = JSON.stringify(answer)
       return new Response(
         `data: {"id":"r","choices":[{"index":0,"delta":{"role":"assistant","content":${content}},"finish_reason":"stop"}]}\n\ndata: [DONE]\n`,
         { headers: { "content-type": "text/event-stream" } },
@@ -478,6 +480,67 @@ test("compacts a working and a finished side during the battle, with no new mess
   const current = await battle.voted()
   expect(current.runs!.map((run) => run.runState)).toEqual(["complete", "complete"])
 }, 60_000)
+
+for (const [name, failed] of [
+  [
+    "a content filter blocked",
+    () =>
+      new Response(
+        'data: {"id":"r","choices":[{"index":0,"delta":{"role":"assistant","content":""},"finish_reason":"content_filter"}]}\n\ndata: [DONE]\n',
+        { headers: { "content-type": "text/event-stream" } },
+      ),
+  ],
+  ["the provider rejected", () => Response.json({ error: { code: 400, message: "Bad request" } }, { status: 400 })],
+] as const)
+  test(`answers a message queued behind a /compact whose summary ${name}`, async () => {
+    const battle = await chat()
+    let release = () => {}
+    const gate = new Promise<void>((resolve) => (release = resolve))
+    let fail = () => {}
+    const steered = new Promise<void>((resolve) => (fail = resolve))
+    let answer = () => {}
+    const asked = new Promise<void>((resolve) => (answer = resolve))
+    respond = async (completion) => {
+      if (completion.compaction) {
+        await steered
+        return failed()
+      }
+      if (completion.tools && textOf(completion).includes("Add the tests")) await asked
+      else if (completion.tools && completion.side === "b") await gate
+      return "A long answer. ".repeat(400)
+    }
+    const sides = (done: (item: Completion) => boolean) =>
+      new Set(completions.filter(done).map((item) => item.side)).size === 2
+    await battle.start("Explain the project")
+    // The command reopens the finished side A, and side B takes it at its next step.
+    await battle.until(
+      (current) =>
+        current.runs?.find((run) => run.side === "a")?.runState === "complete" &&
+        completions.some((item) => item.tools && item.side === "b"),
+      "side A finishes while side B works",
+    )
+    expect((await battle.reply("/compact")).status).toBe(200)
+    release()
+    await battle.until(() => sides((item) => item.compaction), "both sides write the summary")
+    expect((await battle.reply("Add the tests")).status).toBe(200)
+    fail()
+    await battle.until(
+      () => sides((item) => item.tools && textOf(item).includes("Add the tests")),
+      "both sides answer the queued message",
+    )
+    // The sides are still open to messages.
+    expect((await battle.reply("And the docs")).status).toBe(200)
+    answer()
+    const current = await battle.voted()
+    expect(current.runs!.map((run) => run.runState)).toEqual(["complete", "complete"])
+    for (const run of current.runs!) {
+      const messages = await battle.history(run.sessionID)
+      expect(messages.filter((message) => message.type === "compaction")).toMatchObject([{ status: "failed" }])
+      const last = messages.findLast((message) => message.type === "user" || message.type === "assistant")
+      expect(last?.type).toBe("assistant")
+    }
+    expect(sides((item) => item.tools && textOf(item).includes("And the docs"))).toBe(true)
+  }, 60_000)
 
 test("a skill goes to both sides with the message that names it", async () => {
   const battle = await chat()

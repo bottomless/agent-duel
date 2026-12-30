@@ -2677,6 +2677,16 @@ function foldName(name: string) {
   return name.normalize("NFC").toLowerCase()
 }
 
+/**
+ * Paths the disk takes for one entry share this key. `foldName` alone misses ß for SS, a long s for an s and
+ * one small Greek sigma for the other. Lower case comes first since ẞ gets to SS only through ß, and NFD
+ * before it since upper case makes the iota under a Greek letter a letter of its own. The key also joins ı
+ * and I, two files on disk, so `sameEntry` decides where that matters.
+ */
+function entryKey(path: string) {
+  return foldName(path.normalize("NFD").toLowerCase().toUpperCase())
+}
+
 type TrackedLayout = {
   /** The names each directory holding snapshot paths must contain, by path ("" is the root). */
   readonly names: ReadonlyMap<string, ReadonlySet<string>>
@@ -4283,8 +4293,10 @@ const snapshotCommit = Effect.fn("ArenaGit.snapshotCommit")(function* (
   tree: string,
   parent: string,
   message: string,
+  second?: string,
 ) {
-  return yield* read(git, root, "create_promotion_snapshot", ["commit-tree", tree, "-p", parent, "-m", message], {
+  const parents = ["-p", parent, ...(second ? ["-p", second] : [])]
+  return yield* read(git, root, "create_promotion_snapshot", ["commit-tree", tree, ...parents, "-m", message], {
     env: {
       GIT_AUTHOR_NAME: "OpenCode Arena",
       GIT_AUTHOR_EMAIL: "arena@localhost",
@@ -4502,6 +4514,8 @@ const targetExistingRef = (safetyRef: string) => `${safetyRef}-target-existing`
 const targetWrittenRef = (safetyRef: string) => `${safetyRef}-target-written`
 // What the apply writes, recorded before it writes it: the working tree and the index it leaves, each
 // on the commit HEAD ends on. Until then they hold the safety snapshot, which reads as nothing written.
+// Where the apply leaves out paths the checkout already holds (`occupiedPaths`), the working tree's commit
+// has a second parent, the result with them in it, so what the two trees differ on is what was left out.
 // A restore after a quit puts back only what still holds what the apply wrote (`undoApply`).
 const appliedRef = (safetyRef: string) => `${safetyRef}-applied`
 const appliedIndexRef = (safetyRef: string) => `${safetyRef}-applied-index`
@@ -4905,7 +4919,12 @@ export const promoteWinnerState = Effect.fn("ArenaGit.promoteWinnerState")(funct
     const unstaged = staged === chosenAt(currentHeadTree, path)
     indexEdits.set(path, unstaged ? chosenAt(headTree, path) : staged)
   }
-  const worktreeTree = yield* editTree(git, root, mergedWorktree.tree, worktreeEdits)
+  const planned = yield* editTree(git, root, mergedWorktree.tree, worktreeEdits)
+  // What stands on disk where the result adds a path, and is in no snapshot, stays as it is. Out of the
+  // tree that is recorded and written, it is neither replaced now nor removed by a restore. The index
+  // still follows the winner, so a file it tracks there shows as modified where the two differ.
+  const occupied = yield* occupiedPaths(git, root, publicWorkingTree, planned)
+  const worktreeTree = yield* editTree(git, root, planned, new Map(occupied.kept.map((path) => [path, undefined])))
   const indexTree = yield* editTree(git, root, mergedIndex.tree, indexEdits)
 
   // Safety net: every developer edit must be reachable in the state about to be written. A
@@ -4936,7 +4955,23 @@ export const promoteWinnerState = Effect.fn("ArenaGit.promoteWinnerState")(funct
       safetyRef: input.safetyRef,
     } satisfies PromoteWinnerStateResult
   }
-  if (atRisk.length > 0) {
+  // Nothing can be written beside what is in the way, and leaving the result's paths out there would apply
+  // half of a change, a folder's tracked files gone and nothing in their place.
+  const refused =
+    atRisk.length > 0
+      ? new PublicEditsAtRiskError(
+          atRisk.map((item) => item.path),
+          publicEditsAtRiskMessage(atRisk),
+        )
+      : occupied.blocked.length > 0
+        ? new OperationError(
+            "write_over_ignored_files",
+            `Agent Duel did not apply the winner. Your workspace has ignored files in the way of its files: ` +
+              `${occupied.blocked.join(", ")}. Move them out, then retry. The workspace was not changed.`,
+            occupied.blocked,
+          )
+        : undefined
+  if (refused) {
     for (const ref of [
       input.safetyRef,
       indexSafetyRef,
@@ -4948,19 +4983,18 @@ export const promoteWinnerState = Effect.fn("ArenaGit.promoteWinnerState")(funct
     ]) {
       yield* run(git, root, "drop_unused_safety_ref", ["update-ref", "-d", ref])
     }
-    return yield* Effect.fail(
-      new PublicEditsAtRiskError(
-        atRisk.map((item) => item.path),
-        publicEditsAtRiskMessage(atRisk),
-      ),
-    )
+    return yield* Effect.fail(refused)
   }
 
+  const unwritten =
+    occupied.kept.length > 0
+      ? yield* snapshotCommit(git, root, planned, resultingHead, "Agent Duel planned state")
+      : undefined
   yield* recordApplied(
     git,
     root,
     input.safetyRef,
-    yield* snapshotCommit(git, root, worktreeTree, resultingHead, "Agent Duel applied state"),
+    yield* snapshotCommit(git, root, worktreeTree, resultingHead, "Agent Duel applied state", unwritten),
     yield* snapshotCommit(git, root, indexTree, resultingHead, "Agent Duel applied index"),
   )
 
@@ -5568,6 +5602,76 @@ const editTree = Effect.fn("ArenaGit.editTree")(function* (
   )
 })
 
+/**
+ * The paths `to` adds to the snapshot `from` where the checkout already holds something `from` does not,
+ * an ignored file mostly. A contestant starts with a copy of the developer's ignored files, so a winner
+ * that stops ignoring `.env` has it in its result, and the developer's own reads as a file the winner
+ * adds. Writing such a path would replace what nothing can put back. `kept` has a file or link at the path
+ * itself, and stays as it is when the path is left out of the write. `blocked` names what no path can be
+ * left out for, a file or link where the result needs a folder, a folder holding more than the write
+ * removes where it has a file, and what cannot be read. A submodule is never written, so a folder in its
+ * place is kept too. What the write removes it may replace, also under another name the disk takes for the
+ * same entry, as after a rename by capitals alone.
+ */
+const occupiedPaths = Effect.fn("ArenaGit.occupiedPaths")(function* (
+  git: Git.Interface,
+  root: string,
+  from: string,
+  to: string,
+) {
+  if (from === to) return { kept: [], blocked: [] }
+  const listed = yield* run(git, root, "read_planned_delta", ["diff-tree", "-r", "-z", "--no-renames", from, to])
+  const fields = listed.text().split("\0")
+  const added: string[] = []
+  const gone = new Set<string>()
+  const submodules = new Set<string>()
+  for (let i = 0; i + 1 < fields.length; i += 2) {
+    const [, mode, , , status] = fields[i]!.split(" ")
+    const path = fields[i + 1]!
+    if (status === "D") gone.add(path)
+    else if (status === "A") added.push(path)
+    if (mode === "160000") submodules.add(path)
+  }
+  const twins = Map.groupBy(gone, entryKey)
+  const removes = async (path: string) => {
+    if (gone.has(path)) return true
+    for (const twin of twins.get(entryKey(path)) ?? [])
+      if (await sameEntry(join(root, path), join(root, twin))) return true
+    return false
+  }
+  // Whether a directory stands at `path`, undefined where nothing does. Folders are shared by many paths.
+  const seen = new Map<string, Promise<boolean | undefined>>()
+  const look = async (path: string) => (await lstat(join(root, path)).catch(() => undefined))?.isDirectory()
+  const directory = (path: string) => seen.get(path) ?? seen.set(path, look(path)).get(path)!
+  const kept: string[] = []
+  const blocked = new Set<string>()
+  const check = async (path: string) => {
+    for (let end = path.indexOf("/"); ; end = path.indexOf("/", end + 1)) {
+      const place = end < 0 ? path : path.slice(0, end)
+      const folder = await directory(place)
+      if (folder === undefined || (await removes(place))) return
+      if (folder && end >= 0) continue
+      // A folder holding a repository is `writeTreeToWorktree`'s to refuse.
+      if (folder && !((await holdsOther(root, place, removes)) && !(await holdsRepository(join(root, place))))) return
+      if (end < 0 && (!folder || submodules.has(path))) kept.push(path)
+      else blocked.add(place)
+      return
+    }
+  }
+  // A twin or folder that cannot be read may hold anything, so the path it was read for is in the way.
+  yield* Effect.promise(() => Promise.all(added.map((path) => check(path).catch(() => blocked.add(path)))))
+  return { kept, blocked: [...blocked].sort() }
+})
+
+/** Whether `folder` holds a file the write does not remove. */
+async function holdsOther(root: string, folder: string, removes: (path: string) => Promise<boolean>): Promise<boolean> {
+  for (const entry of await readdir(join(root, folder), { withFileTypes: true })) {
+    const path = `${folder}/${entry.name}`
+    if (entry.isDirectory() ? await holdsOther(root, path, removes) : !(await removes(path))) return true
+  }
+  return false
+}
+
 /** Whether `path` is a directory with a `.git` entry somewhere inside it. */
 async function holdsRepository(path: string): Promise<boolean> {
   const entries = await readdir(path, { withFileTypes: true }).catch(() => undefined)
@@ -5837,8 +5941,12 @@ export const recoverFailedPromotion = Effect.fn("ArenaGit.recoverFailedPromotion
 
 // A Git tree omits ignored children, and on a case-insensitive disk a different spelling can
 // resolve to the very file checkout-index will replace. Inspect only directories on the undo paths.
-async function restoreObstructions(root: string, changes: ReadonlyMap<string, string | undefined>) {
-  const { names } = trackedLayout(changes.keys(), [])
+async function restoreObstructions(
+  root: string,
+  changes: ReadonlyMap<string, string | undefined>,
+  folders: readonly string[],
+) {
+  const { names } = trackedLayout([...changes.keys(), ...folders], [])
   const blocked: string[] = []
   async function visit(directory: string, replacing: boolean) {
     const absolute = join(root, directory)
@@ -6045,9 +6153,22 @@ const undoApply = Effect.fn("ArenaGit.undoApply")(function* (
   // left with that path's change staged in reverse, so the path counts as changed.
   const headStays = input.targetBranch ? branch !== input.targetBranch : resultingHead === originalHead
   const committed = headStays ? yield* differing(originalHead, "HEAD") : new Map<string, string | undefined>()
+  // What the apply left as it was (`occupiedPaths`) is not the apply's, and the restore leaves it too, so a
+  // change there since does not count. The path alone is not enough to go by: a file the winner staged and
+  // then deleted is in neither tree either, and what stands there now was made since.
+  const planned = yield* tip(`${appliedRef(safetyRef)}^2`)
+  const leftAsIs = planned ? yield* differing(appliedTree, planned) : new Map<string, string | undefined>()
+  // The winner may have only such files under its new name for a folder the restore writes in. The disk can take
+  // both names for one folder, so the new one is checked too. The slash makes each a folder in `trackedLayout`,
+  // and a submodule is one too.
+  const passed = new Set(Array.from(trackedLayout(wrote.keys(), []).names.keys(), entryKey))
+  const left = [...leftAsIs].map(([path, entry]) => (entry?.startsWith("160000") ? `${path}/` : path))
+  const renamed = [...trackedLayout(left, []).names.keys()]
+    .filter((folder) => passed.has(entryKey(folder)))
+    .map((folder) => `${folder}/`)
   // Restoring an index entry evicts its descendants, even if their only copy is staged.
   const paths = new Set([...wrote.keys(), ...wroteIndex.keys()])
-  const { names: parents } = trackedLayout(paths, [])
+  const { names: parents } = trackedLayout([...paths, ...renamed], [])
   const inTheWay = (path: string) => {
     if (parents.has(path)) return true
     for (let end = path.indexOf("/"); end !== -1; end = path.indexOf("/", end + 1)) {
@@ -6071,7 +6192,7 @@ const undoApply = Effect.fn("ArenaGit.undoApply")(function* (
     for (const path of delta.keys()) if (inTheWay(path)) paths.add(path)
   }
   const blocked = yield* Effect.tryPromise({
-    try: () => restoreObstructions(root, wrote),
+    try: () => restoreObstructions(root, wrote, renamed),
     catch: (cause) =>
       new PublicEditsAtRiskError(
         [],
@@ -6080,7 +6201,7 @@ const undoApply = Effect.fn("ArenaGit.undoApply")(function* (
   })
   for (const path of paths) {
     if (
-      (sinceApplied.has(path) && sinceSnapshot.has(path)) ||
+      (!leftAsIs.has(path) && sinceApplied.has(path) && sinceSnapshot.has(path)) ||
       (sinceAppliedIndex.has(path) && sinceSnapshotIndex.has(path)) ||
       committed.has(path)
     ) {
