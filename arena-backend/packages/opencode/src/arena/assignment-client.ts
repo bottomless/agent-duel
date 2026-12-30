@@ -55,10 +55,9 @@ async function send(target: ArenaBackend, input: AssignmentRequest) {
 }
 
 /**
- * Sends a repeatable request once more after a failure that may have passed. A 400 counts: on Dec 21 the
- * control plane answered it to requests from an engine whose own requests all pass its checks, and the
- * reason was never found. A request that really is wrong costs one more refusal. A BYOK service runs in
- * this process, so its requests cross no network.
+ * Sends a repeatable request once more after a failure that may have passed: a 5xx or a lost answer. A
+ * 4xx is a refusal, and a second request gets the same one. A BYOK service runs in this process, so its
+ * requests cross no network.
  */
 async function answer(target: ArenaBackend, input: AssignmentRequest) {
   const startedAt = performance.now()
@@ -66,8 +65,7 @@ async function answer(target: ArenaBackend, input: AssignmentRequest) {
   const repeats = () => repeatable && performance.now() - startedAt < RETRY_WITHIN_MS
   try {
     const first = await send(target, input)
-    const { status } = first.response
-    if ((status !== 400 && status < 500) || !repeats()) return first
+    if (first.response.status < 500 || !repeats()) return first
   } catch (error) {
     if (!repeats()) throw error
   }

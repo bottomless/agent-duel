@@ -56,7 +56,6 @@ const pair = () => Response.json({ assignments: [{ assignmentID: "a" }, { assign
 const failure = (work: Promise<unknown>) => work.then(() => undefined, (cause: unknown) => cause)
 
 test.each([
-  ["a 400", refuse(400)],
   ["a 500", refuse(500)],
   ["a 502", refuse(502)],
   ["a dropped connection", drop],
@@ -108,19 +107,19 @@ test("a draw whose answer was lost is the same draw the second time", async () =
 })
 
 test("a reply check that fails once still reports the spending limit", async () => {
-  const sent = hosted(refuse(400), () => Response.json({ code: "battle_spend_limit" }, { status: 403 }))
+  const sent = hosted(refuse(500), () => Response.json({ code: "battle_spend_limit" }, { status: 403 }))
   expect(await checkBattleReply("turn", "both")).toBe("battle_spend_limit")
   expect(sent).toHaveLength(2)
 })
 
 test("gives up after the second failure and keeps its error", async () => {
-  const sent = hosted(drop, refuse(400))
+  const sent = hosted(drop, refuse(502))
   expect(await failure(createBattleAssignments("turn"))).toEqual(new Error(message))
   expect(sent).toHaveLength(2)
 })
 
 test("does not repeat a refusal that a second request cannot change", async () => {
-  for (const status of [401, 402, 403, 404, 409]) {
+  for (const status of [400, 401, 402, 403, 404, 409]) {
     const sent = hosted(refuse(status))
     expect(await failure(createBattleAssignments("turn"))).toEqual(new Error(message))
     expect(sent).toHaveLength(1)

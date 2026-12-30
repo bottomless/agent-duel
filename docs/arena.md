@@ -1524,10 +1524,9 @@ its pool; which one lands on side A is part of the draw. It stores the private m
 in `arenaAssignmentSets` and returns one opaque assignment id per side. The set is account- and
 turn-scoped and idempotent for retries. The local turn and run records contain those opaque ids, not
 model names or slugs, until resolution. Changing a pool does not change assignments already stored.
-A hosted engine sends a failed draw or reply check once more (`arena/assignment-client.ts`), a 400
-included: the hosted service has answered this engine 400 for a reason nobody found. Never add a vote, a
-discard or an invalidation to that. A vote token is spent once, and the engine settles a lost decision
-[its own way](#the-reveal).
+A hosted engine sends a draw or reply check once more after a 5xx or a lost answer
+(`arena/assignment-client.ts`). Never add a vote, a discard or an invalidation to that. A vote token is
+spent once, and the engine settles a lost decision [its own way](#the-reveal).
 
 In hosted mode the control plane draws from its active model set.
 Development is the default and uses `defaultPool` (`arena-service/src/default-pool.ts`). Production
