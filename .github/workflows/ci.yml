@@ -79,6 +79,9 @@ jobs:
       - name: Install Arena dependencies
         working-directory: arena-backend
         run: bun install --frozen-lockfile
+      - name: Probe how Windows refuses a read
+        working-directory: arena-backend/packages/opencode
+        run: bun run test/arena/zz-windows-probe.ts
       - name: Verify contestant pushes and winner publication with Git for Windows
         working-directory: arena-backend/packages/opencode
         run: bun test --timeout 120000 test/arena/git.test.ts -t "publishes only a verified contestant commit"
