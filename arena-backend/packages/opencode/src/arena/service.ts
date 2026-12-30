@@ -13510,7 +13510,7 @@ export const layer: Layer.Layer<
       const frozenHead = turn.baseSnapshot?.canonicalHead ?? turn.frozenBaseSHA
       const permanentRef = winner.permanentRef ?? `${refRoot(turn)}/${winner.side}`
       const refChangesPrefix = winner.refChangesPrefix ?? `${permanentRef}-refs`
-      const canonical = yield* withGit(inspectCanonical(root)).pipe(Effect.mapError(error))
+      const canonical = yield* withGit(inspectCanonical(root, { newFiles: false })).pipe(Effect.mapError(error))
       // A run finalized before the real HEAD was imported may have no commit to move a branch to.
       // Its files alone are measured against the chat branch, which loses what the winner moved
       // between branches, so a switch without the commit stops for the developer instead.
@@ -14140,7 +14140,10 @@ export const layer: Layer.Layer<
         turn.gitApplication?.state === "applied" && turn.resultingCanonicalSHA !== undefined
       const resumeResolvedConflict = turn.gitApplication?.state === "conflicted"
       const parkedConflicts = resumeResolvedConflict ? [...(turn.gitApplication?.conflicts ?? [])] : []
-      const currentCanonical = yield* withGit(inspectCanonical(chat.repository.root)).pipe(Effect.mapError(error))
+      // A retry can settle the last attempt's conflicts before anything takes a snapshot, so it gets the full look.
+      const currentCanonical = yield* withGit(
+        inspectCanonical(chat.repository.root, { newFiles: turn.gitApplication !== undefined }),
+      ).pipe(Effect.mapError(error))
       // A winner that switched branches leaves the trunk on another branch once applied, so a retry
       // may find it there; the branch the promotion starts from is the chat's own.
       const switching = winner.branchChanged === true
@@ -14503,7 +14506,9 @@ export const layer: Layer.Layer<
       yield* promise(() => store.transitionTurn(turn._id, "cleanup_pending"))
       const loser = yield* Fiber.join(retaining)
       yield* recordCanonicalTranscript(store, chat._id, messages)
-      const completedCanonical = yield* withGit(inspectCanonical(chat.repository.root)).pipe(Effect.mapError(error))
+      const completedCanonical = yield* withGit(inspectCanonical(chat.repository.root, { newFiles: false })).pipe(
+        Effect.mapError(error),
+      )
       yield* promise(() => store.transitionTurn(turn._id, "complete"))
       yield* promise(() =>
         store.completeTurn({

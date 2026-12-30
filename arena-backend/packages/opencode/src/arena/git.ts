@@ -25,7 +25,7 @@ import { Git } from "@/git"
 import { safeDirectory } from "@opencode/core/util/git-safe-directory"
 import { FSUtil } from "@opencode/util/fs-util"
 import { ensureLocalStateExcluded } from "@/worktree/local-state-exclude"
-import { LOCAL_STATE_DIRNAME, PRIVATE_REF_PREFIXES } from "@/worktree/layout"
+import { PRIVATE_REF_PREFIXES } from "@/worktree/layout"
 import { ArenaGitCorruption } from "./git-corruption"
 import { identicalNumberedCopies } from "./sync-conflict-copy"
 import { chatSlug } from "./domain"
@@ -227,7 +227,6 @@ export type CanonicalState = {
   // Absent for an unmerged index or when read-only inspection skips writing tree objects.
   readonly indexTree?: string
   readonly conflicts: readonly string[]
-  readonly clean: boolean
 }
 
 // A run of lines retained from one side's file, 1-based. Present only when the file was
@@ -4104,7 +4103,14 @@ export const readCanonicalBranch = Effect.fn("ArenaGit.readCanonicalBranch")(fun
   return yield* readBranch(git, root)
 })
 
-export const inspectCanonical = Effect.fn("ArenaGit.inspectCanonical")(function* (directory: string) {
+/**
+ * A vote passes `newFiles: false`, since looking for untracked files is slow in a big project. A new worktree or
+ * repository that is damaged isn't refused then, but the snapshot before the winner is written still refuses it.
+ */
+export const inspectCanonical = Effect.fn("ArenaGit.inspectCanonical")(function* (
+  directory: string,
+  options?: { readonly newFiles?: boolean },
+) {
   const git = yield* Git.Service
   const { root, commonGitDir, excluded } = yield* prepareCanonicalScan(git, directory, "inspect")
   // Given the root, every question is independent, and on Windows each is a process start of tens
@@ -4115,16 +4121,17 @@ export const inspectCanonical = Effect.fn("ArenaGit.inspectCanonical")(function*
     {
       head: Effect.exit(read(git, root, "read_canonical_head", ["rev-parse", "--verify", "HEAD"])),
       branch: Effect.exit(readBranch(git, root)),
+      // Only its failure counts, as when HEAD or a submodule is damaged. Without the new files Git doesn't look for
+      // them in a submodule either, so a project that has one gets the full look.
       status: Effect.exit(
-        run(git, root, "read_canonical_status", [
-          "status",
-          "--porcelain=v1",
-          "-z",
-          "--untracked-files=normal",
-          "--no-renames",
-          "--",
-          ".",
-        ]),
+        Effect.gen(function* () {
+          const index =
+            options?.newFiles === false ? yield* git.run(["ls-files", "--stage", "-z"], { cwd: root }) : undefined
+          const plain = index?.exitCode === 0 && gitlinks(index.text()).size === 0
+          const untracked = `--untracked-files=${plain ? "no" : "normal"}`
+          const args = ["status", "--porcelain=v1", "-z", untracked, "--no-renames", "--", "."]
+          return yield* run(git, root, "read_canonical_status", args)
+        }),
       ),
       conflicts: Effect.exit(conflictPaths(git, root)),
       // write-tree may need to create objects. Viewing a read-only checkout does not require them.
@@ -4134,11 +4141,8 @@ export const inspectCanonical = Effect.fn("ArenaGit.inspectCanonical")(function*
   )
   const head = yield* settled(asked.head)
   const branch = yield* settled(asked.branch)
-  const status = yield* settled(asked.status)
+  yield* settled(asked.status)
   const conflicts = yield* settled(asked.conflicts)
-  // Without the local exclude, disregard only untracked private state. Tracked edits still count.
-  const clean = status.stdout.length === 0 || (!excluded && !status.truncated &&
-    status.text().split("\0").every((entry) => !entry || entry.startsWith(`?? ${LOCAL_STATE_DIRNAME}/`)))
   return {
     root,
     commonGitDir,
@@ -4147,7 +4151,6 @@ export const inspectCanonical = Effect.fn("ArenaGit.inspectCanonical")(function*
     detached: branch === undefined,
     ...(conflicts.length > 0 ? {} : { indexTree: yield* settled(asked.indexTree) }),
     conflicts,
-    clean,
   } satisfies CanonicalState
 })
 
@@ -5023,11 +5026,11 @@ export const promoteWinnerState = Effect.fn("ArenaGit.promoteWinnerState")(funct
   // A one-tree merge keeps the flags of unchanged entries. Replacing the whole index would
   // expose unrelated local edits on Retry and make verification fail after the writes.
   yield* run(git, root, "write_promoted_index", ["read-tree", "-i", "-m", indexTree])
-  yield* writeTreeToWorktree(git, root, publicWorkingTree, worktreeTree)
+  const written = yield* writeTreeToWorktree(git, root, publicWorkingTree, worktreeTree)
   yield* git.run(["update-index", "-q", "--refresh"], { cwd: root })
 
   const verifiedHead = yield* read(git, root, "verify_winner_promotion_head", ["rev-parse", "HEAD"])
-  const holds = yield* holdsApplied(git, root, publicWorkingTree, worktreeTree)
+  const holds = yield* holdsApplied(git, root, publicWorkingTree, worktreeTree, written)
   if (verifiedHead !== resultingHead || !holds) {
     return yield* Effect.fail(new OperationError("verify_winner_promotion", "Promoted winner state could not be verified"))
   }
@@ -5692,7 +5695,7 @@ async function holdsRepository(path: string): Promise<boolean> {
  * `git checkout` would write it: line endings under `core.autocrlf` or `eol`, smudge filters such
  * as LFS, the executable bit, and links per `core.symlinks`. The blobs hold normalized content, so
  * writing them as they are turned a Windows checkout's CRLF files into LF ones. It also runs two
- * processes however many files change.
+ * processes however many files change. Answers the paths it wrote.
  */
 const writeTreeToWorktree = Effect.fn("ArenaGit.writeTreeToWorktree")(function* (
   git: Git.Interface,
@@ -5700,7 +5703,7 @@ const writeTreeToWorktree = Effect.fn("ArenaGit.writeTreeToWorktree")(function* 
   from: string,
   to: string,
 ) {
-  if (from === to) return
+  if (from === to) return []
   const listing = yield* read(git, root, "read_worktree_delta", ["diff-tree", "-r", "-z", "--no-renames", from, to])
   const fields = listing.split("\0")
   const removed: string[] = []
@@ -5733,7 +5736,7 @@ const writeTreeToWorktree = Effect.fn("ArenaGit.writeTreeToWorktree")(function* 
   for (const path of removed) {
     yield* Effect.promise(() => rm(join(root, path), { force: true, recursive: false }).catch(() => undefined))
   }
-  if (written.length === 0) return
+  if (written.length === 0) return written
   const index = join(tmpdir(), `opencode-arena-index-${randomUUID()}`)
   yield* Effect.gen(function* () {
     const env = { GIT_INDEX_FILE: index }
@@ -5749,6 +5752,7 @@ const writeTreeToWorktree = Effect.fn("ArenaGit.writeTreeToWorktree")(function* 
       ),
     ),
   )
+  return written
 })
 
 /**
@@ -5763,20 +5767,27 @@ const holdsApplied = Effect.fn("ArenaGit.holdsApplied")(function* (
   root: string,
   from: string,
   to: string,
+  written: readonly string[],
 ) {
   const index = join(tmpdir(), `opencode-arena-index-${randomUUID()}`)
   return yield* Effect.gen(function* () {
     const env = { GIT_INDEX_FILE: index }
-    const before = yield* seedSnapshotIndex({ git, root, index, trackedTree: from })
     const after = yield* seedSnapshotIndex({ git, root, index, trackedTree: to })
     // Without a pathspec, which Git refuses when it matches no file, as after the winner deleted them all.
     yield* run(git, root, "stage_applied_files", ["add", "-u"], { env: { ...env, ...MESSAGES_UNTRANSLATED } })
     if ((yield* read(git, root, "write_applied_tree", ["write-tree"], { env })) !== to) return false
+    const only = ["--no-renames", "--ignore-submodules=none", "--diff-filter=D"]
+    const args = ["diff-tree", "-r", "-z", "--name-only", ...only, from, to, "--"]
+    const deleted = (yield* run(git, root, "list_removed_files", args)).text().split("\0").filter(Boolean)
+    // A name that isn't UTF-8 can read like another one once decoded. A name the result still has isn't removed.
+    const removed = deleted.filter((path) => !after.paths.has(path))
+    // Only these are looked for below, and listing the untracked files opens every folder that isn't ignored. With a
+    // rule changed it still runs, since Git may fail on a folder that was ignored before.
+    if (removed.length === 0 && !written.some((path) => /(^|\/)\.gitignore$/i.test(path))) return true
     const listed = yield* run(git, root, "list_extra_files", ["ls-files", "-z", "--others", "--exclude-standard"], {
       env,
     })
     const extra = new Set(listed.text().split("\0").filter(Boolean))
-    const removed = [...before.paths].filter((path) => !after.paths.has(path))
     // By name first: the `lstat` below can't find a file whose name isn't UTF-8, since the name was decoded.
     if (removed.some((path) => extra.has(path))) return false
     // Git names an extra file as the disk spells it, and a repository by its folder alone.

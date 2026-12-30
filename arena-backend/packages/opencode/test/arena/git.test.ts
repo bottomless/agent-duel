@@ -71,6 +71,7 @@ import {
 } from "../../src/arena/winner-push"
 import { decideRef, type BranchAction } from "../../src/arena/branch-review"
 import { prepareEvidence } from "../../src/arena/comparison-evidence"
+import { ArenaGitCorruption } from "../../src/arena/git-corruption"
 import { Git } from "../../src/git"
 import { tmpdir } from "../fixture/fixture"
 import { testEffect } from "../lib/effect"
@@ -340,6 +341,26 @@ const failingSnapshotGit = (input: {
     return { git, state }
   })
 
+/** Real Git, with the arguments of every call it gets. */
+const recordingGit = Effect.gen(function* () {
+  const real = yield* Git.Service
+  const calls: string[][] = []
+  const git: Git.Interface = {
+    ...real,
+    run: (args, opts) => {
+      calls.push(args)
+      return real.run(args, opts)
+    },
+  }
+  return { git, calls }
+})
+
+/** Whether a Git call looks for untracked files, which is slow in a big project. */
+const looksForNewFiles = (args: readonly string[]) =>
+  (args[0] === "status" && !args.includes("--untracked-files=no")) ||
+  args.includes("--others") ||
+  (args[0] === "add" && args[1] === "-A")
+
 describe("ArenaGit", () => {
   // A save writes two trees, the staged changes and all of them. Each one fails once here.
   for (const [command, attempts] of [
@@ -469,13 +490,7 @@ describe("ArenaGit", () => {
       })
       yield* Effect.addFinalizer(() => Effect.promise(() => fs.chmod(exclude, 0o644)))
       const inspection = yield* inspectCanonical(root)
-      expect(inspection.clean).toBe(true)
       expect(inspection.head).toBe((yield* Effect.promise(() => $`git rev-parse HEAD`.cwd(root).quiet().text())).trim())
-      yield* Effect.promise(() => fs.writeFile(path.join(root, "answer.txt"), "answer"))
-      expect((yield* inspectCanonical(root)).clean).toBe(false)
-      yield* Effect.promise(() => fs.unlink(path.join(root, "answer.txt")))
-      yield* Effect.promise(() => $`git add -- .agent-duel/private.txt`.cwd(root).quiet())
-      expect((yield* inspectCanonical(root)).clean).toBe(false)
       expect(yield* Effect.promise(() => fs.readFile(exclude, "utf8"))).toBe("my-cache\n")
       const snapshot = yield* Effect.exit(snapshotBase({ canonical: root }))
       expect(Exit.isFailure(snapshot)).toBe(true)
@@ -490,8 +505,7 @@ describe("ArenaGit", () => {
       const exclude = path.join(checkout.path, ".git", "info", "exclude")
       yield* Effect.promise(() => fs.writeFile(exclude, "personal-cache"))
       yield* Effect.promise(() => $`git worktree add --detach ${linked.path} HEAD`.cwd(checkout.path).quiet())
-      const state = yield* inspectCanonical(linked.path)
-      expect(state.clean).toBe(true)
+      yield* inspectCanonical(linked.path)
       expect(yield* Effect.promise(() => fs.readdir(linked.path))).not.toContain(".agent-duel")
       const ignored = yield* Effect.promise(() =>
         $`git check-ignore -- .agent-duel/probe`.cwd(linked.path).quiet().nothrow(),
@@ -2612,7 +2626,6 @@ describe("ArenaGit", () => {
       const conflicted = yield* inspectCanonical(canonical.path)
       expect(conflicted.conflicts).toEqual(["f"])
       expect(conflicted.indexTree).toBeUndefined()
-      expect(conflicted.clean).toBe(false)
 
       const refused = yield* Effect.exit(snapshotBase({ canonical: canonical.path }))
       expect(Exit.isFailure(refused)).toBe(true)
@@ -2653,6 +2666,77 @@ describe("ArenaGit", () => {
       yield* Effect.promise(() => fs.rm(lock))
       const status = yield* Effect.promise(() => $`git status --porcelain`.cwd(canonical.path).quiet().text())
       expect(status.trim()).toBe("A  staged.txt")
+    }),
+  )
+
+  it.live("looks for new files in a checkout unless a vote asks", () =>
+    Effect.gen(function* () {
+      const canonical = yield* scopedTmpdir({ git: true })
+      yield* Effect.promise(() => fs.writeFile(`${canonical.path}/new.txt`, "new\n", "utf8"))
+      const { git, calls } = yield* recordingGit
+      yield* inspectCanonical(canonical.path, { newFiles: false }).pipe(Effect.provideService(Git.Service, git))
+      expect(calls.length).toBeGreaterThan(0)
+      expect(calls.filter(looksForNewFiles)).toEqual([])
+      yield* inspectCanonical(canonical.path).pipe(Effect.provideService(Git.Service, git))
+      expect(calls.filter(looksForNewFiles)).toHaveLength(1)
+    }),
+  )
+
+  for (const [name, object, stage] of [
+    ["the tree of HEAD", "HEAD^{tree}", false],
+    ["a folder of HEAD while something is staged", "HEAD:folder", true],
+  ] as const)
+    it.live(`refuses a checkout with ${name} damaged`, () =>
+      Effect.gen(function* () {
+        const root = (yield* scopedTmpdir({ git: true })).path
+        yield* Effect.promise(async () => {
+          await fs.mkdir(path.join(root, "folder"))
+          await fs.writeFile(path.join(root, "folder", "a.txt"), "a\n")
+          await $`git add -A && git commit -q -m folder`.cwd(root).quiet()
+          if (stage) await $`echo b > folder/b.txt && git add -A`.cwd(root).quiet()
+          const oid = (await $`git rev-parse ${object}`.cwd(root).quiet().text()).trim()
+          const file = path.join(root, ".git", "objects", oid.slice(0, 2), oid.slice(2))
+          await fs.chmod(file, 0o644)
+          await fs.writeFile(file, "damaged")
+        })
+        const refused = yield* inspectCanonical(root, { newFiles: false }).pipe(Effect.flip)
+        expect(ArenaGitCorruption.isCorruption(refused.message)).toBe(true)
+      }),
+    )
+
+  it.live("refuses a checkout with a submodule on a damaged commit", () =>
+    Effect.gen(function* () {
+      const library = (yield* scopedTmpdir({ git: true })).path
+      const root = (yield* scopedTmpdir({ git: true })).path
+      yield* Effect.promise(async () => {
+        await $`git -c protocol.file.allow=always submodule --quiet add ${library} lib && git commit -q -m submodule`
+          .cwd(root)
+          .quiet()
+        const lib = path.join(root, "lib")
+        await $`git config user.name x && git config user.email x@x`.cwd(lib).quiet()
+        await $`echo a > a.txt && git add a.txt && git -c commit.gpgsign=false commit -q -m next`.cwd(lib).quiet()
+        const oid = (await $`git rev-parse ${"HEAD^{tree}"}`.cwd(lib).quiet().text()).trim()
+        await fs.rm(path.join(root, ".git", "modules", "lib", "objects", oid.slice(0, 2), oid.slice(2)))
+      })
+      const refused = yield* inspectCanonical(root, { newFiles: false }).pipe(Effect.flip)
+      expect((refused as OperationError).operation).toBe("read_canonical_status")
+    }),
+  )
+
+  it.live("refuses a checkout with a damaged worktree inside a submodule", () =>
+    Effect.gen(function* () {
+      const library = (yield* scopedTmpdir({ git: true })).path
+      const root = (yield* scopedTmpdir({ git: true })).path
+      yield* Effect.promise(async () => {
+        await $`git -c protocol.file.allow=always submodule --quiet add ${library} lib && git commit -q -m submodule`
+          .cwd(root)
+          .quiet()
+        await $`git worktree add -q --detach copy`.cwd(path.join(root, "lib")).quiet()
+      })
+      yield* inspectCanonical(root, { newFiles: false })
+      yield* Effect.promise(() => fs.truncate(path.join(root, ".git/modules/lib/worktrees/copy/commondir")))
+      const refused = yield* inspectCanonical(root, { newFiles: false }).pipe(Effect.flip)
+      expect((refused as OperationError).operation).toBe("read_canonical_status")
     }),
   )
 
@@ -6449,6 +6533,25 @@ describe("ArenaGit apply of a winner that stops ignoring files", () => {
     }),
   )
 
+  for (const [name, winner, looks] of [
+    ["only adds and edits files", "echo new > new.txt && echo winner > shared.txt", 0],
+    ["removes a file", "rm shared.txt", 1],
+    ["renames a file", "mv shared.txt moved.txt", 1],
+  ] as const)
+    it.live(`looks for files left behind ${looks ? "once" : "never"} after a winner that ${name}`, () =>
+      Effect.gen(function* () {
+        const { root, promote } = yield* battle(winner)
+        const { git, calls } = yield* recordingGit
+        expect((yield* promote.pipe(Effect.provideService(Git.Service, git))).conflicts).toEqual([])
+        const check = calls.slice(calls.findIndex((args) => args[0] === "checkout-index" || args[0] === "update-index"))
+        expect(check.filter((args) => args[0] === "write-tree")).toHaveLength(1)
+        expect(check.filter(looksForNewFiles)).toHaveLength(looks)
+        // Both trees are known, so the index is laid over the result alone.
+        expect(check.filter((args) => args[0] === "read-tree")).toHaveLength(1)
+        expect(yield* sh(root, "ls new.txt shared.txt 2>/dev/null || true")).toBe(looks ? "" : "new.txt\nshared.txt")
+      }),
+    )
+
   /** Real Git, with `damage` run in the checkout right after the winner's files are written. */
   const damaging = (root: string, damage: string) =>
     Effect.gen(function* () {
@@ -6493,6 +6596,36 @@ describe("ArenaGit apply of a winner that stops ignoring files", () => {
       }),
     )
 
+  it.live("still refuses an apply with a file in the place of a removed submodule Git is told to ignore", () =>
+    Effect.gen(function* () {
+      const library = (yield* scopedTmpdir({ git: true })).path
+      const { root, promote } = yield* battle(
+        "git rm -q --cached lib && rm -rf lib && echo new > new.txt && git add new.txt && git commit -q -m winner",
+        "true",
+        `git -c protocol.file.allow=always submodule --quiet add '${library}' lib && git config -f .gitmodules submodule.lib.ignore all && git add -A && git commit -q -m submodule`,
+      )
+      const git = yield* damaging(root, "rm -rf lib && echo other > lib")
+      const refused = yield* promote.pipe(Effect.provideService(Git.Service, git), Effect.flip)
+      expect((refused as OperationError).operation).toBe("verify_winner_promotion")
+    }),
+  )
+
+  for (const [file, winner, folder] of [
+    [".gitignore", "echo '*.log' > .gitignore", "out"],
+    ["web/.gitignore", "echo .env.local > web/.gitignore", "web/dist"],
+  ] as const)
+    it.live(`still refuses an apply that shows Git a damaged worktree ${file} ignored before`, () =>
+      Effect.gen(function* () {
+        const { root, promote } = yield* battle(
+          winner,
+          `git worktree add -q --detach ${folder}/copy && : > .git/worktrees/copy/commondir`,
+        )
+        const refused = yield* promote.pipe(Effect.flip)
+        yield* sh(root, "rm -rf .git/worktrees/copy")
+        expect((refused as OperationError).operation).toBe("list_extra_files")
+      }),
+    )
+
   it.live("still refuses an apply that left a removed file whose name isn't UTF-8", () =>
     Effect.gen(function* () {
       const { root, promote } = yield* battle(
@@ -6513,6 +6646,41 @@ describe("ArenaGit apply of a winner that stops ignoring files", () => {
       }
       const refused = yield* promote.pipe(Effect.provideService(Git.Service, git), Effect.flip)
       expect((refused as OperationError).operation).toBe("verify_winner_promotion")
+    }),
+  )
+
+  for (const [kind, write] of [
+    ["file", 'echo new > "$tree"'],
+    ["folder", 'mkdir "$tree" && echo new > "$tree/new.txt"'],
+  ] as const)
+    it.live(`applies a winner that adds a ${kind} named like the tree the apply starts from`, () =>
+      Effect.gen(function* () {
+        // Git can't tell such a name from the tree unless it is told where the paths begin.
+        const { root, promote } = yield* battle(`tree=$(git rev-parse 'HEAD^{tree}') && ${write}`)
+        const tree = yield* sh(root, "git rev-parse 'HEAD^{tree}'")
+        expect((yield* promote).conflicts).toEqual([])
+        expect(yield* sh(root, `cat ${tree} 2>/dev/null || cat ${tree}/new.txt`)).toBe("new")
+      }),
+    )
+
+  it.live("applies a winner that removes one of two files whose names read the same", () =>
+    Effect.gen(function* () {
+      // The rule that hid name-Z goes with the winner, so Git lists it as new.
+      const { root, promote } = yield* battle(
+        "rm name-\uFFFD.txt .gitignore",
+        "echo z > name-Z.txt",
+        "echo x > name-\uFFFD.txt && echo y > name-Y.txt && echo name-Z.txt > .gitignore && git add -A && git commit -q -m names",
+      )
+      // name-Y and name-Z stand for names that aren't UTF-8, as above.
+      const real = yield* Git.Service
+      const text = (result: Git.Result) => result.text().replace(/name-[YZ]/g, "name-\uFFFD")
+      const git: Git.Interface = {
+        ...real,
+        run: (args, opts) =>
+          real.run(args, opts).pipe(Effect.map((result) => ({ ...result, text: () => text(result) }))),
+      }
+      yield* promote.pipe(Effect.provideService(Git.Service, git))
+      expect(yield* sh(root, "ls name-*")).toBe("name-Y.txt\nname-Z.txt")
     }),
   )
 

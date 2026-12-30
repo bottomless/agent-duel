@@ -1635,6 +1635,38 @@ test("Retry after a failed apply never rewinds a branch created since the failur
   }
 }, 60_000)
 
+test("Retry in a project with a damaged new worktree leaves the developer's cherry-pick alone", async () => {
+  const root = await repository()
+  const dataDir = await mkdtemp(path.join(os.tmpdir(), "arena-apply-retry-data-"))
+  const store = await connectLocalStore({ directory: dataDir })
+  const router = installOpenRouterStub()
+  process.env.OPENCODE_ARENA = "1"
+  setStoreForTest(store)
+  try {
+    const { turnID } = await cutOffApply(store, root)
+    await store.updateTurn(turnID, { gitApplication: { state: "conflicted", conflicts: [] } })
+    await store.transitionTurn(turnID, "application_failed")
+    await $`git update-ref CHERRY_PICK_HEAD other`.cwd(root).quiet()
+    await $`git worktree add -q --detach copy`.cwd(root).quiet()
+    await writeFile(path.join(root, ".git/worktrees/copy/commondir"), "")
+
+    const retried = await arenaRequest(inProject(`/arena/turns/${encodeURIComponent(turnID)}/retry-resolution`, root), {
+      method: "POST",
+      headers,
+      body: "{}",
+    })
+    expect(retried.ok).toBe(true)
+    await waitForTurn(store, turnID, "application_failed")
+    // Refused before the retry settles what the last attempt left, which ends a cherry-pick too.
+    expect(await git(root, ["rev-parse", "CHERRY_PICK_HEAD"])).toBe(await git(root, ["rev-parse", "other"]))
+  } finally {
+    router.restore()
+    await store.close()
+    await rm(root, { recursive: true, force: true })
+    await rm(dataDir, { recursive: true, force: true })
+  }
+}, 60_000)
+
 // Recovery writes only to a checkout that is where the apply left it: on the branch it started on or
 // switched to, with no merge, rebase, cherry-pick or revert part way through, the index unlocked, and
 // no commit since over the paths it writes. Otherwise it cannot be sure what it would undo. It moved
