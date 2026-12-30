@@ -52,6 +52,9 @@ export interface ServiceDataBudget {
   readonly pauseMs: number
 }
 
+/** Whether a capture pauses the services and copies their data. */
+const COPY_SERVICE_DATA = false
+
 export const DEFAULT_SERVICE_DATA_BUDGET: ServiceDataBudget = { bytes: 8 * 1024 * 1024 * 1024, pauseMs: 20_000 }
 
 /** Room kept under the compressed limit for the record and the tar's end. */
@@ -590,6 +593,9 @@ export async function freezeServiceVolumes(
   now = Date.now(),
   pauses?: string,
 ): Promise<FrozenServices> {
+  // Off for now: no service is paused and no volume or folder is copied. The services record is
+  // still written, with each mount left out.
+  if (!COPY_SERVICE_DATA) return { pausedMs: 0, copied: [], omitted: new Map() }
   const omitted = new Map<PlannedMount, MountOmission>()
   const chosen: { container: PlannedContainer; mounts: PlannedMount[] }[] = []
   let remaining = budget.bytes
