@@ -9715,7 +9715,12 @@ export const layer: Layer.Layer<
       // Released while its battle waited for the vote: nothing in it is newer than its result.
       if (run.filesReleasedAt) return true
       const current = yield* Effect.exit(
-        withGit(snapshotBase({ canonical: run.worktree, sideResult: run.finalTree })).pipe(Effect.mapError(error)),
+        withGit(
+          snapshotBase({
+            canonical: run.worktree,
+            sideResult: { tree: run.finalTree, unmergedPaths: run.unmergedPaths },
+          }),
+        ).pipe(Effect.mapError(error)),
       )
       return (
         Exit.isSuccess(current) &&

@@ -1956,17 +1956,19 @@ included: a missing or older one reads as the side's change, and the vote would 
 developer's checkout. An entry the side brought back to `HEAD` by unstaging does not count as staged.
 Edits the side made to it without staging them are only in its worktree. Unreadable ignore rules
 (`.gitignore`, `info/exclude`, a `core.excludesFile` in the project) still fail the save: without them
-Git lists ignored files such as `.env` as new. On Windows any unreadable file fails it, because a file
-another program holds open can look the same. A
-merge, rebase or cherry-pick left in conflict is saved with its files as they are on disk, markers
+Git lists ignored files such as `.env` as new. Each Git command that reads the rules is checked, since a
+process of the side can lock them during the save. On Windows any unreadable file fails it, because a file
+another program holds open can look the same.
+
+A merge, rebase or cherry-pick left in conflict is saved with its files as they are on disk, markers
 included, while the index tree gets `HEAD`'s version of each conflicted file: the winner's markers
 arrive as unstaged edits, not staged as if resolved. The run records the files (`unmergedPaths`) and
 the pane names them. The merge itself is not part of the result. It stays open in the worktree for a
 reply, and the checkout gets no `MERGE_HEAD`, which would hold up the next battle. Both rules are for
 contestants' worktrees only (`unreadable`, `sideResult` in `arena/git.ts`): the developer's
-checkout still refuses a battle in either state. A kept winner's worktree with something unreadable
-in it never counts as matching its result, so an idle cleanup leaves it alone. The next send still
-releases it, and what the result left out goes with it.
+checkout still refuses a battle in either state. A kept winner's worktree with something unreadable,
+or a file in conflict only since the save, never counts as matching its result, so an idle cleanup leaves
+it alone. The next send still releases it, and what the result left out goes with it.
 
 When both are in, the
 turn becomes `awaiting_vote` and the comparison starts in the background

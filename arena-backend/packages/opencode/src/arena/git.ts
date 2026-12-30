@@ -130,11 +130,12 @@ export type SnapshotBaseInput = {
   readonly canonical: string
   readonly permanentRef?: string
   /**
-   * For a contestant's worktree rather than the developer's checkout: the tree of the side's saved
-   * result. An open merge is then read as `finalize` read it. Anything unreadable fails the snapshot:
-   * it can be newer than the result, and the caller deletes the worktree when the two agree.
+   * For a contestant's worktree rather than the developer's checkout: the side's saved result. An open
+   * merge is then read as `finalize` read it. Anything unreadable, or in conflict only since the save,
+   * fails the snapshot: it can be newer than the result, and the caller deletes the worktree when the
+   * two agree.
    */
-  readonly sideResult?: string
+  readonly sideResult?: { readonly tree: string; readonly unmergedPaths?: readonly string[] }
 }
 
 export type SnapshotBase = {
@@ -3372,6 +3373,7 @@ const excludeSyncConflictCopies = Effect.fnUntraced(function* (
   root: string,
   added: readonly string[],
   env: Record<string, string>,
+  unreadable: WorkingTreeSnapshotOptions["unreadable"],
 ) {
   const candidates = yield* Effect.promise(() => identicalNumberedCopies(root, added).catch(() => []))
   if (candidates.length === 0) return
@@ -3382,12 +3384,13 @@ const excludeSyncConflictCopies = Effect.fnUntraced(function* (
   if (originals.length === 0) return
   const checked = yield* git.run(["check-ignore", "--stdin", "-z"], {
     cwd: root,
-    env,
+    env: { ...env, ...MESSAGES_UNTRANSLATED },
     stdin: Stream.make(new TextEncoder().encode(`${originals.join("\0")}\0`)),
   })
   if (checked.unfinished) {
     return yield* Effect.fail(gitFailure("check_sync_conflict_copies", ["check-ignore"], checked))
   }
+  if (unreadable) yield* requireIgnoreRules(git, root, root, checked.stderr.toString("utf8"))
   // 1 is "none of them is ignored"; anything else is an error, and nothing is excluded.
   if (checked.exitCode !== 0) return
   const ignored = new Set(checked.text().split("\0").filter(Boolean))
@@ -3426,25 +3429,48 @@ const onDisk = (files: readonly string[]) =>
     ),
   )
 
-const UNREADABLE_RULES = /^warning: unable to access '(.*)': (?:Permission denied|Operation not permitted)$/gm
+// Git prints a line break in the name as it is.
+const UNREADABLE_RULES = /^warning: unable to access '([\s\S]*?)': (?:Permission denied|Operation not permitted)$/gm
+
+/** The path with its links resolved, as far as the system lets this process look. */
+const resolvedPath = (file: string): Promise<string> =>
+  realpath(file).catch(() =>
+    dirname(file) === file ? file : resolvedPath(dirname(file)).then((folder) => join(folder, basename(file))),
+  )
+
+/** Whether ignore rules are the user's own, outside the project, by both their name and what it links to. */
+const outsideProject = (root: string, file: string) =>
+  Effect.promise(() => resolvedPath(file)).pipe(
+    Effect.map((real) => ![file, real].some((path) => path.startsWith(join(root, sep)))),
+  )
 
 /**
- * Fail when Git listed the files of `directory` without ignore rules it could not read. It only warns,
- * and lists what they ignore, such as `.env`, as new files: the result would carry them. The rules cannot
- * be left out like another unreadable file, so the save fails until they can be read. They are a
- * `.gitignore`, `info/exclude`, or the file `core.excludesFile` names. One of the user's own outside the
- * project was as unreadable when the battle started, so the base has those files too.
+ * Fail when a Git command in `directory`, the project at `root` or a repository embedded in it, went on
+ * without ignore rules it could not read. It only warns, and takes what they ignore, such as `.env`, for
+ * new files: the result would carry them. The rules cannot be left out like another unreadable file, so
+ * the save fails until they can be read. They are a `.gitignore`, `info/exclude`, or the file
+ * `core.excludesFile` names. One of the user's own outside the project was as unreadable when the battle
+ * started, so the base has those files too.
+ *
+ * Asked of each command that reads the rules: a process of the side can lock them between two.
  */
-const requireIgnoreRules = Effect.fnUntraced(function* (git: Git.Interface, directory: string, stderr: string) {
+const requireIgnoreRules = Effect.fnUntraced(function* (
+  git: Git.Interface,
+  root: string,
+  directory: string,
+  stderr: string,
+) {
   for (const [, rules] of stderr.matchAll(UNREADABLE_RULES)) {
     const file = resolve(directory, rules!)
-    if (!rules!.endsWith("info/exclude") && !file.startsWith(join(directory, sep))) continue
-    // Git also warns about a folder it may list but not enter, whether or not it has a `.gitignore`. No
-    // file in there can be read, so none gets into the result. The other rules are not beside their files.
-    if (basename(file) === ".gitignore" && !(yield* onDisk([file]))[0]) {
-      const configured = yield* git.run(["config", "--type=path", "core.excludesFile"], { cwd: directory })
-      if (configured.exitCode !== 0 || resolve(directory, output(configured)) !== file) continue
-    }
+    const configured = yield* git.run(["config", "--null", "--type=path", "core.excludesFile"], { cwd: directory })
+    if (configured.exitCode === 0 && resolve(directory, configured.text().split("\0")[0]!) === file) {
+      if (yield* outsideProject(root, file)) continue
+    } else if (basename(file) === ".gitignore") {
+      // Git also warns about a folder it may list but not enter, whether or not it has a `.gitignore`. No
+      // file in there can be read, so none gets into the result. The other rules are not beside their files.
+      if (!(yield* onDisk([file]))[0]) continue
+      // The same warning is for attributes, which hide no file.
+    } else if (!rules!.endsWith("info/exclude")) continue
     return yield* Effect.fail(
       new OperationError(
         "read_ignore_rules",
@@ -3601,9 +3627,10 @@ const stageMissingFiles = Effect.fnUntraced(function* (
   if (hidden.length === 0) return kept
   const checked = yield* git.run(["check-ignore", "--no-index", "--stdin", "-z"], {
     cwd: root,
-    env,
+    env: { ...env, ...MESSAGES_UNTRANSLATED },
     stdin: Stream.make(new TextEncoder().encode(`${hidden.join("\0")}\0`)),
   })
+  if (unreadable) yield* requireIgnoreRules(git, root, root, checked.stderr.toString("utf8"))
   // 1 is "none of them is ignored": what `add -A` left out is a nested repository, not an ignored file.
   if (checked.exitCode === 1 && !checked.unfinished) return kept
   if (checked.exitCode !== 0) {
@@ -3654,7 +3681,7 @@ const untrackedExclusions = Effect.fnUntraced(function* (
     ["ls-files", "-z", "--others", "--exclude-standard"],
     { env: { ...env, ...MESSAGES_UNTRANSLATED } },
   )
-  if (unreadableFiles) yield* requireIgnoreRules(git, root, listed.stderr.toString("utf8"))
+  if (unreadableFiles) yield* requireIgnoreRules(git, root, root, listed.stderr.toString("utf8"))
   const repositories: string[] = []
   const unreadable: string[] = []
   for (const entry of listed.text().split("\0")) {
@@ -3682,7 +3709,7 @@ const embeddedRepositoryFiles = Effect.fnUntraced(function* (
     ["ls-files", "-z", "--cached", "--others", "--exclude-standard"],
     { env: MESSAGES_UNTRANSLATED },
   )
-  if (unreadableFiles) yield* requireIgnoreRules(git, join(root, repository), listed.stderr.toString("utf8"))
+  if (unreadableFiles) yield* requireIgnoreRules(git, root, join(root, repository), listed.stderr.toString("utf8"))
   const files: string[] = []
   const passedOver = passedOverPaths(listed.stderr.toString("utf8")).map((path) => `${repository}/${path}`)
   for (const entry of new Set(listed.text().split("\0"))) {
@@ -3745,8 +3772,10 @@ const stageEmbeddedRepositories = Effect.fnUntraced(function* (
   if (checkable.length > 0) {
     const checked = yield* git.run(["check-ignore", "--no-index", "--stdin", "-z"], {
       cwd: root,
+      env: MESSAGES_UNTRANSLATED,
       stdin: Stream.make(new TextEncoder().encode(`${checkable.join("\0")}\0`)),
     })
+    if (unreadableFiles) yield* requireIgnoreRules(git, root, root, checked.stderr.toString("utf8"))
     if (checked.unfinished || (checked.exitCode !== 0 && checked.exitCode !== 1)) {
       return yield* Effect.fail(gitFailure("check_embedded_ignored_files", ["check-ignore"], checked))
     }
@@ -3848,9 +3877,13 @@ const stageWorkingTree = Effect.fnUntraced(function* (
   const stage = run(git, root, "stage_snapshot", ["add", "-A", "--", ...pathspecs], options)
   if (unreadable !== "leave_out") {
     const printed = (yield* stage).stderr.toString("utf8").trim()
-    if (unreadable === "refuse" && REFUSED_READ.test(printed)) {
-      return yield* Effect.fail(new OperationError("stage_snapshot", printed))
+    if (unreadable !== "refuse") return []
+    // The user's own ignore rules say nothing about the worktree, and `finalize` saved without them too.
+    let refusals = printed
+    for (const [warning, rules] of printed.matchAll(UNREADABLE_RULES)) {
+      if (yield* outsideProject(root, resolve(root, rules!))) refusals = refusals.replace(warning, "")
     }
+    if (REFUSED_READ.test(refusals)) return yield* Effect.fail(new OperationError("stage_snapshot", printed))
     return []
   }
   const { added, files } = yield* stage.pipe(
@@ -3893,6 +3926,7 @@ const stageWorkingTree = Effect.fnUntraced(function* (
     ),
   )
   const warnings = added.stderr.toString("utf8")
+  yield* requireIgnoreRules(git, root, root, warnings)
   // Git passes over what a closed folder holds. A conflicted file in it is still conflicted here.
   if (REFUSED_READ.test(warnings)) yield* settleUnmergedEntries(git, root, env)
   return [...files, ...passedOverPaths(warnings)]
@@ -3951,6 +3985,7 @@ const readWorkingTreeState = Effect.fn("ArenaGit.readWorkingTreeState")(function
       root,
       Array.from(snapshot.paths).filter((path) => !seeded.paths.has(path)),
       env,
+      options?.unreadable,
     )
     yield* Effect.forEach(
       gitlinks,
@@ -4004,11 +4039,22 @@ export const snapshotBase = Effect.fn("ArenaGit.snapshotBase")(function* (input:
       ),
       indexTree: Effect.exit(
         readIndexState(git, root, "read_canonical_index", input.sideResult !== undefined).pipe(
-          Effect.map((state) => state.tree),
+          Effect.flatMap((state) => {
+            const saved = new Set(input.sideResult?.unmergedPaths)
+            const later = state.unmergedPaths.filter((path) => !saved.has(path))
+            if (later.length === 0) return Effect.succeed(state.tree)
+            return Effect.fail(
+              new OperationError("read_canonical_index", `In conflict since the save: ${later.join(", ")}`),
+            )
+          }),
         ),
       ),
       workingTree: Effect.exit(
-        readWorkingTree(git, root, input.sideResult ? { keepFilesOf: input.sideResult, unreadable: "refuse" } : {}),
+        readWorkingTree(
+          git,
+          root,
+          input.sideResult ? { keepFilesOf: input.sideResult.tree, unreadable: "refuse" } : {},
+        ),
       ),
     },
     { concurrency: "unbounded" },

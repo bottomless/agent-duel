@@ -720,7 +720,8 @@ describe("ArenaGit", () => {
         permanentRef: "refs/battles/kept-unreadable/a",
       })
       expect(result.leftOutPaths).toEqual([])
-      const matches = snapshotBase({ canonical: cwd, sideResult: result.finalTree }).pipe(
+      const sideResult = { tree: result.finalTree, unmergedPaths: result.unmergedPaths }
+      const matches = snapshotBase({ canonical: cwd, sideResult }).pipe(
         Effect.map((current) => current.baseTree === result.finalTree),
         Effect.catch(() => Effect.succeed(false)),
       )
@@ -756,7 +757,8 @@ describe("ArenaGit", () => {
       expect(yield* git(cwd, "ls-tree", "-r", "--name-only", result.finalCommit, "outer")).toBe(
         "outer/inner/kept.txt\nouter/kept.txt",
       )
-      const kept = yield* Effect.exit(snapshotBase({ canonical: cwd, sideResult: result.finalTree }))
+      const sideResult = { tree: result.finalTree, unmergedPaths: result.unmergedPaths }
+      const kept = yield* Effect.exit(snapshotBase({ canonical: cwd, sideResult }))
       expect(Exit.isFailure(kept)).toBe(true)
     }),
   )
@@ -910,7 +912,8 @@ describe("ArenaGit", () => {
         frozenHead: base.frozenHead,
         permanentRef: "refs/battles/kept-merge/a",
       })
-      const current = () => snapshotBase({ canonical: candidate.path, sideResult: result.finalTree })
+      const sideResult = { tree: result.finalTree, unmergedPaths: result.unmergedPaths }
+      const current = () => snapshotBase({ canonical: candidate.path, sideResult })
       const same = yield* current()
       expect([same.frozenHead, same.baseTree, same.indexTree]).toEqual([
         result.rawHead,
@@ -923,6 +926,35 @@ describe("ArenaGit", () => {
       const refused = yield* Effect.exit(snapshotBase({ canonical: candidate.path }))
       if (Exit.isSuccess(refused)) throw new Error("The snapshot should have been refused")
       expect((Cause.squash(refused.cause) as OperationError).operation).toBe(TRUNK_CONFLICT_OPERATION)
+    }),
+  )
+
+  it.live("does not match a kept winner's worktree once a new merge is open in it", () =>
+    Effect.gen(function* () {
+      const { path: cwd } = yield* scopedTmpdir({ git: true })
+      const commit = (content: string) =>
+        Effect.promise(() => fs.writeFile(path.join(cwd, "logo.bin"), `\0${content}`)).pipe(
+          Effect.andThen(git(cwd, "add", "-A")),
+          Effect.andThen(git(cwd, "commit", "-qm", content)),
+        )
+      const branch = yield* git(cwd, "branch", "--show-current")
+      yield* commit("base")
+      yield* git(cwd, "checkout", "-qb", "other")
+      yield* commit("theirs")
+      yield* git(cwd, "checkout", "-q", branch)
+      yield* commit("ours")
+      const baseSHA = yield* git(cwd, "rev-parse", "HEAD")
+      const result = yield* finalize({ worktree: cwd, baseSHA, permanentRef: "refs/battles/later-merge/a" })
+      const kept = (unmergedPaths?: readonly string[]) =>
+        Effect.exit(snapshotBase({ canonical: cwd, sideResult: { tree: result.finalTree, unmergedPaths } }))
+      expect(Exit.isSuccess(yield* kept(result.unmergedPaths))).toBe(true)
+      // Git leaves a binary file as it was, so neither the files nor the staged state change.
+      yield* Effect.promise(() => $`git merge other`.cwd(cwd).quiet().nothrow())
+      expect(yield* git(cwd, "status", "--porcelain")).toBe("UU logo.bin")
+      expect(Exit.isSuccess(yield* kept(result.unmergedPaths))).toBe(false)
+      // A run saved before conflicts were recorded had none.
+      expect(Exit.isSuccess(yield* kept())).toBe(false)
+      expect(Exit.isSuccess(yield* kept(["logo.bin"]))).toBe(true)
     }),
   )
 
@@ -1030,17 +1062,22 @@ describe("ArenaGit", () => {
     [".ignore-rules", ".ignore-rules", "."],
     ["config", "config/ignore-rules", "."],
     ["config", "config/.gitignore", "."],
+    [".line\nignore-rules", ".line\nignore-rules", "."],
+    [".ignore-rules ", ".ignore-rules ", "."],
+    // An embedded repository can name a file of the project around it.
+    [".ignore-rules", ".ignore-rules", "embedded"],
   ] as const)
-    unreadableTest(`does not save ignored files when a side locks ${locked} for ${rules}`, () =>
+    unreadableTest(`does not save ignored files when a side locks ${locked} for ${rules} in ${folder}`, () =>
       Effect.gen(function* () {
         const { path: cwd } = yield* scopedTmpdir({ git: true })
-        if (rules.startsWith("embedded")) yield* embeddedRepository(cwd, "embedded", { "kept.txt": "kept" })
+        if (folder === "embedded") yield* embeddedRepository(cwd, "embedded", { "kept.txt": "kept" })
         yield* Effect.promise(async () => {
           await fs.mkdir(path.dirname(path.join(cwd, rules)), { recursive: true })
           await fs.writeFile(path.join(cwd, rules), ".env\n")
           await fs.writeFile(path.join(cwd, folder, ".env"), "SECRET=1\n")
         })
-        if (rules.endsWith("ignore-rules") || rules.startsWith("config/")) yield* git(cwd, "config", "core.excludesFile", rules)
+        if (rules.includes("ignore-rules") || rules.startsWith("config/"))
+          yield* git(path.join(cwd, folder), "config", "core.excludesFile", path.relative(folder, rules))
         const baseSHA = yield* git(cwd, "rev-parse", "HEAD")
         const save = finalize({ worktree: cwd, baseSHA, permanentRef: "refs/battles/locked-rules/a" })
         const refused = yield* Effect.scoped(
@@ -1054,6 +1091,41 @@ describe("ArenaGit", () => {
       }),
     )
 
+  unreadableTest("does not save ignored files when the locked rules are named through a link to the project", () =>
+    Effect.gen(function* () {
+      const { path: cwd } = yield* scopedTmpdir({ git: true })
+      const { path: elsewhere } = yield* scopedTmpdir()
+      yield* Effect.promise(async () => {
+        await fs.symlink(cwd, path.join(elsewhere, "link"))
+        await fs.mkdir(path.join(cwd, "config/rules"), { recursive: true })
+        await fs.writeFile(path.join(cwd, "config/rules/ignore"), ".env\n")
+        await fs.writeFile(path.join(cwd, ".env"), "SECRET=1\n")
+      })
+      yield* git(cwd, "config", "core.excludesFile", path.join(elsewhere, "link/config/rules/ignore"))
+      yield* lock(path.join(cwd, "config"), 0)
+      const baseSHA = yield* git(cwd, "rev-parse", "HEAD")
+      const saved = yield* Effect.exit(
+        finalize({ worktree: cwd, baseSHA, permanentRef: "refs/battles/linked-rules/a" }),
+      )
+      if (Exit.isSuccess(saved)) throw new Error("The save should have been refused")
+      expect((Cause.squash(saved.cause) as OperationError).operation).toBe("read_ignore_rules")
+    }),
+  )
+
+  unreadableTest("saves when a side locks attributes, which Git reports as it does ignore rules", () =>
+    Effect.gen(function* () {
+      const { path: cwd } = yield* scopedTmpdir({ git: true })
+      const write = (file: string) => Effect.promise(() => fs.writeFile(path.join(cwd, file), "*.txt text\n"))
+      for (const file of [".gitattributes", "attributes", "answer.txt"]) yield* write(file)
+      yield* git(cwd, "config", "core.attributesFile", "attributes")
+      for (const file of [".gitattributes", "attributes"]) yield* lock(path.join(cwd, file), 0)
+      const baseSHA = yield* git(cwd, "rev-parse", "HEAD")
+      const saved = yield* finalize({ worktree: cwd, baseSHA, permanentRef: "refs/battles/locked-attributes/a" })
+      expect(yield* git(cwd, "diff", "--name-only", baseSHA, saved.finalCommit)).toBe("answer.txt")
+      expect([...saved.leftOutPaths].sort()).toEqual([".gitattributes", "attributes"])
+    }),
+  )
+
   unreadableTest("saves when the user's own ignore file, outside the project, cannot be read", () =>
     Effect.gen(function* () {
       const { path: cwd } = yield* scopedTmpdir({ git: true })
@@ -1065,8 +1137,88 @@ describe("ArenaGit", () => {
       const baseSHA = yield* git(cwd, "rev-parse", "HEAD")
       const saved = yield* finalize({ worktree: cwd, baseSHA, permanentRef: "refs/battles/home-rules/a" })
       expect(yield* git(cwd, "diff", "--name-only", baseSHA, saved.finalCommit)).toBe("answer.txt")
+      // Unchanged since, so cleanup may remove the worktree.
+      const kept = yield* snapshotBase({ canonical: cwd, sideResult: { tree: saved.finalTree } })
+      expect(kept.baseTree).toBe(saved.finalTree)
     }),
   )
+
+  // `add` has listed everything when it reads the new file, and the filter then closes the rules.
+  for (const [asked, file] of [
+    ["an embedded repository", "embedded/.env"],
+    ["a sync conflict copy", ".env 2"],
+    ["a file of the base", "kept.env"],
+  ] as const)
+    unreadableTest(`does not save when the rules close before they are asked about ${asked}`, () =>
+      Effect.gen(function* () {
+        const { path: cwd } = yield* scopedTmpdir({ git: true })
+        const { path: tools } = yield* scopedTmpdir()
+        const write = (file: string, content: string) =>
+          Effect.promise(() => fs.writeFile(path.join(cwd, file), content))
+        yield* write(".gitattributes", "z.txt filter=close\n")
+        yield* write("kept.env", "public\n")
+        yield* git(cwd, "add", "-A")
+        yield* git(cwd, "commit", "-qm", "files")
+        const baseSHA = yield* git(cwd, "rev-parse", "HEAD")
+        yield* write(".gitignore", "*.env\n")
+        yield* git(cwd, "add", ".gitignore")
+        if (file === "kept.env") yield* git(cwd, "rm", "-q", "--cached", file)
+        yield* git(cwd, "commit", "-qm", "rules")
+        if (file.startsWith("embedded")) yield* embeddedRepository(cwd, "embedded", { ".env": "SECRET=1\n" })
+        if (file === ".env 2") for (const copy of [".env", file]) yield* write(copy, "SECRET=1\n")
+        const filter = path.join(tools, "close-rules")
+        yield* Effect.promise(() =>
+          fs.writeFile(filter, `#!/bin/sh\nchmod 000 '${cwd}/.gitignore'\ncat\n`, { mode: 0o755 }),
+        )
+        yield* git(cwd, "config", "filter.close.clean", filter)
+        yield* write("z.txt", "new\n")
+        const saved = yield* Effect.exit(
+          finalize({ worktree: cwd, baseSHA, permanentRef: "refs/battles/late-rules/a" }),
+        )
+        if (Exit.isSuccess(saved)) throw new Error("The save should have been refused")
+        expect((Cause.squash(saved.cause) as OperationError).operation).toBe("read_ignore_rules")
+      }),
+    )
+
+  // The first listing still reads the rules. The filter closes them once `add` has started.
+  for (const [name, locked] of [
+    ["", ""],
+    [", beside a locked file", "locked.txt"],
+  ])
+    unreadableTest(`does not save ignored files when the rules close during the save${name}`, () =>
+      Effect.gen(function* () {
+        const { path: cwd } = yield* scopedTmpdir({ git: true })
+        const { path: tools } = yield* scopedTmpdir()
+        const write = (file: string, content: string) =>
+          Effect.promise(() => fs.writeFile(path.join(cwd, file), content))
+        const filter = path.join(tools, "close-rules")
+        yield* Effect.promise(() => fs.mkdir(path.join(cwd, "sub")))
+        // A folder's own rules are read after the tracked files are staged.
+        yield* write("sub/.gitignore", ".env\n")
+        yield* write("a.txt", "before\n")
+        yield* write(".gitattributes", "a.txt filter=close\n")
+        yield* git(cwd, "add", "-A")
+        yield* git(cwd, "commit", "-qm", "files")
+        yield* Effect.promise(() =>
+          fs.writeFile(filter, `#!/bin/sh\nchmod 000 '${cwd}/sub/.gitignore'\ncat\n`, { mode: 0o755 }),
+        )
+        yield* git(cwd, "config", "filter.close.clean", filter)
+        yield* write("a.txt", "after\n")
+        yield* write("sub/.env", "SECRET=1\n")
+        if (locked) {
+          yield* write(locked, "locked\n")
+          yield* lock(path.join(cwd, locked), 0)
+        }
+        const baseSHA = yield* git(cwd, "rev-parse", "HEAD")
+        const saved = yield* Effect.exit(
+          finalize({ worktree: cwd, baseSHA, permanentRef: "refs/battles/closing-rules/a" }),
+        )
+        if (Exit.isSuccess(saved)) {
+          expect(yield* git(cwd, "ls-tree", "-r", "--name-only", saved.value.finalCommit)).not.toContain(".env")
+          throw new Error("The rules did not close during the save")
+        }
+      }),
+    )
 
   it.live("does not stage conflict markers when both branches renamed the file", () =>
     Effect.gen(function* () {
