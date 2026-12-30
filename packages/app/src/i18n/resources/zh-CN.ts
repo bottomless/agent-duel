@@ -247,6 +247,7 @@ export const zhCN: TranslationResources = {
     compacted: "上下文已压缩",
     compactionInterrupted: "上下文压缩已中断",
     compacting: "正在压缩上下文…",
+    mergeLeftOpen: "此智能体留下了未完成的合并。存在未解决冲突的文件：{{files}}",
     earlierTooLarge: "本次运行的早期活动过大，无法显示。",
     rateFrontier: "评价此 frontier 回复",
     rateResponse: "评价此回复？",

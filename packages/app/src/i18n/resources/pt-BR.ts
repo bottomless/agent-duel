@@ -263,6 +263,8 @@ export const ptBR: TranslationResources = {
     compacted: "Contexto compactado",
     compactionInterrupted: "Compactação do contexto interrompida",
     compacting: "Compactando contexto…",
+    mergeLeftOpen:
+      "Este agente deixou um merge em aberto. Arquivos com conflitos não resolvidos: {{files}}",
     earlierTooLarge: "A atividade anterior desta execução é grande demais para exibir.",
     rateFrontier: "Avalie esta resposta frontier",
     rateResponse: "Avaliar esta resposta?",

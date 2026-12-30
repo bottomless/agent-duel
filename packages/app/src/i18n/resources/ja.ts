@@ -259,6 +259,8 @@ export const ja: TranslationResources = {
     compacted: "コンテキスト圧縮済み",
     compactionInterrupted: "コンテキスト圧縮が中断",
     compacting: "コンテキスト圧縮中…",
+    mergeLeftOpen:
+      "このエージェントはマージを未完了のまま残しました。未解決の競合があるファイル: {{files}}",
     earlierTooLarge: "この実行の以前のアクティビティは大きすぎて表示できません。",
     rateFrontier: "このfrontierの応答を評価",
     rateResponse: "この応答を評価しますか？",

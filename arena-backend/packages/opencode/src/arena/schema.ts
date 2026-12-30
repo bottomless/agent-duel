@@ -314,6 +314,7 @@ const PublicRun = Schema.Struct({
   ),
   promptMessageID: Schema.optional(Schema.String),
   diff: Schema.optional(DiffSummary),
+  unmergedPaths: Schema.optional(Schema.Array(Schema.String)),
   finalCommit: Schema.optional(Schema.String),
   blockedPublishing: Schema.optional(BlockedPublishing),
   pushChoice: Schema.optional(

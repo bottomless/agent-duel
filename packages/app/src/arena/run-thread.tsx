@@ -81,6 +81,15 @@ type UnknownRecord = Record<string, unknown>;
  * A work row's icon, as the regular chat draws the same rows: the tool's own icon for one tool,
  * the stack for a group of tools, the brain for thinking.
  */
+const MERGE_PATHS_SHOWN = 3;
+
+/** The first few paths of a list that can hold a whole tree, and how many follow. */
+function fewPaths(paths: readonly string[]): string {
+  const shown = paths.slice(0, MERGE_PATHS_SHOWN).join(", ");
+  const rest = paths.length - MERGE_PATHS_SHOWN;
+  return rest > 0 ? `${shown} (+${rest})` : shown;
+}
+
 function arenaWorkIcon(presentation: ArenaWorkPresentation) {
   if (presentation.kind === "tool") {
     return resolveToolCallIcon(presentation.toolName, presentation.detail);
@@ -1112,6 +1121,11 @@ export const ArenaRunThread = memo(function ArenaRunThread({
         </Text>
       ) : null}
       {errorToShow ? <Text style={styles.error}>{errorToShow}</Text> : null}
+      {run.unmergedPaths?.length ? (
+        <Text style={styles.muted} testID="arena-run-unmerged">
+          {t("arena.mergeLeftOpen", { files: fewPaths(run.unmergedPaths) })}
+        </Text>
+      ) : null}
     </View>
   );
 });

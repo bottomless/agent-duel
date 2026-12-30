@@ -657,6 +657,26 @@ describe("ArenaPublic", () => {
     })
   })
 
+  test("names the files of an open merge once the result that holds them is saved", () => {
+    const input = snapshot(false)
+    const run = input.runs[0]!
+    run.finalCommit = "commit"
+    run.applicability = "applicable"
+    run.unmergedPaths = ["conflicted.txt"]
+    expect(project(input).runs[0]?.unmergedPaths).toEqual(["conflicted.txt"])
+
+    // A reply can finish the merge, and the recorded result is then the earlier attempt's.
+    run.runState = "pending"
+    expect(project(input).runs[0]?.unmergedPaths).toBeUndefined()
+    run.runState = "error"
+    run.applicability = "unknown"
+    expect(project(input).runs[0]?.unmergedPaths).toBeUndefined()
+
+    run.applicability = "applicable"
+    run.unmergedPaths = []
+    expect(project(input).runs[0]).not.toHaveProperty("unmergedPaths")
+  })
+
   test("keeps a finalized empty result selectable", () => {
     const input = snapshot(false)
     input.runs[0]!.selectable = true

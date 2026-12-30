@@ -266,6 +266,8 @@ export const fr: TranslationResources = {
     compacted: "Contexte compressé",
     compactionInterrupted: "Compression du contexte interrompue",
     compacting: "Compression du contexte…",
+    mergeLeftOpen:
+      "Cet agent a laissé une fusion inachevée. Fichiers avec des conflits non résolus : {{files}}",
     earlierTooLarge:
       "L’activité précédente de cette exécution est trop volumineuse pour être affichée.",
     rateFrontier: "Évaluez cette réponse frontier",

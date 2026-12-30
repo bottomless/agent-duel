@@ -422,6 +422,8 @@ export const ArenaRunSchema = z
       .array(z.object({ startedAt: z.string(), endedAt: z.string().optional() }))
       .optional(),
     promptMessageID: z.string().optional(),
+    // The files in conflict in a merge the side left open. Its result holds them as they are.
+    unmergedPaths: z.array(z.string()).optional(),
     diff: z
       .object({
         files: z.number(),

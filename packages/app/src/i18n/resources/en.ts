@@ -253,6 +253,7 @@ export const en = {
     compacted: "Context compacted",
     compactionInterrupted: "Context compaction interrupted",
     compacting: "Compacting context…",
+    mergeLeftOpen: "This agent left a merge open. Files with unresolved conflicts: {{files}}",
     earlierTooLarge: "Earlier activity in this run is too large to show.",
     rateFrontier: "Rate this frontier response",
     rateResponse: "Rate this response?",

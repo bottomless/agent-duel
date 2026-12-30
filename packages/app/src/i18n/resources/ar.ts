@@ -253,6 +253,7 @@ export const ar: TranslationResources = {
     compacted: "ضُغط السياق",
     compactionInterrupted: "قوطع ضغط السياق",
     compacting: "جارٍ ضغط السياق…",
+    mergeLeftOpen: "ترك هذا الوكيل عملية دمج مفتوحة. الملفات ذات التعارضات غير المحلولة: {{files}}",
     earlierTooLarge: "النشاط السابق في هذا التشغيل أكبر من أن يُعرض.",
     rateFrontier: "قيّم هذه الاستجابة المتقدمة",
     rateResponse: "هل تقيّم هذه الاستجابة؟",

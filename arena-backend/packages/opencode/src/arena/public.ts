@@ -9,6 +9,7 @@ import {
   canRetryBattle,
   canTie,
   canVote,
+  hasCurrentResult,
   identitiesRevealed,
   INTERRUPTED_RUN_MESSAGE,
   RESULT_NOT_SAVED_MESSAGE,
@@ -107,6 +108,8 @@ export type PublicRun = {
   readonly userWaits?: readonly PublicUserWait[]
   readonly promptMessageID?: string
   readonly diff?: RunDocument["diff"]
+  /** The files in conflict in a merge the side left open, once its result is saved. */
+  readonly unmergedPaths?: readonly string[]
   readonly finalCommit?: string
   readonly blockedPublishing?: NonNullable<RunDocument["blockedPublishing"]>
   readonly pushChoice?: { actions?: { args: string[]; branches: string[] }[]; branch: string; branches?: string[]; id: string; pullRequest?: { head: string; base?: string; draft?: boolean } }
@@ -579,6 +582,9 @@ export function project(snapshot: BattleSnapshot, decision?: "submitting" | "ret
         ...(run.userWaits || run.sleeps ? { userWaits: userWaits(run) } : {}),
         ...(run.promptMessageID ? { promptMessageID: run.promptMessageID } : {}),
         ...(run.diff ? { diff: run.diff } : {}),
+        ...(run.runState !== "pending" && hasCurrentResult(run) && run.unmergedPaths?.length
+          ? { unmergedPaths: run.unmergedPaths }
+          : {}),
         ...(run.finalCommit ? { finalCommit: run.finalCommit } : {}),
         ...(run.blockedPublishing && run.runState !== "pending" ? { blockedPublishing: run.blockedPublishing } : {}),
         ...(run.pushProposal && run.runState === "complete" && (!turn?.resolution || (turn.appliedSide === run.side && turn.gitApplication?.publishOffer?.id === run.pushProposal.id))

@@ -88,6 +88,17 @@ describe("resultsRecorded", () => {
     ] as const) {
       expect(resultsRecorded([recorded, { ...recorded, [missing]: undefined }])).toBe(false)
     }
+    // The worktree has what the result does not: an open merge, or files nobody could read.
+    for (const more of [
+      { unmergedPaths: ["conflicted.txt"] },
+      { openOperation: "merge" },
+      { leftOutPaths: ["locked.txt"] },
+    ]) {
+      expect(resultsRecorded([recorded, { ...recorded, ...more }])).toBe(false)
+    }
+    expect(
+      resultsRecorded([recorded, { ...recorded, unmergedPaths: [], openOperation: null, leftOutPaths: [] }]),
+    ).toBe(true)
     // A side whose worktree is gone already has nothing to release.
     expect(resultsRecorded([recorded, { ...recorded, worktreeRemovedAt: at("2026-11-02T00:00:00Z") }])).toBe(false)
   })
