@@ -50,8 +50,9 @@ const execFile = promisify(nodeExecFile)
  * copy, a hash — takes minutes at that scale. Git's `--directory` listing collapses a wholly
  * ignored directory to one entry, and a copy-on-write clone moves that entry in one call, so
  * everything here works at the root level: a `node_modules` is one entry, cloned whole,
- * identified by its own inode, and never walked. The plain-copy fallback is the one place a
- * tree is measured, because it is the one place the size costs anything.
+ * identified by its own inode, and not walked to copy it. The plain-copy fallback measures a
+ * tree, because it is the one place the size costs anything, and `matchCopiedContent` walks the
+ * two copies of a pair, because nothing else shows that they differ.
  */
 
 export type SourceIdentity = {
@@ -363,17 +364,29 @@ export function parseIgnoredRoots(output: string): string[] {
 const OS_METADATA = /(?:^|\/)(?:\.DS_Store|\._[^/]*|Thumbs\.db|desktop\.ini)$/i
 
 /**
+ * Whether a path is operating-system metadata. The file manager rewrites it at any moment, in the
+ * checkout and in a contestant's worktree alike, so no check of a pair counts a change to it.
+ * It is never a folder: pass the type where it is known, so a project's own `._cache/` counts.
+ */
+export function isOSMetadata(relativePath: string, type?: CopyManifestEntry["type"]) {
+  return type !== "directory" && OS_METADATA.test(relativePath)
+}
+
+/**
  * How a worktree's ignored roots differ from the roots the manifest copies. Operating-system
- * metadata beyond the manifest does not count: Finder writes `.DS_Store` into a side's folder as
- * soon as someone browses it, and one written while a long copy ran failed the battle. The next
- * sync's plan bins it like any other root the checkout lacks.
+ * metadata does not count, whether it is there or gone: Finder writes `.DS_Store` into a side's
+ * folder as soon as someone browses it, and one written while a long copy ran failed the battle.
+ * The next sync's plan bins an extra one like any other root the checkout lacks.
  */
 export function ignoredRootsMismatch(listed: readonly string[], manifest: CopyManifest) {
-  const wanted = new Set(manifest.entries.flatMap((entry) => (entry.state === "copied" ? [entry.relativePath] : [])))
+  const copied = manifest.entries.filter((entry) => entry.state === "copied")
+  const wanted = new Set(copied.map((entry) => entry.relativePath))
   const present = new Set(listed)
   return {
-    extra: listed.filter((root) => !wanted.has(root) && !OS_METADATA.test(root)).sort(),
-    missing: [...wanted].filter((root) => !present.has(root)).sort(),
+    extra: listed.filter((root) => !wanted.has(root) && !isOSMetadata(root)).sort(),
+    missing: copied
+      .flatMap(({ relativePath: root, type }) => (present.has(root) || isOSMetadata(root, type) ? [] : [root]))
+      .sort(),
   }
 }
 
@@ -739,7 +752,7 @@ export async function createIgnoredContentSnapshot(input: IgnoredContentSnapshot
  * exists to avoid. Omissions decided from the path alone still hold, and a root left out as
  * unreadable stays so while its own lstat holds, since a chmod or chown moves its ctime. The
  * ones decided from the tree's size cannot be re-checked without walking it and count as
- * changed.
+ * changed. Operating-system metadata never counts: browsing the checkout is not a change to it.
  */
 export async function matchesIgnoredContentSnapshot(input: IgnoredContentMatchInput): Promise<boolean> {
   const canonical = await realpath(input.canonical)
@@ -754,10 +767,15 @@ export async function matchesIgnoredContentSnapshot(input: IgnoredContentMatchIn
     return false
   }
 
-  const roots = await listIgnoredRoots(canonical)
+  const roots: string[] = []
+  for (const root of await listIgnoredRoots(canonical)) {
+    const stats = isOSMetadata(root) ? await lstat(join(canonical, root)).catch(() => undefined) : undefined
+    if (!isOSMetadata(root) || stats?.isDirectory()) roots.push(root)
+  }
   const nested = await nestedWorktreeRoots(canonical, roots)
-  if (roots.length !== input.manifest.entries.length) return false
-  const entries = new Map(input.manifest.entries.map((entry) => [entry.relativePath, entry]))
+  const recorded = input.manifest.entries.filter((entry) => !isOSMetadata(entry.relativePath, entry.type))
+  if (roots.length !== recorded.length) return false
+  const entries = new Map(recorded.map((entry) => [entry.relativePath, entry]))
   if (entries.size !== roots.length) return false
 
   for (const relativePath of roots) {
@@ -851,7 +869,10 @@ async function copyReadable(input: {
 
 type Seeded = {
   readonly kind: "cloned" | "copied" | "left-out"
-  /** What of the root was left out, relative to the checkout: the root itself when `left-out`. */
+  /**
+   * What of the root was left out, relative to the checkout: the root itself when `left-out`.
+   * Operating-system metadata is not listed: a copy without it is complete.
+   */
   readonly omitted: readonly string[]
 }
 
@@ -871,7 +892,10 @@ async function seedEntry(
   // cleared seed goes rather than having this one land inside it.
   await discardExisting(target, trash)
   await mkdir(dirname(target), { recursive: true })
-  const absent = { kind: "left-out", omitted: [entry.relativePath] } as const
+  const absent = {
+    kind: "left-out",
+    omitted: isOSMetadata(entry.relativePath, entry.type) ? [] : [entry.relativePath],
+  } as const
   if (entry.type === "symlink") {
     const link = await readlink(source).catch(unlessRefused)
     if (link === undefined) return absent
@@ -926,9 +950,13 @@ async function seedEntry(
   // output folder first takes it away, or it could not be read at all, as a database file another
   // program holds. The contestant goes without it, and the caller must know it did.
   if (!(await lstat(target).catch(unlessRefused))) return absent
-  const omitted = unreadable.map((path) =>
-    [entry.relativePath, ...relative(source, path).split(sep).filter(Boolean)].join("/"),
-  )
+  const omitted: string[] = []
+  for (const path of unreadable) {
+    const relativePath = [entry.relativePath, ...relative(source, path).split(sep).filter(Boolean)].join("/")
+    // Looked up for its type: a folder that cannot be listed is left out whatever its name.
+    const stats = isOSMetadata(relativePath) ? await lstat(path).catch(() => undefined) : undefined
+    if (!isOSMetadata(relativePath, stats && entryType(stats))) omitted.push(relativePath)
+  }
   return { kind: "copied", omitted }
 }
 
@@ -992,10 +1020,73 @@ async function mapConcurrent<Input, Output>(
   return results
 }
 
-async function fileHash(path: string) {
+async function fileHash(path: string, signal?: AbortSignal) {
   const hash = createHash("sha256")
-  for await (const chunk of createReadStream(path)) hash.update(chunk)
+  for await (const chunk of createReadStream(path)) {
+    signal?.throwIfAborted()
+    hash.update(chunk)
+  }
   return hash.digest("hex")
+}
+
+/**
+ * What a worktree holds at each copied root, by relative path; see `fingerprintCopiedContent`.
+ * A root that cannot be read fails, or is listed as `unread` where that is given.
+ */
+async function copiedContent(
+  input: CopiedContentFingerprintInput,
+  signal?: AbortSignal,
+  unread?: string,
+): Promise<Map<string, string>> {
+  const targetRoot = await realpath(resolve(input.targetRoot))
+  const content = new Map<string, string>()
+
+  for (const entry of copiedEntries(input.manifest)) {
+    signal?.throwIfAborted()
+    if (isOSMetadata(entry.relativePath, entry.type)) continue
+    const target = join(targetRoot, entry.relativePath)
+    if (!pathInside(targetRoot, target) || target === targetRoot) {
+      throw new Error(`Copied-content path escaped the worktree: ${entry.relativePath}`)
+    }
+    const parent = await realpath(dirname(target))
+    if (!pathInside(targetRoot, parent)) {
+      throw new Error(`Copied-content parent escaped the worktree: ${entry.relativePath}`)
+    }
+    // A root the copy left out (`leftOut`) is part of what the worktree holds: its absence, which
+    // two sides copied from one checkout share, and which a root written there later changes.
+    const stats = await lstat(target).catch((cause: unknown) => {
+      if ((cause as NodeJS.ErrnoException | null)?.code === "ENOENT") return undefined
+      throw cause
+    })
+    if (!stats) {
+      content.set(entry.relativePath, "absent")
+      continue
+    }
+    const actualType = entryType(stats)
+    if (actualType !== entry.type) {
+      throw new Error(`Copied-content type changed for ${entry.relativePath}`)
+    }
+    const read = async () => {
+      if (actualType === "file") return fileHash(target, signal)
+      return actualType === "symlink" ? readlink(target) : ""
+    }
+    const held = await read().catch((cause: unknown) => {
+      if (unread === undefined) throw cause
+      return unlessRefused(cause)
+    })
+    content.set(
+      entry.relativePath,
+      held === undefined ? unread! : [actualType, String(stats.mode & 0o7777), held].join("\0"),
+    )
+  }
+
+  return content
+}
+
+function fingerprintOf(content: ReadonlyMap<string, string>) {
+  const fingerprint = createHash("sha256")
+  for (const [relativePath, held] of content) fingerprint.update(`${relativePath}\0${held}\0`)
+  return `sha256:${fingerprint.digest("hex")}`
 }
 
 /**
@@ -1005,46 +1096,390 @@ async function fileHash(path: string) {
  * A file contributes its content and a tree only its path and mode. Hashing a tree's contents
  * was the per-file pass this module no longer makes; both sides are cloned from one source,
  * and the setup command that runs afterwards is expected to touch the tree anyway.
+ * Operating-system metadata contributes nothing.
  */
 export async function fingerprintCopiedContent(input: CopiedContentFingerprintInput): Promise<string> {
-  const targetRoot = await realpath(resolve(input.targetRoot))
-  const fingerprint = createHash("sha256")
+  return fingerprintOf(await copiedContent(input))
+}
 
-  for (const entry of copiedEntries(input.manifest)) {
-    const target = join(targetRoot, entry.relativePath)
-    if (!pathInside(targetRoot, target) || target === targetRoot) {
-      throw new Error(`Copied-content path escaped the worktree: ${entry.relativePath}`)
+/** One worktree of a pair as its sync left it. */
+export type SyncedSide = {
+  readonly targetRoot: string
+  /** The records its sync returned. A root has one only when all of it was copied. */
+  readonly records: ReadonlyMap<string, SlotRootRecord>
+  /** What its sync left out (`IgnoredResyncResult.leftOut`). */
+  readonly leftOut: readonly string[]
+}
+
+export type MatchCopiedContentInput = {
+  readonly manifest: CopyManifest
+  /** Both worktrees of a pair, synced to the manifest, with nothing running in them. */
+  readonly sides: readonly [SyncedSide, SyncedSide]
+  readonly clone?: Clone
+  readonly trash?: string
+  /** Stops the comparison and the repair, rejecting with the signal's reason. */
+  readonly signal?: AbortSignal
+}
+
+export type MatchedCopiedContent = {
+  /** The `fingerprintCopiedContent` both worktrees now have. */
+  readonly fingerprint: string
+  /**
+   * Each root copied from one side to the other, whole or in part: the index of the side that
+   * received it, and its record now. A root with no record is cloned again by the next resync.
+   */
+  readonly recopied: ReadonlyMap<string, { readonly to: 0 | 1; readonly record?: SlotRootRecord }>
+  /** Every path that differed, sorted: a root, or what differed inside a directory root. */
+  readonly paths: readonly string[]
+}
+
+type TreeEntry = {
+  readonly type: ReturnType<typeof entryType> | "unreadable"
+  /** Type and mode, with a file's size or a link's target. */
+  readonly held: string
+  /** A file's modification time in milliseconds: every copy here keeps it, and some no finer. */
+  readonly modified?: bigint
+}
+
+/** A path two worktrees hold differently, relative to the checkout, with what stands there in each. */
+type Differing = { readonly path: string; readonly types: readonly [TreeEntry["type"]?, TreeEntry["type"]?] }
+
+/**
+ * Every entry under a copied directory, in the terms two copies of one tree share. `treeDigest`
+ * cannot compare two copies: an inode and a change time belong to one copy only. What cannot be
+ * read is listed as that, since the other copy may lack it.
+ */
+async function treeEntries(root: string, signal?: AbortSignal) {
+  const entries = new Map<string, TreeEntry>()
+  const unlessGone = (cause: unknown) => {
+    if ((cause as NodeJS.ErrnoException | null)?.code === "ENOENT") return undefined
+    return unlessRefused(cause) ?? ("unreadable" as const)
+  }
+  const walk = async (directory: string, relativePath: string): Promise<void> => {
+    signal?.throwIfAborted()
+    const listed = (await readdir(directory, { withFileTypes: true }).catch(unlessGone)) ?? []
+    if (listed === "unreadable") {
+      entries.set(relativePath, { type: "unreadable", held: `unreadable ${entries.get(relativePath)?.held}` })
+      return
     }
-    const parent = await realpath(dirname(target))
-    if (!pathInside(targetRoot, parent)) {
-      throw new Error(`Copied-content parent escaped the worktree: ${entry.relativePath}`)
+    await Promise.all(
+      listed.map(async (item) => {
+        const child = relativePath ? `${relativePath}/${item.name}` : item.name
+        // The listing gives a folder's type even where nothing in it can be looked up.
+        if (isOSMetadata(child, item.isDirectory() ? "directory" : undefined)) return
+        const path = join(directory, item.name)
+        const stats = await lstat(path, { bigint: true }).catch(unlessGone)
+        if (!stats) return
+        if (stats === "unreadable") {
+          entries.set(child, { type: "unreadable", held: "unreadable" })
+          return
+        }
+        const type = entryType(stats)
+        const mode = stats.mode & 0o7777n
+        if (type === "file") {
+          entries.set(child, { type, held: `file ${mode} ${stats.size}`, modified: stats.mtimeNs / 1_000_000n })
+          return
+        }
+        if (type === "symlink") {
+          entries.set(child, { type, held: `symlink ${await readlink(path).catch(unlessRefused)}` })
+          return
+        }
+        entries.set(child, { type, held: `${type} ${mode}` })
+        if (type === "directory") await walk(path, child)
+      }),
+    )
+  }
+  await walk(root, "")
+  return entries
+}
+
+/**
+ * The paths under two copies of one directory that do not hold the same content, sorted. Files of
+ * one size and modification time are taken as equal, which spares reading a dependency tree: 0.8s
+ * for two copies of 117,000 entries on macOS. Where only the time differs, the contents decide.
+ * `omitted` are the paths only one copy went without, which a folder neither can list would hide.
+ */
+async function differingInside(left: string, right: string, omitted: readonly string[], signal?: AbortSignal) {
+  const [a, b] = await Promise.all([treeEntries(left, signal), treeEntries(right, signal)])
+  signal?.throwIfAborted()
+  const differing = [...new Set([...a.keys(), ...b.keys()])].filter((path) => a.get(path)?.held !== b.get(path)?.held)
+  const unlisted = [...a].flatMap(([path, { type }]) =>
+    type === "unreadable" && b.get(path)?.held === a.get(path)?.held ? [path] : [],
+  )
+  differing.push(
+    ...unlisted.filter((path) => omitted.some((omission) => path === "" || `${omission}/`.startsWith(`${path}/`))),
+  )
+  const unsure = [...a].flatMap(([path, { held, modified }]) => {
+    const other = b.get(path)
+    return other?.held === held && other.modified !== modified ? [path] : []
+  })
+  const same = await mapConcurrent(unsure, 8, async (path) => {
+    signal?.throwIfAborted()
+    const [x, y] = await Promise.all(
+      [left, right].map((root) => fileHash(join(root, path), signal).catch(unlessRefused)),
+    )
+    return x !== undefined && x === y
+  })
+  return [...differing, ...unsure.filter((_, index) => !same[index])]
+    .sort()
+    .map((path): Differing => ({ path, types: [a.get(path)?.type, b.get(path)?.type] }))
+}
+
+/** The differing paths no other one lies under. Every folder above one is the same on both sides. */
+function outermostDiffering(differing: readonly Differing[]) {
+  const paths = new Set(differing.map(({ path }) => path))
+  return differing.filter(({ path }) => {
+    for (let cut = path.lastIndexOf("/"); cut > 0; cut = path.lastIndexOf("/", cut - 1)) {
+      if (paths.has(path.slice(0, cut))) return false
     }
-    fingerprint.update(entry.relativePath)
-    fingerprint.update("\0")
-    // A root the copy left out (`leftOut`) is part of what the worktree holds: its absence, which
-    // two sides copied from one checkout share, and which a root written there later changes.
-    const stats = await lstat(target).catch((cause: unknown) => {
-      if ((cause as NodeJS.ErrnoException | null)?.code === "ENOENT") return undefined
-      throw cause
+    return true
+  })
+}
+
+/**
+ * Give both worktrees of a pair the same content at every copied root, and say what that is.
+ *
+ * The two copy the checkout at different moments, and one can keep a root the other clones again,
+ * so a file the user's programs write or hold open meanwhile (a log, a local database, a build's
+ * output) reaches them in two versions, or only one of them. Reading the checkout again would race
+ * the same program, so what differs is copied from the side that holds a complete copy, exactly as
+ * its sync left it, to the other: only the paths that differ inside a directory root, or the root
+ * whole when they are too many. A pair with no such side for a root fails, naming what differs.
+ */
+export async function matchCopiedContent(input: MatchCopiedContentInput): Promise<MatchedCopiedContent> {
+  const { manifest, sides, signal } = input
+  const roots = sides.map((side) => resolve(side.targetRoot))
+  const clone = input.clone ?? cloneTree
+  const trash = input.trash ?? seedTrash(manifest.canonicalRoot)
+  const entries = copiedEntries(manifest).filter((entry) => !isOSMetadata(entry.relativePath, entry.type))
+  /** What differs at each root; `among` limits which folders are walked. */
+  const omitted = differentlyLeftOut(sides[0].leftOut, sides[1].leftOut)
+  const compare = async (among = entries) => {
+    // A root one side cannot read differs from whatever the other holds, which may be copied over it.
+    const [left, right] = await Promise.all(
+      roots.map((targetRoot, index) => copiedContent({ targetRoot, manifest }, signal, `unreadable on side ${index}`)),
+    )
+    const differing = new Map<string, readonly Differing[]>()
+    for (const { type, relativePath: root } of entries) {
+      if (left!.get(root) !== right!.get(root)) differing.set(root, [{ path: root, types: [type, type] }])
+    }
+    // Few at a time, for the files each one may have to read.
+    await mapConcurrent(among, 4, async ({ type, relativePath: root }) => {
+      if (type !== "directory" || differing.has(root) || left!.get(root) === "absent") return
+      const short = omitted.flatMap((path) => (path.startsWith(`${root}/`) ? [path.slice(root.length + 1)] : []))
+      const inside = await differingInside(join(roots[0]!, root), join(roots[1]!, root), short, signal)
+      if (inside.length === 0) return
+      differing.set(
+        root,
+        inside.map(({ path, types }) => ({ path: path ? `${root}/${path}` : root, types })),
+      )
     })
-    if (!stats) {
-      fingerprint.update("absent\0\0")
-      continue
-    }
-    const actualType = entryType(stats)
-    if (actualType !== entry.type) {
-      throw new Error(`Copied-content type changed for ${entry.relativePath}`)
-    }
-    fingerprint.update(actualType)
-    fingerprint.update("\0")
-    fingerprint.update(String(stats.mode & 0o7777))
-    fingerprint.update("\0")
-    if (actualType === "file") fingerprint.update(await fileHash(target))
-    if (actualType === "symlink") fingerprint.update(await readlink(target))
-    fingerprint.update("\0")
+    signal?.throwIfAborted()
+    return { fingerprint: fingerprintOf(left!), differing }
   }
 
-  return `sha256:${fingerprint.digest("hex")}`
+  const before = await compare()
+  const repair = entries.filter((entry) => before.differing.has(entry.relativePath))
+  if (repair.length === 0) return { fingerprint: before.fingerprint, recopied: new Map(), paths: [] }
+
+  const pathsOf = (differing: ReadonlyMap<string, readonly Differing[]>) =>
+    [...differing.values()].flatMap((found) => found.map(({ path }) => path)).sort()
+  const recopied = new Map<string, { to: 0 | 1; record?: SlotRootRecord }>()
+  for (const entry of repair) {
+    const root = entry.relativePath
+    const differing = before.differing.get(root)!
+    const whole: readonly Differing[] = [{ path: root, types: [entry.type, entry.type] }]
+    const inside = differing.some(({ path }) => path === root) ? [] : outermostDiffering(differing)
+    /** Why a side's files could not be replaced, for when the other direction cannot help either. */
+    let refused: unknown
+    const standing = async (index: 0 | 1) => {
+      const stats = await lstat(join(roots[index]!, root)).catch(() => undefined)
+      return stats && identity(stats)
+    }
+    const synced = sides.map((side) => side.records.get(root)?.targetIdentity)
+    const asSynced = async (index: 0 | 1) => {
+      const [left, now] = [synced[index], await standing(index)]
+      return left !== undefined && now !== undefined && sameIdentity(now, left)
+    }
+    /**
+     * Copies `paths` to the other side, `true` once they are in. All are read before any is
+     * replaced, so a side that cannot give them leaves the other as it was, still a source itself.
+     */
+    const bring = async (from: 0 | 1, paths: readonly Differing[], usable: () => Promise<boolean>) => {
+      const work = join(dirname(trash), STAGING_DIRNAME, randomUUID())
+      await mkdir(work, { recursive: true })
+      const clear = () => void rm(work, { recursive: true, force: true }).catch(() => undefined)
+      return bringThrough(work, from, paths, usable).then(
+        (done) => {
+          clear()
+          return done
+        },
+        (cause: unknown) => {
+          // What could not be put back is only here.
+          if (!(cause instanceof NotPutBackError)) clear()
+          throw cause
+        },
+      )
+    }
+    const bringThrough = async (
+      work: string,
+      from: 0 | 1,
+      paths: readonly Differing[],
+      usable: () => Promise<boolean>,
+    ) => {
+      const to = from === 0 ? 1 : 0
+      const realRoot = await realpath(roots[to]!)
+      const moves = await mapConcurrent([...paths.entries()], 4, async ([index, { path, types }]) => {
+        signal?.throwIfAborted()
+        const target = join(roots[to]!, path)
+        if (!(await ensureParentInside(realRoot, roots[to]!, target))) {
+          throw new Error(`Copied-content parent escaped the worktree: ${path}`)
+        }
+        const move = { target, stale: types[to] !== undefined, aside: join(work, `${index}.replaced`) }
+        const type = types[from]
+        if (type === undefined) return move
+        if (type === "special" || type === "unreadable") return undefined
+        const staged = join(work, String(index))
+        const seeded = await seedEntry(
+          join(roots[from]!, path),
+          staged,
+          { ...entry, relativePath: path, type },
+          clone,
+          trash,
+          signal,
+        )
+        return seeded.omitted.length > 0 ? undefined : { ...move, staged }
+      })
+      const ready = moves.filter((move) => move !== undefined)
+      // Not all of it could be read, or it was written to meanwhile: not the copy its sync made.
+      if (ready.length < moves.length || !(await usable())) return false
+      if (entry.type === "symlink" && !(await linkStaysInside(manifest.canonicalRoot, root, join(work, "0"))))
+        return false
+      const intact = await asSynced(to)
+      signal?.throwIfAborted()
+      await replaceAll(ready).catch(async (cause: unknown) => {
+        // Moving a path aside and back changes its times, and it is still the copy its sync made.
+        if (intact && !(cause instanceof NotPutBackError)) synced[to] = await standing(to)
+        throw cause
+      })
+      return true
+    }
+    /** Copies the root, or what differs inside it, to the other side. False when `from` cannot give it. */
+    const copyFrom = async (from: 0 | 1, usable: () => Promise<boolean>) => {
+      signal?.throwIfAborted()
+      if (!(await usable())) return false
+      const to = from === 0 ? 1 : 0
+      if (
+        entry.type === "symlink" &&
+        !(await linkStaysInside(manifest.canonicalRoot, root, join(roots[from]!, root)))
+      ) {
+        return false
+      }
+      if (inside.length > 0 && inside.length <= PATCH_PATH_LIMIT) {
+        const patched = await bring(from, inside, usable).catch((cause: unknown) => {
+          if (cause instanceof NotPutBackError) throw cause
+          signal?.throwIfAborted()
+          // A folder inside that takes no writes, say. The root itself may still be replaced.
+          return false
+        })
+        // The worktree's watch, or its scan, reports these paths as written, so the record it had
+        // still says what the next resync needs: to bring only them back to the checkout's state.
+        const record = sides[to].records.get(root)
+        if (patched) recopied.set(root, { to, ...(record ? { record } : {}) })
+        if (patched) return true
+      }
+      const brought = await bring(from, whole, usable).catch((cause: unknown) => {
+        if (cause instanceof NotPutBackError) throw cause
+        signal?.throwIfAborted()
+        // Refused by the filesystem, as when another program holds the target's file open. What
+        // stood there is back, so the other side may still take its copy from here.
+        if (!(cause instanceof Error && "code" in cause)) throw cause
+        refused ??= cause
+        return false
+      })
+      if (!brought) return false
+      // A directory's own watch reports this copy as a write, so the next resync clones it anyway.
+      const target = join(roots[to]!, root)
+      const record = entry.type === "directory" ? undefined : await slotRootRecord(entry, await lstat(target), target)
+      recopied.set(root, { to, ...(record ? { record } : {}) })
+      return true
+    }
+    // For two sides that went without the same paths of a folder, and so have no record of it, or
+    // whose folders both moved since, as Finder moves one. Alike is what a battle needs of them.
+    const alikeShort = async () => inside.length > 0 && !omitted.some((path) => path.startsWith(`${root}/`))
+    const copied =
+      (await copyFrom(0, () => asSynced(0))) ||
+      (await copyFrom(1, () => asSynced(1))) ||
+      (await copyFrom(0, alikeShort)) ||
+      (await copyFrom(1, alikeShort))
+    if (!copied) {
+      signal?.throwIfAborted()
+      if (refused) throw refused
+      throw new Error(
+        `Copied content differs between the sides, and neither holds the copy its sync made: ${differing
+          .slice(0, 20)
+          .map(({ path }) => path)
+          .join(", ")}`,
+      )
+    }
+  }
+
+  const after = await compare(repair)
+  const still = pathsOf(after.differing)
+  if (still.length > 0) {
+    throw new Error(
+      `Copied content still differs between the sides after it was copied again: ${still.slice(0, 20).join(", ")}`,
+    )
+  }
+  return { fingerprint: after.fingerprint, recopied, paths: pathsOf(before.differing) }
+}
+
+/** A failed replacement that also left something out of place, so the worktree is no one's copy. */
+class NotPutBackError extends Error {}
+
+/**
+ * Move finished copies into place, all or none. What stood there is only moved aside until every
+ * copy is in, and goes back when one cannot be, as when an antivirus holds it open on Windows.
+ * Everything stale goes first, so a name that changes only its case finds its place free.
+ */
+async function replaceAll(
+  moves: readonly {
+    readonly target: string
+    readonly stale: boolean
+    readonly aside: string
+    readonly staged?: string
+  }[],
+) {
+  const undo: (() => Promise<void>)[] = []
+  try {
+    for (const { target, stale, aside } of moves) {
+      if (!stale) continue
+      const moved = await rename(target, aside).then(
+        () => true,
+        (cause: unknown) => {
+          if ((cause as NodeJS.ErrnoException | null)?.code === "ENOENT") return false
+          throw cause
+        },
+      )
+      if (moved) undo.push(() => rename(aside, target))
+    }
+    for (const { target, staged } of moves) {
+      if (!staged) continue
+      await rename(staged, target)
+      undo.push(() => rename(target, staged))
+    }
+  } catch (cause) {
+    let putBack = true
+    for (const step of undo.reverse()) await step().catch(() => (putBack = false))
+    if (!putBack) throw new NotPutBackError("A copied path could not be replaced or put back", { cause })
+    throw cause
+  }
+}
+
+/** Whether a link read at `path` points inside the checkout when it stands at `root` there. */
+async function linkStaysInside(canonical: string, root: string, path: string) {
+  const link = await readlink(path).catch(() => undefined)
+  return link !== undefined && pathInside(canonical, resolve(dirname(join(canonical, root)), link))
 }
 
 /**
@@ -1509,6 +1944,7 @@ export async function applyIgnoredResync(input: IgnoredResyncApplyInput): Promis
       throw new Error(`Discarded path resolves outside the worktree: ${relativePath}`)
     }
     if (parent === undefined || !(await lstat(target).catch(() => undefined))) {
+      if (isOSMetadata(relativePath)) return false
       throw new Error(`Resync plan discards ${JSON.stringify(relativePath)}, which is not in the worktree`)
     }
     await discardExisting(target, trash)
@@ -1587,10 +2023,16 @@ export async function applyIgnoredResync(input: IgnoredResyncApplyInput): Promis
     const seeded = await seedEntry(source, target, entry, clone, trash, input.signal, input.copy)
     leftOut.push(...seeded.omitted)
     if (seeded.kind === "left-out") return undefined
-    const stats = await lstat(target)
+    const stats = await lstat(target).catch((cause: unknown) => {
+      // Finder can take its own file away again at once, and no check of the worktree counts it.
+      if (isOSMetadata(entry.relativePath, entry.type)) return unlessRefused(cause)
+      throw cause
+    })
+    if (!stats) return undefined
     if (entryType(stats) !== entry.type) throw new Error(`Copied-content type changed for ${entry.relativePath}`)
     // Copied without some of its entries, the root is not what the checkout holds. With no record
-    // the next sync copies it again rather than keeping it as it is.
+    // the next sync copies it again rather than keeping it as it is, and a pair does not copy it
+    // to its other side.
     if (seeded.omitted.length > 0) return undefined
     return await slotRootRecord(entry, stats, target, sourceTree)
   })
@@ -1605,7 +2047,7 @@ export async function applyIgnoredResync(input: IgnoredResyncApplyInput): Promis
   }
   return {
     records,
-    discarded: discarded.length,
+    discarded: discarded.filter(Boolean).length,
     recloned: reclone.length,
     kept: kept.size,
     patched: patched.size,

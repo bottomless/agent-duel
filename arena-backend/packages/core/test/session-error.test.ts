@@ -36,6 +36,9 @@ describe("toSessionError", () => {
       retryAfterMs: 789,
     })
     expect(toSessionError(llm(new AIError.InvalidOutput({ message: "output" }))).type).toBe("provider.invalid-output")
+    expect(toSessionError(llm(new AIError.Provider({ problem: "incomplete-stream", message: "cut" }))).type).toBe(
+      "provider.incomplete-stream",
+    )
     expect(toSessionError(llm(new AIError.InvalidRequest({ message: "request" }))).type).toBe(
       "provider.invalid-request",
     )

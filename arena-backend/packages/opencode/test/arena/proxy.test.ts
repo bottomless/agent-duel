@@ -50,13 +50,14 @@ const assignment = {
 
 const requestID = "00000000-0000-4000-8000-000000000001"
 
-function request(signal?: AbortSignal) {
+function request(signal?: AbortSignal, classification?: string) {
   return new Request("http://arena.invalid/api/v1/chat/completions", {
     method: "POST",
     headers: {
       "Content-Type": "application/json",
       "X-Session-Id": "session-root",
       "x-arena-request-id": requestID,
+      ...(classification ? { "x-arena-generation-classification": classification } : {}),
     },
     body: JSON.stringify({ model: "contestant", messages: [] }),
     signal,
@@ -532,6 +533,29 @@ describe("ArenaProxy", () => {
     await Promise.race([settled, Bun.sleep(6_000)])
     expect(calls).toEqual(["error"])
     expect(chunks.join("")).toContain("prompt_tokens")
+  })
+
+  test("closes the run when a filter refuses its step or its summary, but not its title", async () => {
+    const registry = new AssignmentRegistry()
+    registry.assign("session-root", assignment)
+    const closed = async (classification: string) => {
+      const sessions: string[] = []
+      const response = await proxy(request(undefined, classification), registry, {
+        upstream: "https://unit.invalid",
+        fetch: async () =>
+          new Response(
+            'data: {"id":"upstream-1","choices":[{"index":0,"delta":{},"finish_reason":"content_filter"}]}\n\n' +
+              "data: [DONE]\n",
+            { headers: { "content-type": "text/event-stream" } },
+          ),
+        contentFilter: (sessionID) => void sessions.push(sessionID),
+      })
+      await response.text()
+      return sessions
+    }
+    expect(await closed("generation")).toEqual(["session-root"])
+    expect(await closed("compaction")).toEqual(["session-root"])
+    expect(await closed("utility")).toEqual([])
   })
 
   test("tells a wait on the user's network or sign-in apart from a refusing provider", async () => {

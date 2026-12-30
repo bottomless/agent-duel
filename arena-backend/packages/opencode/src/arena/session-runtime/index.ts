@@ -1,6 +1,5 @@
 import path from "node:path"
 import { and, desc, eq, gt, inArray, lt, or } from "drizzle-orm"
-import { AIError } from "@opencode/ai"
 import { Clock, Context, DateTime, Effect, Layer, Schema } from "effect"
 import { Bus } from "@opencode/core/bus"
 import { Database } from "@opencode/core/database/database"
@@ -21,6 +20,7 @@ import { StepFailedError } from "@opencode/core/session/error"
 import { SubagentHold } from "@opencode/core/session/subagent-hold"
 import { toSessionError } from "@opencode/core/session/to-session-error"
 import type { Goal } from "@opencode/schema/goal"
+import type { SessionError } from "@opencode/schema/session-error"
 import { SessionMessage } from "@opencode/schema/session-message"
 import { Session as SessionSchema } from "@opencode/schema/session"
 import { Model } from "@opencode/schema/model"
@@ -40,7 +40,7 @@ import type { Tool } from "@opencode/schema/tool"
 import { AbsolutePath } from "@opencode/schema/schema"
 import { makeGlobalNode, tags } from "@opencode/util/effect/app-node"
 import { LayerNode } from "@opencode/util/effect/layer-node"
-import { failedAnswer, pendingMessage, project, projectSession, partID } from "./projection"
+import { failedAnswer, latestRun, pendingMessage, project, projectSession, partID } from "./projection"
 import { joinPrompt, replaceWords } from "./message-attachments"
 import { CurrentDirectory } from "@/project/instance-context"
 import { getArenaAutoAccept, idleRecovery, setArenaAutoAccept } from "@/arena/engine-runtime"
@@ -132,6 +132,8 @@ export interface SessionInterface {
    * as an unanswered message when its run was cut off. Returns how many moved.
    */
   readonly deliverPending: (sessionID: SessionSchema.ID) => Effect.Effect<number, Error>
+  /** Whether the session is writing the summary that a `/compact` asked for. */
+  readonly compactingOnRequest: (sessionID: SessionSchema.ID) => Effect.Effect<boolean, Error>
   readonly getPart: (input: {
     readonly sessionID: SessionSchema.ID
     readonly messageID: SessionV1.MessageID
@@ -204,6 +206,11 @@ export interface PromptInterface {
    */
   readonly join: (input: {
     readonly sessionID: SessionSchema.ID
+    /**
+     * When the caller began to follow the session. An idle session whose last run failed since then
+     * settles on that failure. An older one leaves the last answer standing, as a failed /compact does.
+     */
+    readonly since?: number
   }) => Effect.Effect<import("./schema").WithParts | undefined, Error>
   /**
    * Admit input into a session that may be working and wake its runner, without waiting for the
@@ -334,18 +341,6 @@ const currentError = (value: NonNullable<SessionV1.Assistant["error"]>): Session
 
 const arenaError = (error: string) => ({ type: "arena", message: error })
 const CLEARED = "[Old tool result content cleared]"
-
-/**
- * A stream that ended before the provider finished it, which the engine retries on its own and which
- * Arena offers Retry for. Core stores it as `provider.invalid-output` like malformed output, which is
- * not retried, so tell the two apart from the failure itself. A malformed-output AIError fails the
- * drain as that AIError. A `StepFailedError` of that type comes from a stream that succeeded without
- * a finish (`runner/step.ts`, unknown finish reason, `incomplete-stream`) or from a compaction.
- */
-const incompleteStream = (failure: unknown) =>
-  failure instanceof AIError
-    ? failure.reason._tag === "Provider" && failure.reason.problem === "incomplete-stream"
-    : failure instanceof StepFailedError && failure.error.type === "provider.invalid-output"
 
 const normalizeError = <A, E, R>(effect: Effect.Effect<A, E, R>): Effect.Effect<A, Error, R> =>
   effect.pipe(Effect.mapError((cause) => (cause instanceof Error ? cause : new Error(String(cause)))))
@@ -902,6 +897,15 @@ const layer: Layer.Layer<Session, never, SessionDeps> =
         pending: (input) => normalizeError(pending(input)),
         cancelPending: (input) => normalizeError(cancelPending(input)),
         deliverPending: (sessionID) => normalizeError(deliverPending(sessionID)),
+        compactingOnRequest: (sessionID) =>
+          normalizeError(
+            sessions.messages({ sessionID, type: "compaction", order: "desc", limit: 1 }).pipe(
+              Effect.map(
+                ([latest]) =>
+                  latest?.type === "compaction" && latest.status === "running" && latest.reason === "manual",
+              ),
+            ),
+          ),
         // A pane fetches every photo it shows and each tool call opened, and a contestant root is a
         // fork of the whole chat, so this reads the one row: a part is projected from its own message
         // alone. The session's model and agent only fill in the message's info, which is not returned.
@@ -996,29 +1000,47 @@ const promptLayer: Layer.Layer<
     // A failed drain comes back as an error, not as the errored assistant that 1.x returned.
     // Settle on that assistant instead, so the run fails the way Arena classifies (and offers
     // Retry for). Interruption is not an error here and still ends the loop.
-    const answer = Effect.fnUntraced(function* (
-      sessionID: SessionSchema.ID,
+    const failedRun = Effect.fnUntraced(function* (
+      transcript: ArenaTranscript,
       started: number,
+      error: SessionError.Error,
       failure?: Parameters<typeof toSessionError>[0],
     ) {
-      yield* sessions.wait(sessionID)
-      const transcript = yield* arena.messages({ sessionID })
-      if (failure === undefined) return transcript.findLast((entry) => entry.info.role === "assistant")
-      const failed = failedAnswer(
-        transcript,
-        toSessionError(failure),
-        { started, now: yield* Clock.currentTimeMillis },
-        incompleteStream(failure),
-      )
-      if (!failed) return yield* Effect.fail(failure)
+      const failed = failedAnswer(transcript, error, { started, now: yield* Clock.currentTimeMillis })
+      if (!failed) return yield* Effect.fail(failure ?? new StepFailedError({ error }))
       return failed
     })
+    // The idle session's messages. A run can start on its own right after the wait, so read again
+    // when one works or ended since: half of its work would hide how it ends.
+    const settled = Effect.fnUntraced(function* (sessionID: SessionSchema.ID) {
+      while (true) {
+        yield* sessions.wait(sessionID)
+        const messages = yield* sessions.messages({ sessionID, order: "asc" })
+        if ((yield* sessions.active).has(sessionID)) continue
+        const [newest] = yield* sessions.messages({ sessionID, type: "idle", order: "desc", limit: 1 })
+        if (newest?.id === messages.findLast((message) => message.type === "idle")?.id)
+          return { messages, transcript: yield* arena.projectMessages({ sessionID, messages }) }
+      }
+    })
+    const lastAnswer = (transcript: ArenaTranscript) => transcript.findLast((entry) => entry.info.role === "assistant")
+    // Core starts another run at once for input queued behind a finished or failed one, such as a
+    // child's result, and that run can finish the work or fail. So the session's latest run decides how
+    // the side did. A refusal is final: `latestRun` keeps it over later runs, and one that the first run
+    // ends with is not waited for, since the side's end stops what still runs.
     const settle = Effect.fnUntraced(function* (sessionID: SessionSchema.ID, started: number) {
+      const [before] = yield* sessions.messages({ sessionID, type: "idle", order: "desc", limit: 1 })
       const failure = yield* sessions.resume(sessionID).pipe(
         Effect.as(undefined),
         Effect.catch((cause) => Effect.succeed(cause)),
       )
-      return yield* answer(sessionID, started, failure)
+      if (failure !== undefined && toSessionError(failure).type === "provider.content-filter")
+        return yield* failedRun(yield* arena.messages({ sessionID }), started, toSessionError(failure), failure)
+      const { messages, transcript } = yield* settled(sessionID)
+      const latest = latestRun(messages, before?.id)
+      if (latest?.outcome === "failed" || (failure !== undefined && latest === undefined))
+        return yield* failedRun(transcript, started, latest?.error ?? toSessionError(failure), failure)
+      if (failure !== undefined && latest?.outcome === "interrupted") return yield* Effect.interrupt
+      return lastAnswer(transcript)
     })
     const loop = Effect.fn("ArenaSessionPrompt.loop")(function* (
       input: Parameters<PromptInterface["loop"]>[0],
@@ -1046,10 +1068,22 @@ const promptLayer: Layer.Layer<
       yield* SubagentHold.release(input.sessionID)
       return yield* settle(input.sessionID, admittedAt ?? (yield* Clock.currentTimeMillis))
     })
-    const join = Effect.fn("ArenaSessionPrompt.join")(function* (input: { readonly sessionID: SessionSchema.ID }) {
-      const started = yield* Clock.currentTimeMillis
-      if ((yield* sessions.active).has(input.sessionID)) return yield* settle(input.sessionID, started)
-      return yield* answer(input.sessionID, started)
+    const join = Effect.fn("ArenaSessionPrompt.join")(function* (
+      input: Parameters<PromptInterface["join"]>[0],
+    ) {
+      if ((yield* sessions.active).has(input.sessionID))
+        return yield* settle(input.sessionID, yield* Clock.currentTimeMillis)
+      const { messages, transcript } = yield* settled(input.sessionID)
+      if (input.since !== undefined) {
+        const since = input.since
+        const followed = messages.filter(
+          (message) => message.type !== "idle" || DateTime.toEpochMillis(message.time.created) >= since,
+        )
+        const last = latestRun(followed, undefined)
+        if (last?.outcome === "failed")
+          return yield* failedRun(transcript, input.since, last.error ?? toSessionError(undefined))
+      }
+      return lastAnswer(transcript)
     })
     // Admission is durable once it returns. `wake` starts the runner, or rings the doorbell of the
     // one already running so it drains again before it goes idle.

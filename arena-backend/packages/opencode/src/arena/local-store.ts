@@ -991,7 +991,6 @@ export async function connectLocalStore(input: LocalStoreConfiguration): Promise
   database.run(
     "CREATE TABLE IF NOT EXISTS arena_documents (collection TEXT NOT NULL, id TEXT NOT NULL, document TEXT NOT NULL, PRIMARY KEY(collection, id))",
   )
-  database.run("CREATE INDEX IF NOT EXISTS arena_documents_collection ON arena_documents(collection)")
   for (const [name, field] of [
     ["chat", "chatID"],
     ["turn", "turnID"],
@@ -1003,9 +1002,13 @@ export async function connectLocalStore(input: LocalStoreConfiguration): Promise
     ["status", "status"],
     ["user", "userId"],
   ] as const) {
-    database.run(
-      `CREATE INDEX IF NOT EXISTS arena_documents_${name} ON arena_documents(collection, json_extract(document, '$."${field}"'))`,
-    )
+    const value = fieldExpression(field)
+    // Only the records that have the field. `user` holds them all, since whole collections are read
+    // through it, by account, then oldest first. `IF NOT EXISTS` goes by name, so a store of an older
+    // version keeps its indexes of every record: they answer the same queries, and a rebuild takes long
+    // on a large store.
+    const where = name === "user" ? "" : ` WHERE ${value} IS NOT NULL`
+    database.run(`CREATE INDEX IF NOT EXISTS arena_documents_${name} ON arena_documents(collection, ${value})${where}`)
   }
   await scrubLegacyBlindedTelemetry(database)
   await reclaimArtifactFilesIfPending(database, path.join(input.directory, "artifacts", "sha256"))
