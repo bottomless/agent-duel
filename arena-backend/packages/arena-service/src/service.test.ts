@@ -274,6 +274,38 @@ describe("Arena service", () => {
     }
   })
 
+  test("logs an assignment request refused with 404, 409 or 503, and answers it as before", async () => {
+    const errors = spyOn(console, "error").mockImplementation(() => {})
+    const { service } = createService()
+    const { service: withoutKey } = createService({ openRouterApiKey: undefined })
+    const refuse = async (on: ArenaService, input: Record<string, unknown>, status: number, error: string) => {
+      const refused = await send(on, assignmentsRequest(input))
+      expect(refused.status).toBe(status)
+      expect(await refused.json()).toEqual({ error })
+      const { action, kind, scopeID } = input
+      expect(errors.mock.calls.splice(0).map(([line, details]) => [line, JSON.parse(String(details))])).toEqual([
+        ["[arena-service] Arena assignment request failed", { status, action, kind, scopeID, error }],
+      ])
+    }
+    try {
+      const battle = { kind: "battle", scopeID: "turn-1" }
+      const resolve = { ...battle, action: "resolve", decision: "select:a" }
+      const invalidate = { ...battle, action: "invalidate", decisionEpoch: 0 }
+      const create = { ...battle, action: "create" }
+
+      await refuse(withoutKey, create, 503, "Arena contestants are unavailable")
+      await refuse(service, resolve, 404, "Arena assignment was not found")
+      await send(service, assignmentsRequest(create))
+      await refuse(service, { ...invalidate, pair: ["x", "y"] }, 404, "Arena assignment was not found")
+      const pair = ["assignment-a", "assignment-b"]
+      expect((await send(service, assignmentsRequest({ ...invalidate, pair }))).status).toBe(200)
+      expect(errors).not.toHaveBeenCalled()
+      await refuse(service, resolve, 409, "Arena decision has expired")
+    } finally {
+      errors.mockRestore()
+    }
+  })
+
   test("keeps the OpenRouter key out of a failed assignment request's answer and log", async () => {
     const errors = spyOn(console, "error").mockImplementation(() => {})
     try {

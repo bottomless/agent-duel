@@ -85,6 +85,7 @@ function sendUnavailable(res: express.Response, path: string): void {
  */
 async function settleErrorAnswer(
   path: string,
+  requestBody: unknown,
   answered: Response,
   logger: Warn,
 ): Promise<Response> {
@@ -115,10 +116,30 @@ async function settleErrorAnswer(
     return Response.json(singleAgentAllowanceBody, { status: answered.status });
   }
   logger.warn(
-    { path, status: answered.status, body: body.slice(0, 500) },
+    { path, status: answered.status, body: body.slice(0, 500), ...assignmentLabels(requestBody) },
     "Arena control plane refused an assignment",
   );
   return Response.json(controlPlaneFailedBody, { status: answered.status });
+}
+
+/**
+ * Names a refused assignment request in the log. The control plane can refuse one with no text,
+ * such as a reply to a battle that is already decided. The rest of the request stays out: it can
+ * carry a vote token. Each value is cut at a length no battle ID reaches.
+ */
+function assignmentLabels(requestBody: unknown): Record<string, string> {
+  try {
+    const input: unknown = JSON.parse(String(requestBody));
+    if (typeof input !== "object" || input === null) return {};
+    const labels: Record<string, string> = {};
+    for (const name of ["action", "kind", "scopeID"]) {
+      const value: unknown = Reflect.get(input, name);
+      if (typeof value === "string") labels[name] = value.slice(0, 200);
+    }
+    return labels;
+  } catch {
+    return {};
+  }
 }
 
 function readCode(body: string): unknown {
@@ -292,7 +313,7 @@ async function forward(
     });
     return answered.status === 401
       ? resolveUnauthorized(answered, session.token, req.path, res)
-      : settleErrorAnswer(req.path, answered, logger);
+      : settleErrorAnswer(req.path, req.body, answered, logger);
   };
   const first = await attempt(credentials);
   if (first !== "replaced") return first;
