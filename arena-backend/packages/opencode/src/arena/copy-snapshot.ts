@@ -1029,8 +1029,15 @@ async function fileHash(path: string, signal?: AbortSignal) {
   return hash.digest("hex")
 }
 
-/** What a worktree holds at each copied root, by relative path; see `fingerprintCopiedContent`. */
-async function copiedContent(input: CopiedContentFingerprintInput, signal?: AbortSignal): Promise<Map<string, string>> {
+/**
+ * What a worktree holds at each copied root, by relative path; see `fingerprintCopiedContent`.
+ * A root that cannot be read fails, or is listed as `unread` where that is given.
+ */
+async function copiedContent(
+  input: CopiedContentFingerprintInput,
+  signal?: AbortSignal,
+  unread?: string,
+): Promise<Map<string, string>> {
   const targetRoot = await realpath(resolve(input.targetRoot))
   const content = new Map<string, string>()
 
@@ -1059,9 +1066,18 @@ async function copiedContent(input: CopiedContentFingerprintInput, signal?: Abor
     if (actualType !== entry.type) {
       throw new Error(`Copied-content type changed for ${entry.relativePath}`)
     }
-    const held =
-      actualType === "file" ? await fileHash(target, signal) : actualType === "symlink" ? await readlink(target) : ""
-    content.set(entry.relativePath, [actualType, String(stats.mode & 0o7777), held].join("\0"))
+    const read = async () => {
+      if (actualType === "file") return fileHash(target, signal)
+      return actualType === "symlink" ? readlink(target) : ""
+    }
+    const held = await read().catch((cause: unknown) => {
+      if (unread === undefined) throw cause
+      return unlessRefused(cause)
+    })
+    content.set(
+      entry.relativePath,
+      held === undefined ? unread! : [actualType, String(stats.mode & 0o7777), held].join("\0"),
+    )
   }
 
   return content
@@ -1141,17 +1157,19 @@ async function treeEntries(root: string, signal?: AbortSignal) {
   }
   const walk = async (directory: string, relativePath: string): Promise<void> => {
     signal?.throwIfAborted()
-    const names = (await readdir(directory).catch(unlessGone)) ?? []
-    if (names === "unreadable") {
+    const listed = (await readdir(directory, { withFileTypes: true }).catch(unlessGone)) ?? []
+    if (listed === "unreadable") {
       entries.set(relativePath, { type: "unreadable", held: `unreadable ${entries.get(relativePath)?.held}` })
       return
     }
     await Promise.all(
-      names.map(async (name) => {
-        const child = relativePath ? `${relativePath}/${name}` : name
-        const path = join(directory, name)
+      listed.map(async (item) => {
+        const child = relativePath ? `${relativePath}/${item.name}` : item.name
+        // The listing gives a folder's type even where nothing in it can be looked up.
+        if (isOSMetadata(child, item.isDirectory() ? "directory" : undefined)) return
+        const path = join(directory, item.name)
         const stats = await lstat(path, { bigint: true }).catch(unlessGone)
-        if (!stats || isOSMetadata(child, stats === "unreadable" ? undefined : entryType(stats))) return
+        if (!stats) return
         if (stats === "unreadable") {
           entries.set(child, { type: "unreadable", held: "unreadable" })
           return
@@ -1237,7 +1255,10 @@ export async function matchCopiedContent(input: MatchCopiedContentInput): Promis
   /** What differs at each root; `among` limits which folders are walked. */
   const omitted = differentlyLeftOut(sides[0].leftOut, sides[1].leftOut)
   const compare = async (among = entries) => {
-    const [left, right] = await Promise.all(roots.map((targetRoot) => copiedContent({ targetRoot, manifest }, signal)))
+    // A root one side cannot read differs from whatever the other holds, which may be copied over it.
+    const [left, right] = await Promise.all(
+      roots.map((targetRoot, index) => copiedContent({ targetRoot, manifest }, signal, `unreadable on side ${index}`)),
+    )
     const differing = new Map<string, readonly Differing[]>()
     for (const { type, relativePath: root } of entries) {
       if (left!.get(root) !== right!.get(root)) differing.set(root, [{ path: root, types: [type, type] }])

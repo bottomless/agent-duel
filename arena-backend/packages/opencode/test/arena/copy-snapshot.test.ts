@@ -1663,6 +1663,36 @@ describe("Arena ignored content another process is changing", () => {
     },
   )
 
+  test.skipIf(cannotDenyReads)(
+    "takes a file at the root from the side that can read it, and names one neither can",
+    async () => {
+      const { manifest, trash, synced } = await pair()
+      const [a, b] = [await synced("a"), await synced("b")]
+      await chmod(join(a.targetRoot, "dev.log"), 0o000)
+      const matched = await matchCopiedContent({ manifest, trash, sides: [a, b] })
+      expect(matched.recopied.get("dev.log")?.to).toBe(0)
+      expect([await held(a, "dev.log"), await held(b, "dev.log")]).toEqual(["one\n", "one\n"])
+      expect(matched.fingerprint).toBe(await fingerprintCopiedContent({ targetRoot: a.targetRoot, manifest }))
+
+      for (const side of [a, b]) await chmod(join(side.targetRoot, "dev.db"), 0o000)
+      await expect(matchCopiedContent({ manifest, trash, sides: [a, b] })).rejects.toThrow(/dev\.db$/)
+    },
+  )
+
+  test.skipIf(cannotDenyReads)("misses no folder named like Finder's files when it cannot look it up", async () => {
+    const { root, manifest, trash, synced, without } = await pair()
+    await mkdir(join(root, "dist", "._cache"))
+    const a = await synced("a")
+    const b = await without(await synced("b"), "dist/._cache")
+    const folders = [a, b].map((side) => join(side.targetRoot, "dist"))
+    for (const folder of folders) await chmod(folder, 0o444)
+    try {
+      await expect(matchCopiedContent({ manifest, trash, sides: [a, b] })).rejects.toThrow(/dist\/\._cache$/)
+    } finally {
+      for (const folder of folders) await chmod(folder, 0o755)
+    }
+  })
+
   test("follows the spelling of the side it copies from", async () => {
     const { root, manifest, trash, synced } = await pair()
     const apart = !(await exists(join(root, "DIST")))
