@@ -41,21 +41,21 @@ const textFromContent = (content: readonly Tool.Content[] | undefined) =>
  * retryable: 429, 408/409/5xx and the proxy's `server_error` stream marker (`provider.internal`),
  * dropped connections (`provider.transport`) and timeouts. Arena offers the voter Retry from this.
  */
-const RETRYABLE_ERRORS = new Set(["provider.rate-limit", "provider.internal", "provider.transport", "provider.timeout"])
+const RETRYABLE_ERRORS = new Set([
+  "provider.rate-limit",
+  "provider.internal",
+  "provider.transport",
+  "provider.timeout",
+  // A stream that ended before the provider finished it. Malformed output is `provider.invalid-output`.
+  "provider.incomplete-stream",
+])
 
 const retryableError = (value: NonNullable<SessionMessage.Assistant["error"]>) =>
   RETRYABLE_ERRORS.has(value.type) ||
   (value.status !== undefined &&
     (value.status === 408 || value.status === 409 || value.status === 429 || value.status >= 500))
 
-/**
- * `retryable` adds what the stored error cannot say: Core keeps an incomplete stream as
- * `provider.invalid-output` without its classification, while malformed output shares that type.
- */
-const projectError = (
-  value: SessionMessage.Assistant["error"],
-  retryable = false,
-): NonNullable<SessionV1.Assistant["error"]> => {
+const projectError = (value: SessionMessage.Assistant["error"]): NonNullable<SessionV1.Assistant["error"]> => {
   if (!value) return { name: "UnknownError", data: { message: "Unknown assistant error" } }
   if (value.type === "provider.content-filter")
     return { name: "ContentFilterError", data: { message: contentFilterMessage } }
@@ -65,7 +65,7 @@ const projectError = (
     return { name: "APIError", data: { message: ArenaResponseRecovery.COMPACTION_EMPTY, isRetryable: true } }
   if (value.message === ArenaResponseRecovery.HEADER_TIMEOUT_EXHAUSTED)
     return { name: "APIError", data: { message: ArenaResponseRecovery.HEADER_TIMEOUT_EXHAUSTED, isRetryable: true } }
-  const isRetryable = retryable || retryableError(value)
+  const isRetryable = retryableError(value)
   if (isRetryable || value.status !== undefined || value.response !== undefined)
     return {
       name: "APIError",
@@ -338,27 +338,25 @@ export function pendingMessage(item: SessionInbox.Info): SessionMessage.User | S
  * from `resume`, and records that error on the step's assistant when the step got that far. 1.x
  * returned that assistant, and Arena decides from its error whether the voter may retry the run.
  * When no step recorded the failure, build an unsaved assistant from it: its ID matches no stored
- * row, so a retry that removes the failed answer removes nothing that holds work. `retryable`
- * carries a retry class that the failure itself knew and the stored error lost (an incomplete stream).
+ * row, so a retry that removes the failed answer removes nothing that holds work.
  */
 export function failedAnswer(
   transcript: ArenaTranscript,
   error: SessionMessage.Assistant["error"],
   time: { readonly started: number; readonly now: number },
-  retryable = false,
 ): ArenaTranscriptEntry | undefined {
   const now = time.now
-  const failure = projectError(error, retryable)
+  const failure = projectError(error)
   const last = transcript.at(-1)
   // Only the step that failed the run counts: an earlier answer that was stopped, or a step that
   // failed and was continued, also carries an error.
   if (
     last?.info.role === "assistant" &&
     last.info.error !== undefined &&
-    JSON.stringify(last.info.error) === JSON.stringify(projectError(error)) &&
+    JSON.stringify(last.info.error) === JSON.stringify(failure) &&
     (last.info.time.completed ?? 0) >= time.started
   )
-    return { ...last, info: { ...last.info, error: failure } }
+    return last
   const user = transcript.findLast(
     (entry): entry is ArenaTranscriptEntry & { readonly info: SessionV1.User } => entry.info.role === "user",
   )
@@ -386,7 +384,7 @@ export function failedAnswer(
 /**
  * How the session's latest run after the idle marker `after` ended. Core closes each run with one. A
  * run that succeeded without an answer had nothing left to do, so it says nothing about the work and
- * the run before it decides.
+ * the run before it decides. A content filter's refusal decides whatever runs after it.
  */
 export function latestRun(
   messages: readonly CanonicalMessage[],
@@ -397,6 +395,7 @@ export function latestRun(
   for (const message of messages.slice(messages.findIndex((entry) => entry.id === after) + 1)) {
     if (message.type === "assistant") answered = message.error === undefined && message.time.completed !== undefined
     if (message.type !== "idle") continue
+    if (message.outcome === "failed" && message.error?.type === "provider.content-filter") return message
     if (message.outcome !== "succeeded" || answered) latest = message
     answered = false
   }

@@ -1,5 +1,4 @@
 import { and, desc, eq } from "drizzle-orm"
-import { AIError } from "@opencode/ai"
 import { Clock, Context, DateTime, Effect, Layer, Schema } from "effect"
 import { Bus } from "@opencode/core/bus"
 import { Database } from "@opencode/core/database/database"
@@ -331,18 +330,6 @@ const currentError = (value: NonNullable<SessionV1.Assistant["error"]>): Session
 
 const arenaError = (error: string) => ({ type: "arena", message: error })
 const CLEARED = "[Old tool result content cleared]"
-
-/**
- * A stream that ended before the provider finished it, which the engine retries on its own and which
- * Arena offers Retry for. Core stores it as `provider.invalid-output` like malformed output, which is
- * not retried, so tell the two apart from the failure itself. A malformed-output AIError fails the
- * drain as that AIError. A `StepFailedError` of that type comes from a stream that succeeded without
- * a finish (`runner/step.ts`, unknown finish reason, `incomplete-stream`) or from a compaction.
- */
-const incompleteStream = (failure: unknown) =>
-  failure instanceof AIError
-    ? failure.reason._tag === "Provider" && failure.reason.problem === "incomplete-stream"
-    : failure instanceof StepFailedError && failure.error.type === "provider.invalid-output"
 
 const normalizeError = <A, E, R>(effect: Effect.Effect<A, E, R>): Effect.Effect<A, Error, R> =>
   effect.pipe(Effect.mapError((cause) => (cause instanceof Error ? cause : new Error(String(cause)))))
@@ -970,15 +957,7 @@ const promptLayer: Layer.Layer<
       error: SessionError.Error,
       failure?: Parameters<typeof toSessionError>[0],
     ) {
-      const first = failure === undefined ? undefined : toSessionError(failure)
-      const failed = failedAnswer(
-        transcript,
-        error,
-        { started, now: yield* Clock.currentTimeMillis },
-        // Only the failure itself tells an unfinished stream; a later run's stored error cannot, and
-        // malformed output shares its type.
-        incompleteStream(failure) && error.type === first?.type && error.message === first.message,
-      )
+      const failed = failedAnswer(transcript, error, { started, now: yield* Clock.currentTimeMillis })
       if (!failed) return yield* Effect.fail(failure ?? new StepFailedError({ error }))
       return failed
     })
@@ -997,8 +976,8 @@ const promptLayer: Layer.Layer<
     const lastAnswer = (transcript: ArenaTranscript) => transcript.findLast((entry) => entry.info.role === "assistant")
     // Core starts another run at once for input queued behind a finished or failed one, such as a
     // child's result, and that run can finish the work or fail. So the session's latest run decides how
-    // the side did. A refusal is final: its session is not waited for, and the side's end stops what
-    // still runs.
+    // the side did. A refusal is final: `latestRun` keeps it over later runs, and one that the first run
+    // ends with is not waited for, since the side's end stops what still runs.
     const settle = Effect.fnUntraced(function* (sessionID: SessionSchema.ID, started: number) {
       const [before] = yield* sessions.messages({ sessionID, type: "idle", order: "desc", limit: 1 })
       const failure = yield* sessions.resume(sessionID).pipe(
@@ -1047,8 +1026,12 @@ const promptLayer: Layer.Layer<
         return yield* settle(input.sessionID, yield* Clock.currentTimeMillis)
       const { messages, transcript } = yield* settled(input.sessionID)
       if (input.since !== undefined) {
-        const last = latestRun(messages, undefined)
-        if (last?.outcome === "failed" && DateTime.toEpochMillis(last.time.created) >= input.since)
+        const since = input.since
+        const followed = messages.filter(
+          (message) => message.type !== "idle" || DateTime.toEpochMillis(message.time.created) >= since,
+        )
+        const last = latestRun(followed, undefined)
+        if (last?.outcome === "failed")
           return yield* failedRun(transcript, input.since, last.error ?? toSessionError(undefined))
       }
       return lastAnswer(transcript)

@@ -3723,7 +3723,7 @@ describe("SessionRunnerLLM", () => {
       expect(s.requests).toHaveLength(1)
       expect((yield* s.messages).find((message) => message.id === compaction.id)).toMatchObject({
         status: "failed",
-        error: { type: header ? "provider.rate-limit" : "provider.invalid-output" },
+        error: { type: header ? "provider.rate-limit" : "provider.incomplete-stream" },
       })
     })
   }
@@ -7807,7 +7807,9 @@ describe("SessionRunnerLLM", () => {
     const context = yield* s.context
     expect(context).toMatchObject([
       Expected.user("Continue partial output"),
-      Expected.assistant({ finish: "error", error: { type: "provider.invalid-output" } }, [Expected.text("Partial")]),
+      Expected.assistant({ finish: "error", error: { type: "provider.incomplete-stream" } }, [
+        Expected.text("Partial"),
+      ]),
       Expected.assistant({ finish: "stop" }, [Expected.text("Recovered")]),
     ])
     const assistants = context.filter((message) => message.type === "assistant")

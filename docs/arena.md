@@ -1836,8 +1836,11 @@ compact and finish the work. Arena once waited for such a run and still ended th
 error, after minutes of good work (#535). So a side whose session recovers goes on, and one with
 nothing queued ends and offers Retry. A second failure ends the side with its own error, and a run
 that had nothing to do changes nothing (`latestRun` in `session-runtime/projection.ts`). A content
-filter's refusal of the main agent is the exception: it always ends the side. A refused child fails
-like any other child: its parent gets the error and goes on.
+filter's refusal of the main agent is the exception: it always ends the side, whichever run it
+stopped and whatever ran after it. A refused child fails like any other child: its parent gets the
+error and goes on. Retry judges the run that decided from its stored error alone, so a vendor patch
+stores a stream that ended early as `provider.incomplete-stream`, apart from malformed output
+(`core/src/session/to-session-error.ts`).
 
 Allow five hours before cancelling a hung child and failing the side. Store the reason in its error
 and the engine log, and let the battle reach a decision. Do not show a countdown. Leave out the time

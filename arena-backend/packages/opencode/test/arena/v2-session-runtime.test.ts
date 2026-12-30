@@ -1554,7 +1554,7 @@ describe("Arena V2 failed contestant run", () => {
       const malformed = new AIError({
         reason: new AIError.InvalidOutput({ message: "Provider sent a tool call without an id" }),
       })
-      expect(toSessionError(unfinished).type).toBe("provider.invalid-output")
+      expect(toSessionError(unfinished).type).toBe("provider.incomplete-stream")
       expect(toSessionError(malformed).type).toBe("provider.invalid-output")
       // A stream that succeeds without a finish fails the step, not the stream (`runner/step.ts`).
       const unknownFinish = new StepFailedError({
@@ -1746,12 +1746,13 @@ describe("Arena V2 failed contestant run", () => {
     }),
   )
 
-  it.effect("takes the retry class from the run that failed last, not from an earlier one of the same type", () =>
+  it.effect("takes the retry class from the run that failed last, not from an earlier one", () =>
     Effect.gen(function* () {
-      const unfinished = { type: "provider.invalid-output", message: "The stream ended without a finish reason" }
+      const unfinished = { type: "provider.incomplete-stream", message: "The provider response ended unexpectedly." }
+      const cutLater = { ...unfinished, message: "OpenAI Chat stream ended without finish_reason" }
       const malformed = { type: "provider.invalid-output", message: "Provider sent a tool call without an id" }
-      const retryable = (name: string, later: readonly SessionMessage.Info[]) =>
-        settleAfter(name, new StepFailedError({ error: unfinished }), later).pipe(
+      const retryable = (name: string, later: readonly SessionMessage.Info[], first = unfinished) =>
+        settleAfter(name, new StepFailedError({ error: first }), later).pipe(
           Effect.map((exit) => {
             const info = Exit.isSuccess(exit) ? exit.value?.info : undefined
             if (info?.role !== "assistant" || !info.error) throw new Error("errored assistant missing")
@@ -1760,6 +1761,13 @@ describe("Arena V2 failed contestant run", () => {
         )
       expect(yield* retryable("class-first", [])).toBe(true)
       expect(yield* retryable("class-later", [idle("msg_class_later_failed", "failed", malformed)])).toBe(false)
+      expect(yield* retryable("class-cut", [idle("msg_class_cut_failed", "failed", cutLater)])).toBe(true)
+      const afterSummary = yield* retryable(
+        "class-summary",
+        [idle("msg_class_summary_failed", "failed", cutLater)],
+        cutSummary.error,
+      )
+      expect(afterSummary).toBe(true)
     }),
   )
 
@@ -1772,6 +1780,45 @@ describe("Arena V2 failed contestant run", () => {
       )
       expect(Exit.isSuccess(refused) ? refused.value?.info : undefined).toMatchObject({
         error: { name: "ContentFilterError" },
+      })
+    }),
+  )
+
+  it.effect("keeps a later run's refusal although another run succeeds behind it", () =>
+    Effect.gen(function* () {
+      const refusal = { type: "provider.content-filter", message: "Provider detail" }
+      const later = (name: string) => [
+        idle(`msg_${name}_refused`, "failed", refusal),
+        finished(`msg_${name}_answer`),
+        idle(`msg_${name}_done`, "succeeded"),
+      ]
+      const settled = yield* settleAfter("refused-later", cutSummary, later("refused-later"))
+      expect(Exit.isSuccess(settled) ? settled.value?.info : undefined).toMatchObject({
+        error: { name: "ContentFilterError" },
+      })
+
+      // The caller that follows an idle session sees it too, but not one from before it followed.
+      const database = yield* Database.Service
+      const { id } = yield* session("refused-followed")
+      yield* insert(database, id, user("msg_refused-followed_user", at), 0)
+      for (const [index, message] of later("refused-followed").entries())
+        yield* insert(database, id, message, index + 1)
+      const prompts = yield* ArenaPrompt
+      const since = DateTime.toEpochMillis(at)
+      expect((yield* prompts.join({ sessionID: id, since }))?.info).toMatchObject({
+        error: { name: "ContentFilterError" },
+      })
+      expect((yield* prompts.join({ sessionID: id, since: since + 1 }))?.info).toMatchObject({
+        id: "msg_refused-followed_answer",
+      })
+      const lost = { type: "compaction.failed", message: "The late run lost its summary" }
+      const late = {
+        ...idle("msg_refused-followed_late", "failed", lost),
+        time: { created: DateTime.makeUnsafe(since + 1) },
+      }
+      yield* insert(database, id, late, 4)
+      expect((yield* prompts.join({ sessionID: id, since: since + 1 }))?.info).toMatchObject({
+        error: { data: { message: lost.message } },
       })
     }),
   )
