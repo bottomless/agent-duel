@@ -5274,6 +5274,94 @@ describe("ArenaGit", () => {
     }),
   )
 
+  // The winner committed on the branch the battle ran on, then merged it into another and stayed there.
+  // Git locks HEAD along with the branch it names, so holding that branch blocked Arena's own switch,
+  // and every Retry the same way.
+  for (const { deleted, alone } of [
+    { deleted: false, alone: true },
+    { deleted: false, alone: false },
+    { deleted: true, alone: true },
+    { deleted: true, alone: false },
+  ]) {
+    const change = `${deleted ? "deleted" : "moved"} the starting one${alone ? "" : " and moved another"}`
+    it.live(`switches to the winner's branch when the winner also ${change}`, () =>
+      Effect.gen(function* () {
+        const repo = yield* scopedTmpdir({ git: true })
+        const sh = (cmd: string) =>
+          Effect.promise(async () => (await $`sh -c ${cmd}`.cwd(repo.path).quiet().nothrow().text()).trim())
+        yield* sh("echo base > base.txt && git add . && git commit -qm base && git branch -M main")
+        const target = yield* sh("git rev-parse HEAD")
+        yield* sh("git checkout -q -b feature && echo f > f.txt && git add . && git commit -qm feature")
+        const base = yield* sh("git rev-parse HEAD")
+        yield* sh("git checkout -q --detach && echo w > w.txt && git add . && git commit -qm winner")
+        const agent = yield* sh("git rev-parse HEAD")
+        yield* sh("git checkout -q feature && git branch other")
+        const safetyRef = "refs/battles/c/turn-1/public-safety"
+        const backupPrefix = "refs/battles/c/turn-1/replaced"
+        const start = { ref: "refs/heads/feature", action: "agent" as const, start: base, yours: base }
+        const other = { ref: "refs/heads/other", action: "agent" as const, start: base, agent, yours: base }
+        const hold = holdWinnerRefs({
+          canonical: repo.path,
+          backupPrefix,
+          writes: [{ ...start, ...(deleted ? {} : { agent }) }, ...(alone ? [] : [other])],
+        })
+        const promote = promoteWinnerState({
+          canonical: repo.path,
+          expectedBranch: "feature",
+          targetBranch: "main",
+          frozenHead: base,
+          baseWorkingTree: base,
+          baseIndexTree: base,
+          resultCommit: agent,
+          finalIndexTree: agent,
+          checkoutAction: { action: "agent", start: target, agent },
+          safetyRef,
+          retainSafetyRef: true,
+        })
+        const recover = recoverFailedPromotion({
+          canonical: repo.path,
+          safetyRef,
+          expectedBranch: "feature",
+          targetBranch: "main",
+        })
+
+        // The starting branch is not locked, so it can move meanwhile. Then no ref is written, and the
+        // undo leaves the developer's commit.
+        const held = yield* hold
+        yield* promote
+        const moved = yield* sh("git commit-tree HEAD^{tree} -p feature -m moved")
+        yield* sh(`git update-ref refs/heads/feature ${moved}`)
+        const refused = yield* held.commit.pipe(Effect.exit)
+        expect(Exit.isFailure(refused)).toBe(true)
+        if (Exit.isFailure(refused)) {
+          expect((Cause.squash(refused.cause) as OperationError).operation).toBe("write_winner_refs")
+        }
+        expect(yield* sh("git rev-parse other")).toBe(base)
+        expect(yield* sh("git rev-parse feature")).toBe(moved)
+        expect(yield* sh(`git for-each-ref ${backupPrefix}`)).toBe("")
+        // One that moved before the hold is refused before the checkout changes.
+        expect(Exit.isFailure(yield* hold.pipe(Effect.exit))).toBe(true)
+        yield* sh(`git update-ref refs/heads/feature ${base}`)
+        expect(yield* recover).toBe(true)
+        expect(yield* sh("git branch --show-current")).toBe("feature")
+        expect(yield* sh("git rev-parse main")).toBe(target)
+
+        const again = yield* hold
+        yield* promote
+        expect((yield* again.commit).map((item) => [item.ref, item.action])).toEqual([
+          ["refs/heads/feature", deleted ? "deleted" : "updated"],
+          ...(alone ? [] : [["refs/heads/other", "updated"]]),
+        ])
+        yield* again.abort
+        expect(yield* sh("git branch --show-current")).toBe("main")
+        expect(yield* sh("git status --porcelain")).toBe("")
+        expect(yield* sh("git rev-parse main other")).toBe(`${agent}\n${alone ? base : agent}`)
+        expect(yield* sh("git rev-parse --verify --quiet refs/heads/feature")).toBe(deleted ? "" : agent)
+        expect(yield* sh(`git rev-parse ${backupPrefix}/heads/feature`)).toBe(base)
+      }),
+    )
+  }
+
   it.live("fingerprints the developer's edits by content, not only by name", () =>
     Effect.gen(function* () {
       const repo = yield* scopedTmpdir({ git: true })

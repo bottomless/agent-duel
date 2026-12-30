@@ -1081,6 +1081,11 @@ is what a host must never reach. So do not point a host at the checkout's object
 `alternates`: a side's result is imported into the checkout while the other side still runs, and
 `git fsck` in the other side would show it.
 
+The import must leave out the files the checkout already has (`snapshotFetch` in `arena/git.ts`). Git
+skips the files of a commit both repositories hold only when a commit being sent has it as a parent,
+and no result descends from the snapshot of the developer's uncommitted files. Without the extra
+commits that function asks for, a project with nothing committed is sent back whole on every save.
+
 The slot's files are then brought to the frozen base and checked (`syncContestantState` and
 `verifyContestantState` in `arena/git.ts`): HEAD and branch identity, index flags (a leftover
 skip-worktree or assume-unchanged bit hides a missing file from every other check), index tree,
@@ -2422,7 +2427,10 @@ a path out is not enough, an ignored file where the result needs a folder or a f
 has a file, the apply stops before it writes anything (`write_over_ignored_files`).
 
 The checkout branch and the switch target are never in the locked set,
-which is what lets the checkout be written while the locks are held. A promotion that stops for any
+which is what lets the checkout be written while the locks are held. Neither is the branch the trunk
+is on when the winner moved or deleted it and then switched to another: Git locks `HEAD` along with
+the branch it names, so that lock made every such vote and Retry fail on Arena's own `HEAD.lock`. It is
+checked up front, and `commit` writes it with the other refs once `HEAD` has left it. A promotion that stops for any
 other reason offers an agent too, with the reason in its prompt.
 
 Copy the winner's transcript and retain its environment alongside Git application
