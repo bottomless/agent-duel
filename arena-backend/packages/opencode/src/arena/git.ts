@@ -9,6 +9,7 @@ import {
   copyFile,
   lstat,
   mkdtemp,
+  open,
   readdir,
   readFile,
   readlink,
@@ -3431,6 +3432,8 @@ const PASSED_OVER = new RegExp(
 const passedOverPaths = (stderr: string) =>
   Array.from(stderr.matchAll(PASSED_OVER), (match) => match[1] ?? match[2]!)
 
+const closedFolders = (stderr: string) => passedOverPaths(stderr).filter((path) => path.endsWith("/"))
+
 const onDisk = (files: readonly string[]) =>
   Effect.promise(() =>
     Promise.all(
@@ -3460,6 +3463,64 @@ const outsideProject = (root: string, file: string) =>
     Effect.map((real) => ![file, real].some((path) => path.startsWith(join(root, sep)))),
   )
 
+const onWindows = process.platform === "win32"
+const HELD_WAIT_MS = 2_000
+
+/**
+ * Whether the system refuses `read` for good. Windows also refuses a read while another program has the
+ * file open (`EBUSY`), and for a moment one of a file being deleted (`EPERM`). Git prints the same for all
+ * three. Both end by themselves, so there the answer can take `HELD_WAIT_MS`. A file still held then is not
+ * refused: leaving it out would lose the edit, so the save fails until that program lets go.
+ */
+async function refuses(read: () => Promise<unknown>) {
+  const until = Date.now() + HELD_WAIT_MS
+  while (true) {
+    const code = await read().then(
+      () => undefined,
+      (cause: NodeJS.ErrnoException) => cause.code,
+    )
+    const denied = code === "EACCES" || code === "EPERM"
+    const passes = onWindows && (denied || code === "EBUSY")
+    if (!passes || Date.now() >= until) return denied
+    await new Promise((resolve) => setTimeout(resolve, 100))
+  }
+}
+
+// `access` does not look at the permissions of a file on Windows.
+const openFile = (file: string) =>
+  onWindows ? open(file, "r").then((handle) => handle.close()) : access(file, constants.R_OK)
+const openFolder = (folder: string) => (onWindows ? readdir(folder) : access(folder, constants.R_OK))
+
+/**
+ * The paths that are there but that the system refuses to read, by the file's own permissions or its
+ * folder's. With `unlisted`, also a file Git cannot find because its folder may not be listed, though
+ * the file itself can be read.
+ */
+async function refusedPaths(root: string, paths: readonly string[], unlisted = false) {
+  const folders = new Map<string, Promise<boolean>>()
+  const folderRefused = (folder: string): Promise<boolean> => {
+    const known = folders.get(folder)
+    if (known) return known
+    const answer = refuses(() => openFolder(join(root, folder))).then(
+      (closed) => closed || (folder !== "." && folderRefused(dirname(folder))),
+    )
+    folders.set(folder, answer)
+    return answer
+  }
+  const checked = await Promise.all(
+    paths.map(async (path) => {
+      const file = join(root, path)
+      if (await refuses(() => lstat(file))) return true
+      const entry = await lstat(file).catch(() => undefined)
+      if (!entry) return false
+      if (unlisted && (await folderRefused(dirname(path)))) return true
+      // A symlink is read without its target, and a folder here is a gitlink.
+      return entry.isFile() && refuses(() => openFile(file))
+    }),
+  )
+  return paths.filter((_, index) => checked[index])
+}
+
 /**
  * Fail when a Git command in `directory`, the project at `root` or a repository embedded in it, went on
  * without ignore rules it could not read. It only warns, and takes what they ignore, such as `.env`, for
@@ -3487,6 +3548,8 @@ const requireIgnoreRules = Effect.fnUntraced(function* (
       if (!(yield* onDisk([file]))[0]) continue
       // The same warning is for attributes, which hide no file.
     } else if (!rules!.endsWith("info/exclude")) continue
+    // Another program can hold them for a moment there, and the snapshot is then tried again.
+    if (onWindows) yield* Effect.promise(() => refuses(() => openFile(file)))
     return yield* Effect.fail(
       new OperationError(
         "read_ignore_rules",
@@ -3495,40 +3558,6 @@ const requireIgnoreRules = Effect.fnUntraced(function* (
     )
   }
 })
-
-const refused = (cause: NodeJS.ErrnoException) => cause.code === "EACCES" || cause.code === "EPERM"
-
-/**
- * The paths that are there but that the system refuses to read, by the file's own mode or its
- * folder's. With `unlisted`, also a file Git cannot find because its folder may not be listed, though
- * the file itself can be read. Never on Windows, where a file another program holds open is refused the
- * same way: that ends by itself, and leaving the file out would lose the edit.
- */
-async function refusedPaths(root: string, paths: readonly string[], unlisted = false) {
-  if (process.platform === "win32") return []
-  const folders = new Map<string, Promise<boolean>>()
-  const folderRefused = (folder: string): Promise<boolean> => {
-    const known = folders.get(folder)
-    if (known) return known
-    const answer = access(join(root, folder), constants.R_OK).then(
-      () => (folder === "." ? false : folderRefused(dirname(folder))),
-      refused,
-    )
-    folders.set(folder, answer)
-    return answer
-  }
-  const checked = await Promise.all(
-    paths.map(async (path) => {
-      const entry = await lstat(join(root, path)).catch((cause: NodeJS.ErrnoException) => cause)
-      if (entry instanceof Error) return refused(entry)
-      if (unlisted && (await folderRefused(dirname(path)))) return true
-      // A symlink is read without its target, and a folder here is a gitlink.
-      if (!entry.isFile()) return false
-      return access(join(root, path), constants.R_OK).then(() => false, refused)
-    }),
-  )
-  return paths.filter((_, index) => checked[index])
-}
 
 /** The paths whose entry in the scratch index is in none of `trees`. */
 const stagedBySide = Effect.fnUntraced(function* (
@@ -3704,7 +3733,7 @@ const untrackedExclusions = Effect.fnUntraced(function* (
     if (entry.endsWith("/")) repositories.push(entry.slice(0, -1))
     else if (entry && windowsUnreadablePath(entry)) unreadable.push(entry)
   }
-  return { repositories, unreadable }
+  return { repositories, unreadable, closedFolder: closedFolders(listed.stderr.toString("utf8")).length > 0 }
 })
 
 /**
@@ -3862,6 +3891,8 @@ const canRetrySnapshot = (error: unknown) =>
   error instanceof UnexplainedGitError ||
   (error instanceof OperationError &&
     (VANISHED_FILE.test(error.message) ||
+      error.operation === "read_closed_folder" ||
+      (onWindows && error.operation === "read_ignore_rules") ||
       (error.operation === "stage_snapshot" &&
         error.message.includes("The following paths are ignored by one of your .gitignore files:"))))
 
@@ -3887,10 +3918,14 @@ const stageWorkingTree = Effect.fnUntraced(function* (
   env: { readonly GIT_INDEX_FILE: string },
   excluded: readonly string[],
   unreadable: WorkingTreeSnapshotOptions["unreadable"],
+  closed: { folder: boolean },
 ) {
   const options = { env: { ...env, ...MESSAGES_UNTRANSLATED } }
+  // Git for Windows looks files up in a cache of folder listings. A folder it could not list has none, so
+  // it stages the tracked files in there as deleted. Without the cache it asks for each file, as elsewhere.
+  const add = [...(closed.folder ? ["-c", "core.fscache=false"] : []), "add", "-A"]
   const pathspecs = [".", ...excluded.map((path) => `:(exclude,literal)${path}`)]
-  const stage = run(git, root, "stage_snapshot", ["add", "-A", "--", ...pathspecs], options)
+  const stage = run(git, root, "stage_snapshot", [...add, "--", ...pathspecs], options)
   if (unreadable !== "leave_out") {
     const printed = (yield* stage).stderr.toString("utf8").trim()
     if (unreadable !== "refuse") return []
@@ -3917,8 +3952,9 @@ const stageWorkingTree = Effect.fnUntraced(function* (
         )
         const names = new Set(listed.text().split("\0").filter((path) => path && !path.endsWith("/")))
         const files = yield* Effect.promise(() => refusedPaths(root, [...names]))
-        // Git was refused something else, such as its own object store.
-        if (files.length === 0) return yield* Effect.fail(error)
+        // Git was refused something else, such as its own object store. On Windows it can also be a file
+        // another program held: it is free again now, or fails the second `add` too.
+        if (files.length === 0 && !onWindows) return yield* Effect.fail(error)
         // `add` reads a conflicted file even when a pathspec excludes it. The readable ones stay in
         // conflict: settled, one HEAD does not have is untracked, and an ignore rule can then hide it.
         yield* settleUnmergedEntries(git, root, env, new Set(files))
@@ -3927,7 +3963,7 @@ const stageWorkingTree = Effect.fnUntraced(function* (
           git,
           root,
           "stage_snapshot",
-          ["add", "-A", "--pathspec-from-file=-", "--pathspec-file-nul"],
+          [...add, "--pathspec-from-file=-", "--pathspec-file-nul"],
           {
             ...options,
             stdin: Stream.make(
@@ -3943,6 +3979,18 @@ const stageWorkingTree = Effect.fnUntraced(function* (
   )
   const warnings = added.stderr.toString("utf8")
   yield* requireIgnoreRules(git, root, root, warnings)
+  const folders = closedFolders(warnings)
+  if (folders.length > 0) {
+    const cached = onWindows && !closed.folder
+    closed.folder = true
+    const shut = yield* Effect.promise(() =>
+      Promise.all(folders.map((folder) => refuses(() => openFolder(join(root, folder))))),
+    )
+    // Its files would read as deleted: nothing refuses them any more, and Git did not list them.
+    if (cached || shut.includes(false)) {
+      return yield* Effect.fail(new OperationError("read_closed_folder", `Permission denied: ${folders.join(", ")}`))
+    }
+  }
   // Git passes over what a closed folder holds. A conflicted file in it is still conflicted here.
   if (REFUSED_READ.test(warnings)) yield* settleUnmergedEntries(git, root, env)
   return [...files, ...passedOverPaths(warnings)]
@@ -3959,17 +4007,23 @@ const readWorkingTreeState = Effect.fn("ArenaGit.readWorkingTreeState")(function
   options?: WorkingTreeSnapshotOptions,
 ) {
   const index = join(tmpdir(), `opencode-arena-index-${randomUUID()}`)
+  // Kept for the next attempt: `add` can find a closed folder the listing before it did not.
+  const closed = { folder: false }
   return yield* Effect.gen(function* () {
     const env = { GIT_INDEX_FILE: index }
     const seeded = yield* seedSnapshotIndex({ git, root, index, ...options })
-    const { repositories: embedded, unreadable } = yield* untrackedExclusions(
+    const listed = yield* untrackedExclusions(git, root, env, options?.unreadable)
+    const { repositories: embedded, unreadable } = listed
+    closed.folder ||= listed.closedFolder
+    const leaveOut = options?.unreadable === "leave_out"
+    const refusedFiles = yield* stageWorkingTree(
       git,
       root,
       env,
+      [...embedded, ...unreadable],
       options?.unreadable,
+      closed,
     )
-    const leaveOut = options?.unreadable === "leave_out"
-    const refusedFiles = yield* stageWorkingTree(git, root, env, [...embedded, ...unreadable], options?.unreadable)
     if (unreadable.length > 0) yield* Effect.logWarning(UNREADABLE_WARNING, { paths: unreadable })
     refusedFiles.push(...(yield* stageEmbeddedRepositories(git, root, embedded, env, options?.unreadable)))
     const kept = options?.keepFilesOf

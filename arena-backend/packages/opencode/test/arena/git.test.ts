@@ -517,15 +517,49 @@ describe("ArenaGit", () => {
     }),
   )
 
-  // Root reads every file whatever its mode, and Windows has no mode that refuses the owner.
-  const unreadableTest = process.platform === "win32" || process.getuid?.() === 0 ? it.live.skip : it.live
+  const windows = process.platform === "win32"
+  // Root reads every file whatever its mode.
+  const unreadableTest = process.getuid?.() === 0 ? it.live.skip : it.live
+  // Where the test needs a mode, a symlink or a name that Windows does not have.
+  const unreadableModeTest = windows ? it.live.skip : unreadableTest
+  const windowsTest = windows ? it.live : it.live.skip
   const git = (cwd: string, ...args: string[]) =>
     Effect.promise(() => $`git ${args}`.cwd(cwd).quiet().text()).pipe(Effect.map((text) => text.trim()))
-  /** Take `mode` away for one test. The directory cannot be deleted afterwards without it. */
+  /**
+   * Leave `mode` for one test. The directory cannot be deleted afterwards without the rest. Windows has no
+   * modes, so there everyone is denied reading it: with 0 a folder and all in it, else only its listing.
+   */
   const lock = (target: string, mode: number, restored = 0o755) =>
     Effect.acquireRelease(
-      Effect.promise(() => fs.chmod(target, mode)),
-      () => Effect.promise(() => fs.chmod(target, restored)).pipe(Effect.ignore),
+      Effect.promise(async () => {
+        if (!windows) return fs.chmod(target, mode)
+        const rights = !(await fs.stat(target)).isDirectory() ? "(R)" : mode === 0 ? "(OI)(CI)(F)" : "(RD)"
+        await $`icacls ${target} /deny ${`*S-1-1-0:${rights}`}`.quiet()
+      }),
+      () =>
+        Effect.promise(async () => {
+          if (!windows) return fs.chmod(target, restored)
+          await $`icacls ${target} /remove:d ${"*S-1-1-0"}`.quiet()
+        }).pipe(Effect.ignore),
+    )
+  /** Another program has `target` open and shares it with nobody, until `release` or for `ms`. */
+  const hold = (target: string, ms?: number) =>
+    Effect.acquireRelease(
+      Effect.promise(async () => {
+        const wait = ms === undefined ? "[Console]::In.ReadLine() | Out-Null" : `Start-Sleep -Milliseconds ${ms}`
+        const script = `$h=[IO.File]::Open('${target}','Open','ReadWrite','None'); 'held'; ${wait}; $h.Close()`
+        const program = Bun.spawn(["powershell.exe", "-NoProfile", "-Command", script], {
+          stdin: "pipe",
+          stdout: "pipe",
+        })
+        await program.stdout.getReader().read()
+        const release = async () => {
+          program.stdin.end("\n")
+          await program.exited
+        }
+        return { release }
+      }),
+      ({ release }) => Effect.promise(release).pipe(Effect.ignore),
     )
 
   unreadableTest("saves a result without the files its side made unreadable", () =>
@@ -540,15 +574,16 @@ describe("ArenaGit", () => {
       const baseSHA = yield* git(cwd, "rev-parse", "HEAD")
       yield* write("answer.txt", "contestant answer")
       yield* write("tmp/locked.json", "locked")
-      yield* write("tmp/a 'quoted'\nname.json", "locked")
+      const quoted = windows ? "tmp/a 'quoted' name.json" : "tmp/a 'quoted'\nname.json"
+      yield* write(quoted, "locked")
       yield* write("closed/inside.txt", "inside")
       // Listed, but nothing in it can be opened: Git stops on it as it does on an unreadable file.
       yield* write("listed/inside.txt", "inside")
       yield* lock(path.join(cwd, "tmp/locked.json"), 0)
-      yield* lock(path.join(cwd, "tmp/a 'quoted'\nname.json"), 0)
+      yield* lock(path.join(cwd, quoted), 0)
       yield* lock(path.join(cwd, "nested/locked.txt"), 0)
       yield* lock(path.join(cwd, "closed"), 0)
-      yield* lock(path.join(cwd, "listed"), 0o444)
+      yield* lock(path.join(cwd, "listed"), windows ? 0 : 0o444)
 
       const { logs, layer } = collectLogs()
       const result = yield* finalize({ worktree: cwd, baseSHA, permanentRef: "refs/battles/unreadable/a" }).pipe(
@@ -559,7 +594,8 @@ describe("ArenaGit", () => {
         "A\tanswer.txt\nA\tnested/kept.txt",
       )
       const named = logs.join("\n")
-      for (const name of ["tmp/locked.json", "name.json", "nested/locked.txt", "closed", "listed/inside.txt"]) {
+      const listed = windows ? "listed" : "listed/inside.txt"
+      for (const name of ["tmp/locked.json", "name.json", "nested/locked.txt", "closed", listed]) {
         expect(named).toContain(name)
       }
       // The developer's own checkout is not a contestant's: leaving a file out there would hide it.
@@ -598,7 +634,7 @@ describe("ArenaGit", () => {
       yield* git(candidate.path, "add", "staged.txt")
       for (const file of ["edited.txt", "staged.txt", "untracked.txt", "ignored.txt"]) yield* lock(side(file), 0)
       yield* lock(side("closed"), 0)
-      yield* lock(side("listed"), 0o444)
+      yield* lock(side("listed"), windows ? 0 : 0o444)
       yield* lock(side("searched"), 0o111)
 
       const winner = yield* finalize({
@@ -624,6 +660,30 @@ describe("ArenaGit", () => {
       for (const file of [...tracked, ...untracked]) {
         const content = yield* Effect.promise(() => fs.readFile(developer(file), "utf8"))
         expect([file, content]).toEqual([file, file === "staged.txt" ? "staged\n" : "base\n"])
+      }
+    }),
+  )
+
+  windowsTest("waits for a file another program holds open, and never leaves it out", () =>
+    Effect.gen(function* () {
+      const { path: cwd } = yield* scopedTmpdir({ git: true })
+      const write = (file: string, content: string) => Effect.promise(() => fs.writeFile(path.join(cwd, file), content))
+      yield* write("answer.txt", "answer\n")
+      yield* write("locked.txt", "locked\n")
+      yield* write(".gitignore", ".env\n")
+      yield* write(".env", "SECRET=1\n")
+      yield* lock(path.join(cwd, "locked.txt"), 0)
+      const baseSHA = yield* git(cwd, "rev-parse", "HEAD")
+      const save = (ref: string) => finalize({ worktree: cwd, baseSHA, permanentRef: `refs/battles/${ref}/a` })
+      for (const file of ["answer.txt", ".gitignore"]) {
+        const held = yield* hold(path.join(cwd, file))
+        expect(Exit.isFailure(yield* Effect.exit(save("held")))).toBe(true)
+        yield* Effect.promise(held.release)
+        // Let go while the save runs.
+        yield* hold(path.join(cwd, file), 1_500)
+        const saved = yield* save(`released-${file.replace(".", "")}`)
+        expect(yield* git(cwd, "diff", "--name-only", baseSHA, saved.finalCommit)).toBe(".gitignore\nanswer.txt")
+        expect(saved.leftOutPaths).toEqual(["locked.txt"])
       }
     }),
   )
@@ -1066,8 +1126,10 @@ describe("ArenaGit", () => {
     [".ignore-rules ", ".ignore-rules ", "."],
     // An embedded repository can name a file of the project around it.
     [".ignore-rules", ".ignore-rules", "embedded"],
-  ] as const)
-    unreadableTest(`does not save ignored files when a side locks ${locked} for ${rules} in ${folder}`, () =>
+  ] as const) {
+    // Windows has no such names.
+    const rulesTest = /\n| $/.test(rules) ? unreadableModeTest : unreadableTest
+    rulesTest(`does not save ignored files when a side locks ${locked} for ${rules} in ${folder}`, () =>
       Effect.gen(function* () {
         const { path: cwd } = yield* scopedTmpdir({ git: true })
         if (folder === "embedded") yield* embeddedRepository(cwd, "embedded", { "kept.txt": "kept" })
@@ -1090,8 +1152,9 @@ describe("ArenaGit", () => {
         expect(yield* git(cwd, "ls-tree", "-r", "--name-only", saved.finalCommit)).not.toContain(".env")
       }),
     )
+  }
 
-  unreadableTest("does not save ignored files when the locked rules are named through a link to the project", () =>
+  unreadableModeTest("does not save ignored files when the locked rules are named through a link to the project", () =>
     Effect.gen(function* () {
       const { path: cwd } = yield* scopedTmpdir({ git: true })
       const { path: elsewhere } = yield* scopedTmpdir()
@@ -1112,7 +1175,7 @@ describe("ArenaGit", () => {
     }),
   )
 
-  unreadableTest("does not save ignored files when another ignore file is a link Git does not follow", () =>
+  unreadableModeTest("does not save ignored files when another ignore file is a link Git does not follow", () =>
     Effect.gen(function* () {
       const { path: cwd } = yield* scopedTmpdir({ git: true })
       yield* Effect.promise(async () => {
@@ -1188,7 +1251,7 @@ describe("ArenaGit", () => {
     ["a sync conflict copy", ".env 2"],
     ["a file of the base", "kept.env"],
   ] as const)
-    unreadableTest(`does not save when the rules close before they are asked about ${asked}`, () =>
+    unreadableModeTest(`does not save when the rules close before they are asked about ${asked}`, () =>
       Effect.gen(function* () {
         const { path: cwd } = yield* scopedTmpdir({ git: true })
         const { path: tools } = yield* scopedTmpdir()
@@ -1224,7 +1287,7 @@ describe("ArenaGit", () => {
     ["", ""],
     [", beside a locked file", "locked.txt"],
   ])
-    unreadableTest(`does not save ignored files when the rules close during the save${name}`, () =>
+    unreadableModeTest(`does not save ignored files when the rules close during the save${name}`, () =>
       Effect.gen(function* () {
         const { path: cwd } = yield* scopedTmpdir({ git: true })
         const { path: tools } = yield* scopedTmpdir()
