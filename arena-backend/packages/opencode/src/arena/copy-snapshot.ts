@@ -366,9 +366,10 @@ const OS_METADATA = /(?:^|\/)(?:\.DS_Store|\._[^/]*|Thumbs\.db|desktop\.ini)$/i
 /**
  * Whether a path is operating-system metadata. The file manager rewrites it at any moment, in the
  * checkout and in a contestant's worktree alike, so no check of a pair counts a change to it.
+ * It is never a folder: pass the type where it is known, so a project's own `._cache/` counts.
  */
-export function isOSMetadata(relativePath: string) {
-  return OS_METADATA.test(relativePath)
+export function isOSMetadata(relativePath: string, type?: CopyManifestEntry["type"]) {
+  return type !== "directory" && OS_METADATA.test(relativePath)
 }
 
 /**
@@ -378,11 +379,14 @@ export function isOSMetadata(relativePath: string) {
  * The next sync's plan bins an extra one like any other root the checkout lacks.
  */
 export function ignoredRootsMismatch(listed: readonly string[], manifest: CopyManifest) {
-  const wanted = new Set(manifest.entries.flatMap((entry) => (entry.state === "copied" ? [entry.relativePath] : [])))
+  const copied = manifest.entries.filter((entry) => entry.state === "copied")
+  const wanted = new Set(copied.map((entry) => entry.relativePath))
   const present = new Set(listed)
   return {
     extra: listed.filter((root) => !wanted.has(root) && !isOSMetadata(root)).sort(),
-    missing: [...wanted].filter((root) => !present.has(root) && !isOSMetadata(root)).sort(),
+    missing: copied
+      .flatMap(({ relativePath: root, type }) => (present.has(root) || isOSMetadata(root, type) ? [] : [root]))
+      .sort(),
   }
 }
 
@@ -763,9 +767,13 @@ export async function matchesIgnoredContentSnapshot(input: IgnoredContentMatchIn
     return false
   }
 
-  const roots = (await listIgnoredRoots(canonical)).filter((root) => !isOSMetadata(root))
+  const roots: string[] = []
+  for (const root of await listIgnoredRoots(canonical)) {
+    const stats = isOSMetadata(root) ? await lstat(join(canonical, root)).catch(() => undefined) : undefined
+    if (!isOSMetadata(root) || stats?.isDirectory()) roots.push(root)
+  }
   const nested = await nestedWorktreeRoots(canonical, roots)
-  const recorded = input.manifest.entries.filter((entry) => !isOSMetadata(entry.relativePath))
+  const recorded = input.manifest.entries.filter((entry) => !isOSMetadata(entry.relativePath, entry.type))
   if (roots.length !== recorded.length) return false
   const entries = new Map(recorded.map((entry) => [entry.relativePath, entry]))
   if (entries.size !== roots.length) return false
@@ -1019,7 +1027,7 @@ async function copiedContent(input: CopiedContentFingerprintInput, signal?: Abor
 
   for (const entry of copiedEntries(input.manifest)) {
     signal?.throwIfAborted()
-    if (isOSMetadata(entry.relativePath)) continue
+    if (isOSMetadata(entry.relativePath, entry.type)) continue
     const target = join(targetRoot, entry.relativePath)
     if (!pathInside(targetRoot, target) || target === targetRoot) {
       throw new Error(`Copied-content path escaped the worktree: ${entry.relativePath}`)
@@ -1132,10 +1140,9 @@ async function treeEntries(root: string, signal?: AbortSignal) {
     await Promise.all(
       names.map(async (name) => {
         const child = relativePath ? `${relativePath}/${name}` : name
-        if (isOSMetadata(child)) return
         const path = join(directory, name)
         const stats = await lstat(path, { bigint: true }).catch(unlessGone)
-        if (!stats) return
+        if (!stats || isOSMetadata(child, stats === "unreadable" ? undefined : entryType(stats))) return
         if (stats === "unreadable") {
           entries.set(child, { type: "unreadable", held: "unreadable" })
           return
@@ -1217,7 +1224,7 @@ export async function matchCopiedContent(input: MatchCopiedContentInput): Promis
   const roots = sides.map((side) => resolve(side.targetRoot))
   const clone = input.clone ?? cloneTree
   const trash = input.trash ?? seedTrash(manifest.canonicalRoot)
-  const entries = copiedEntries(manifest).filter((entry) => !isOSMetadata(entry.relativePath))
+  const entries = copiedEntries(manifest).filter((entry) => !isOSMetadata(entry.relativePath, entry.type))
   /** What differs at each root; `among` limits which folders are walked. */
   const omitted = differentlyLeftOut(sides[0].leftOut, sides[1].leftOut)
   const compare = async (among = entries) => {
@@ -1253,10 +1260,16 @@ export async function matchCopiedContent(input: MatchCopiedContentInput): Promis
     const differing = before.differing.get(root)!
     const whole: readonly Differing[] = [{ path: root, types: [entry.type, entry.type] }]
     const inside = differing.some(({ path }) => path === root) ? [] : outermostDiffering(differing)
-    const asSynced = async (index: 0 | 1) => {
-      const record = sides[index].records.get(root)
+    /** Why a side's files could not be replaced, for when the other direction cannot help either. */
+    let refused: unknown
+    const standing = async (index: 0 | 1) => {
       const stats = await lstat(join(roots[index]!, root)).catch(() => undefined)
-      return record !== undefined && stats !== undefined && sameIdentity(identity(stats), record.targetIdentity)
+      return stats && identity(stats)
+    }
+    const synced = sides.map((side) => side.records.get(root)?.targetIdentity)
+    const asSynced = async (index: 0 | 1) => {
+      const [left, now] = [synced[index], await standing(index)]
+      return left !== undefined && now !== undefined && sameIdentity(now, left)
     }
     /**
      * Copies `paths` to the other side, `true` once they are in. All are read before any is
@@ -1312,8 +1325,13 @@ export async function matchCopiedContent(input: MatchCopiedContentInput): Promis
       if (ready.length < moves.length || !(await usable())) return false
       if (entry.type === "symlink" && !(await linkStaysInside(manifest.canonicalRoot, root, join(work, "0"))))
         return false
+      const intact = await asSynced(to)
       signal?.throwIfAborted()
-      await replaceAll(ready)
+      await replaceAll(ready).catch(async (cause: unknown) => {
+        // Moving a path aside and back changes its times, and it is still the copy its sync made.
+        if (intact && !(cause instanceof NotPutBackError)) synced[to] = await standing(to)
+        throw cause
+      })
       return true
     }
     /** Copies the root, or what differs inside it, to the other side. False when `from` cannot give it. */
@@ -1340,7 +1358,16 @@ export async function matchCopiedContent(input: MatchCopiedContentInput): Promis
         if (patched) recopied.set(root, { to, ...(record ? { record } : {}) })
         if (patched) return true
       }
-      if (!(await bring(from, whole, usable))) return false
+      const brought = await bring(from, whole, usable).catch((cause: unknown) => {
+        if (cause instanceof NotPutBackError) throw cause
+        signal?.throwIfAborted()
+        // Refused by the filesystem, as when another program holds the target's file open. What
+        // stood there is back, so the other side may still take its copy from here.
+        if (!(cause instanceof Error && "code" in cause)) throw cause
+        refused ??= cause
+        return false
+      })
+      if (!brought) return false
       // A directory's own watch reports this copy as a write, so the next resync clones it anyway.
       const target = join(roots[to]!, root)
       const record = entry.type === "directory" ? undefined : await slotRootRecord(entry, await lstat(target), target)
@@ -1356,6 +1383,7 @@ export async function matchCopiedContent(input: MatchCopiedContentInput): Promis
       (await copyFrom(0, alikeShort))
     if (!copied) {
       signal?.throwIfAborted()
+      if (refused) throw refused
       throw new Error(
         `Copied content differs between the sides, and neither holds the copy its sync made: ${differing
           .slice(0, 20)
@@ -1966,7 +1994,7 @@ export async function applyIgnoredResync(input: IgnoredResyncApplyInput): Promis
     if (seeded.kind === "left-out") return undefined
     const stats = await lstat(target).catch((cause: unknown) => {
       // Finder can take its own file away again at once, and no check of the worktree counts it.
-      if (isOSMetadata(entry.relativePath)) return unlessRefused(cause)
+      if (isOSMetadata(entry.relativePath, entry.type)) return unlessRefused(cause)
       throw cause
     })
     if (!stats) return undefined

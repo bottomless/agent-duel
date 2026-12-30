@@ -1530,6 +1530,59 @@ describe("Arena ignored content another process is changing", () => {
     expect(await held(b, "dev.log")).toBe("two\n")
   })
 
+  test("evens out the other way when side B's files cannot be replaced", async () => {
+    const { root, manifest, trash, synced } = await pair()
+    const a = await synced("a")
+    const b = await synced("b", async () => {
+      await writeFile(join(root, "dev.log"), "two\n")
+      await writeFile(join(root, "dist", "app.js"), "new\n")
+    })
+    // Nothing from side A can be moved into side B, as when another program holds B's files open.
+    const clone = async (source: string, target: string) => {
+      if (!source.startsWith(a.targetRoot)) await cp(source, target, { recursive: true, preserveTimestamps: true })
+      return "clonefile" as const
+    }
+    const matched = await matchCopiedContent({ manifest, trash, sides: [a, b], clone })
+    expect([...matched.recopied].map(([path, { to }]) => [path, to])).toEqual([
+      ["dev.log", 0],
+      ["dist", 0],
+    ])
+    for (const side of [a, b]) {
+      expect(await held(side, "dev.log")).toBe("two\n")
+      expect(await held(side, "dist/app.js")).toBe("new\n")
+    }
+  })
+
+  test("counts a project's own folder whose name starts like Finder's files", async () => {
+    const root = await repository("._cache/\ndist/\n")
+    for (const folder of ["._cache", "dist/._cache"]) {
+      await mkdir(join(root, folder), { recursive: true })
+      await writeFile(join(root, folder, "state"), "one\n")
+      await writeFile(join(root, folder, "._state"), "finder\n")
+    }
+    const manifest = await createIgnoredContentSnapshot({ canonical: root })
+    const trash = join(await mkdtemp(join(tmpdir(), "arena-pair-trash-")), "trash")
+    const synced = async (name: string) => {
+      const targetRoot = await contestant(name)
+      await copyIgnoredSeed({ targetRoot, manifest, trash })
+      return { targetRoot, records: await recordIgnoredSeed({ targetRoot, manifest }), leftOut: [] }
+    }
+    const [a, b] = [await synced("a"), await synced("b")]
+    for (const folder of ["._cache", "dist/._cache"]) {
+      await writeFile(join(b.targetRoot, folder, "state"), "one\ntwo\n")
+      await writeFile(join(b.targetRoot, folder, "._state"), "browsed\n")
+    }
+    const matched = await matchCopiedContent({ manifest, trash, sides: [a, b] })
+    expect(matched.paths).toEqual(["._cache/state", "dist/._cache/state"])
+    expect(await held(b, "._cache/state")).toBe("one\n")
+    expect(await held(b, "dist/._cache/state")).toBe("one\n")
+    expect(ignoredRootsMismatch(["dist"], manifest).missing).toEqual(["._cache"])
+
+    expect(await matchesIgnoredContentSnapshot({ canonical: root, manifest })).toBe(true)
+    await writeFile(join(root, "._cache", "new"), "new\n")
+    expect(await matchesIgnoredContentSnapshot({ canonical: root, manifest })).toBe(false)
+  })
+
   test("puts back what it replaced in a folder when a later path cannot be moved into place", async () => {
     const { root, manifest, trash, synced } = await pair()
     const a = await synced("a")
