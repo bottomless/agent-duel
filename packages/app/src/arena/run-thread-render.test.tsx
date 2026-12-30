@@ -322,6 +322,26 @@ const OUTPUT_LIMIT_RUN: ArenaRun = {
 const TRIMMED_RUN: ArenaRun = { ...OUTPUT_LIMIT_RUN, activityOmitted: 12 };
 const BLOCKED_RUN: ArenaRun = { ...TRIMMED_RUN, blockedPublishing: "both" };
 
+const FINISHED_RUN = { ...PENDING_REASONING_RUN, runState: "complete" } as const;
+const LIMITED_RUN = { ...FINISHED_RUN, backgroundStopped: true } as const;
+const REPLYING_RUN = { ...PENDING_REASONING_RUN, backgroundStopped: true } as const;
+
+describe("a side the background wait limit stopped", () => {
+  const note = "arena-run-background-stopped";
+
+  it("says its subagents were stopped", () => {
+    const view = render(<ArenaRunThread run={LIMITED_RUN} />);
+    expect(view.getByTestId(note).textContent).toContain("reached the 5-hour limit");
+  });
+
+  it("says nothing while the run works or on a side that ended by itself", () => {
+    const view = render(<ArenaRunThread run={REPLYING_RUN} />);
+    expect(view.queryByTestId(note)).toBeNull();
+    view.rerender(<ArenaRunThread run={FINISHED_RUN} />);
+    expect(view.queryByTestId(note)).toBeNull();
+  });
+});
+
 describe("ArenaRunThread", () => {
   it("renders the Arena publishing notice separately from the agent's answer", () => {
     const view = render(<ArenaRunThread run={BLOCKED_RUN} />);

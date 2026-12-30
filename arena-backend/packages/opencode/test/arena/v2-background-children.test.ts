@@ -42,6 +42,20 @@ const shellCall = (command: string, background = true) =>
     "tool_calls",
   )
 
+const shellCalls = (commands: readonly string[]) =>
+  stream(
+    {
+      role: "assistant",
+      tool_calls: commands.map((command, index) => ({
+        index,
+        id: `call_shell_${index}`,
+        type: "function",
+        function: { name: "shell", arguments: JSON.stringify({ command, background: true }) },
+      })),
+    },
+    "tool_calls",
+  )
+
 const subagentCall = (id = "call_child") =>
   stream(
     {
@@ -71,6 +85,7 @@ describe("Arena background child agents", () => {
   let home: string | undefined
   const previousArena = process.env.OPENCODE_ARENA
   const previousHome = process.env.PASEO_HOME
+  const previousLimit = process.env.OPENCODE_ARENA_CHILD_WAIT_LIMIT_MS
 
   afterEach(async () => {
     if (originalFetch) globalThis.fetch = originalFetch
@@ -85,6 +100,8 @@ describe("Arena background child agents", () => {
     else process.env.OPENCODE_ARENA = previousArena
     if (previousHome === undefined) delete process.env.PASEO_HOME
     else process.env.PASEO_HOME = previousHome
+    if (previousLimit === undefined) delete process.env.OPENCODE_ARENA_CHILD_WAIT_LIMIT_MS
+    else process.env.OPENCODE_ARENA_CHILD_WAIT_LIMIT_MS = previousLimit
     if (home) await rm(home, { recursive: true, force: true })
     home = undefined
   })
@@ -94,10 +111,19 @@ describe("Arena background child agents", () => {
    * The child's model request stays open until `releaseChildren`, so the child is working for as
    * long as a test needs it to be. The parent of `answerAtOnce` starts no child.
    * In worker tests the same gate holds the model response after the shell tool returns.
+   * `waitLimitMs` shortens the background wait limit, and `holdWoken` leaves a parent's answer to its
+   * child's result unfinished. With `commands`, a parent starts those background commands and no child.
    */
   const battle = async (
-    options: { readonly answerAtOnce?: "a" | "b"; readonly manual?: "a" | "b" | "neither" | "both" } = {},
+    options: {
+      readonly answerAtOnce?: "a" | "b"
+      readonly manual?: "a" | "b" | "neither" | "both"
+      readonly waitLimitMs?: number
+      readonly holdWoken?: boolean
+      readonly commands?: readonly string[]
+    } = {},
   ) => {
+    if (options.waitLimitMs) process.env.OPENCODE_ARENA_CHILD_WAIT_LIMIT_MS = String(options.waitLimitMs)
     const [{ Server }, credentials] = await Promise.all([import("@/server/server"), import("@/arena/credentials")])
     home = await mkdtemp(path.join(os.tmpdir(), "agent-duel-v2-children-home-"))
     const directory = await mkdtemp(path.join(home, "workspace-"))
@@ -176,6 +202,11 @@ describe("Arena background child agents", () => {
         ])
         return text(child ? "child finished" : "done")
       }
+      if (options.commands) {
+        const started = messages.includes("call_shell")
+        completions.push({ side, role: started ? "parent-idle" : "parent-start", messages })
+        return started ? text("I started the commands and will report.") : shellCalls(options.commands)
+      }
       if (side === options.answerAtOnce) return text("answered without a child")
       if (messages.includes("Reply while the child works.") && !childResult.test(messages)) {
         completions.push({ side, role: "parent-reply", messages })
@@ -183,6 +214,11 @@ describe("Arena background child agents", () => {
       }
       if (childResult.test(messages)) {
         completions.push({ side, role: "parent-woken", messages })
+        if (options.holdWoken) {
+          await new Promise((_, reject) =>
+            init?.signal?.addEventListener("abort", () => reject(init.signal?.reason)),
+          )
+        }
         return text("final answer after the child")
       }
       if (messages.includes("call_child")) {
@@ -239,8 +275,20 @@ describe("Arena background child agents", () => {
         runState: string
         worktreeActive: boolean
         error?: string
+        selectable: boolean
+        canAcceptFailed: boolean
+        backgroundStopped?: true
       }[]
-      turn?: { id: string; state: string; canVote?: boolean }
+      turn?: {
+        id: string
+        state: string
+        canVote?: boolean
+        canTie?: boolean
+        canRetry?: boolean
+        appliedSide?: string
+        voteDiscardedReason?: string
+        decisionRevision?: number
+      }
       environment?: { warmPair?: { state: string } }
     }
     const snapshot = async () => (await (await call(`/arena/sessions/${source.id}`)).json()) as Snapshot
@@ -260,7 +308,19 @@ describe("Arena background child agents", () => {
       return JSON.stringify(((await exported.json()) as { data?: { messages?: readonly unknown[] } }).data?.messages)
     }
     const running = () => completions.filter((completion) => completion.role === "child").length
-    return { call, completions, exportedMessages, releaseChildren, running, snapshot, until }
+    /** Both parents ended their response, so a child's result starts a new run instead of joining this one. */
+    const parentsIdle = async () => {
+      const deadline = Date.now() + 30_000
+      while (Date.now() < deadline) {
+        const { data } = (await (await call("/api/session/active")).json()) as { data: Record<string, unknown> }
+        const sessions = (await snapshot()).runs?.map((run) => run.sessionID) ?? []
+        const answered = completions.filter((completion) => completion.role === "parent-idle").length === 2
+        if (answered && sessions.length === 2 && sessions.every((id) => !(id in data))) return
+        await Bun.sleep(50)
+      }
+      throw new Error("Timed out waiting for both parents to go idle")
+    }
+    return { call, completions, directory, exportedMessages, parentsIdle, releaseChildren, running, snapshot, until }
   }
 
   // docs/arena.md documents that a shell child can survive Stop. Characterize that
@@ -407,6 +467,157 @@ describe("Arena background child agents", () => {
     const done = await until((current) => current.turn?.state === "awaiting_vote", "the vote")
     for (const run of done.runs ?? []) expect(run.runState).toBe("complete")
     expect(completions.filter((completion) => completion.role === "parent-woken").length).toBe(2)
+  }, 60_000)
+
+  test("both sides reach the background wait limit and the voter can still choose", async () => {
+    const { call, completions, exportedMessages, until } = await battle({ waitLimitMs: 2_000 })
+    const done = await until((current) => current.turn?.state === "awaiting_vote", "the vote")
+    expect(done.turn).toMatchObject({ canVote: true, canTie: true, canRetry: false })
+    expect(done.runs?.length).toBe(2)
+    for (const run of done.runs ?? []) {
+      expect(run).toMatchObject({
+        runState: "complete",
+        selectable: true,
+        backgroundStopped: true,
+        canAcceptFailed: false,
+      })
+      expect(run.error).toBeUndefined()
+      expect(occurrences(await exportedMessages(run.sessionID), 'state=\\"cancelled\\"')).toBe(1)
+    }
+    // The cancelled children wake no parent, so nothing more is paid for after the limit.
+    expect(completions.filter((completion) => completion.role === "parent-woken")).toEqual([])
+
+    const voted = await call(`/arena/turns/${done.turn?.id}/vote`, {
+      method: "POST",
+      body: JSON.stringify({ vote: "b" }),
+    })
+    expect(voted.status).toBe(200)
+    await voted.text()
+    const resolved = await until((current) => current.turn?.state === "complete", "the vote to complete")
+    expect(resolved.turn?.appliedSide).toBe("b")
+    // A vote against a failed side carries `contestant_failed` and does not count; this one counts.
+    expect(resolved.turn?.voteDiscardedReason).toBeUndefined()
+  }, 60_000)
+
+  test.skipIf(process.platform === "win32")(
+    "the background wait limit stops commands before the save and keeps servers",
+    async () => {
+      const { call, completions, directory, until } = await battle({
+        waitLimitMs: 3_000,
+        commands: [
+          "echo $$ > command-pid; while true; do echo tick >> ticks.txt; sleep 0.1; done",
+          `echo $$ > server-pid; exec '${process.execPath}' -e 'Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: () => new Response("ok") })'`,
+        ],
+      })
+      const pids: number[] = []
+      const alive = (pid: number) => {
+        try {
+          process.kill(pid, 0)
+          return true
+        } catch {
+          return false
+        }
+      }
+      try {
+        const limited = await until((current) => current.turn?.state === "awaiting_vote", "the vote")
+        const roots = [
+          ...new Bun.Glob("workspace-*/.agent-duel/worktrees/*/generation-1-*/command-pid").scanSync({
+            cwd: home!,
+            absolute: true,
+          }),
+        ]
+          .map((file) => path.dirname(file))
+          .sort()
+        expect(roots.map((root) => path.basename(root))).toEqual(["generation-1-a", "generation-1-b"])
+        const pid = (root: string, name: string) => Number(readFileSync(path.join(root, name), "utf8"))
+        pids.push(...roots.flatMap((root) => [pid(root, "command-pid"), pid(root, "server-pid")]))
+        expect(limited.runs?.map((run) => [run.runState, run.backgroundStopped])).toEqual([
+          ["complete", true],
+          ["complete", true],
+        ])
+        // The voter previews the server, and nothing changes the worktree under it any more.
+        expect(pids.map(alive)).toEqual([false, true, false, true])
+        const ticks = (root: string) => readFileSync(path.join(root, "ticks.txt"), "utf8")
+        const saved = roots.map(ticks)
+        await Bun.sleep(500)
+        expect(roots.map(ticks)).toEqual(saved)
+
+        const replied = await call(`/arena/turns/${limited.turn?.id}/reply`, {
+          method: "POST",
+          body: JSON.stringify({ prompt: "Go on without the command.", target: "b" }),
+        })
+        expect(replied.status).toBe(200)
+        await replied.text()
+        const reply = () => completions.find((item) => item.messages.includes("Go on without the command."))
+        const answered = await until((current) => !!reply() && current.turn?.state === "awaiting_vote", "the reply's answer")
+        // The model reads that its command was cancelled, and nothing about the server.
+        expect(occurrences(reply()!.messages, '<background-result kind=\\"shell\\"')).toBe(1)
+        expect(reply()!.messages).toContain('state=\\"cancelled\\"')
+
+        const voted = await call(`/arena/turns/${limited.turn?.id}/vote`, {
+          method: "POST",
+          body: JSON.stringify({
+            vote: "b",
+            context: { revision: answered.turn?.decisionRevision ?? 0, early: false },
+          }),
+        })
+        expect(voted.status).toBe(200)
+        await voted.text()
+        await until((current) => current.turn?.state === "complete", "the vote to complete")
+        expect(readFileSync(path.join(directory, "ticks.txt"), "utf8")).toBe(saved[1]!)
+      } finally {
+        for (const pid of pids) if (alive(pid)) process.kill(pid)
+      }
+    },
+    60_000,
+  )
+
+  test("a reply continues a side the background wait limit stopped", async () => {
+    const { call, completions, until } = await battle({ answerAtOnce: "a", waitLimitMs: 2_000 })
+    const limited = await until((current) => current.turn?.state === "awaiting_vote", "the vote")
+    expect(limited.runs?.map((run) => [run.side, run.runState, run.backgroundStopped])).toEqual([
+      ["a", "complete", undefined],
+      ["b", "complete", true],
+    ])
+    const replied = await call(`/arena/turns/${limited.turn?.id}/reply`, {
+      method: "POST",
+      body: JSON.stringify({ prompt: "Go on without the child.", target: "b" }),
+    })
+    expect(replied.status).toBe(200)
+    await replied.text()
+    const done = await until(
+      (current) =>
+        current.turn?.state === "awaiting_vote" &&
+        completions.some((completion) => completion.role === "parent-woken"),
+      "the reply's answer",
+    )
+    const continued = done.runs?.find((run) => run.side === "b")
+    expect(continued).toMatchObject({ runState: "complete", selectable: true })
+    expect(continued?.backgroundStopped).toBeUndefined()
+    // The model reads that its child was cancelled.
+    const woken = completions.find((completion) => completion.role === "parent-woken")
+    expect(woken?.messages).toContain('state=\\"cancelled\\"')
+  }, 60_000)
+
+  test("the background wait limit keeps the work of a main agent it cuts off mid-answer", async () => {
+    const { completions, parentsIdle, releaseChildren, running, until } = await battle({
+      waitLimitMs: 6_000,
+      holdWoken: true,
+    })
+    await until(() => running() === 2, "both children to start")
+    // A result that arrives before its parent ends joins the first run, and the wait never starts.
+    await parentsIdle()
+    releaseChildren()
+    await until(
+      () => completions.filter((completion) => completion.role === "parent-woken").length === 2,
+      "both parents to work on their child's result",
+    )
+    const done = await until((current) => current.turn?.state === "awaiting_vote", "the vote")
+    expect(done.turn).toMatchObject({ canVote: true, canTie: true })
+    for (const run of done.runs ?? []) {
+      expect(run).toMatchObject({ runState: "complete", selectable: true, backgroundStopped: true })
+      expect(run.error).toBeUndefined()
+    }
   }, 60_000)
 
   test("Stop cancels the children without waking the parents", async () => {

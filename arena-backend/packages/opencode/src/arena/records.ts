@@ -601,6 +601,8 @@ export type UnsentPrompt = {
 
 export type RunDocument = {
   spendingEnded?: boolean
+  /** The background wait limit stopped this run's subagents and commands; its work until then is its result. */
+  backgroundStopped?: boolean
   readonly _id: Identifier
   readonly turnID: Identifier
   readonly side: Side
@@ -1131,6 +1133,8 @@ export type BattleSideMetrics = {
   readonly finishReason?: string
   readonly runState: RunDocument["runState"]
   readonly runErrored: boolean
+  /** The background wait limit ended the side, so its `durationMs` is the limit's, not its own finish. */
+  readonly backgroundStopped?: boolean
   /**
    * Time worked across the run's requests, follow-ups and retries included, without the time it
    * waited for the user; see `RunDocument`. Absent on runs before `RunDocument.telemetryVersion` 2,

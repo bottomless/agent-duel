@@ -160,14 +160,15 @@ export function awaitedShells(
   })
 }
 
-/** Shell jobs are keyed by shell ID, unlike subagent jobs keyed by session ID. */
-export function cancelSessionShells(sessionID: string) {
+/** Shell jobs are keyed by shell ID, unlike subagent jobs keyed by session ID. `keep` spares a command by its process. */
+export function cancelSessionShells(sessionID: string, keep?: (pid: number) => Effect.Effect<boolean>) {
   return Effect.gen(function* () {
     const shell = yield* Shell.Service
     const jobs = yield* Job.Service
     const running = yield* shell.list()
     for (const info of running) {
       if (info.metadata.sessionID !== sessionID) continue
+      if (keep && info.pid !== undefined && (yield* keep(info.pid))) continue
       yield* jobs.cancel(info.id)
       yield* shell.remove(info.id).pipe(Effect.catchTag("Shell.NotFoundError", () => Effect.void))
     }

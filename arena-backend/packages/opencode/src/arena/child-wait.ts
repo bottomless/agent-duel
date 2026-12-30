@@ -3,6 +3,9 @@ import { Clock, Duration, Effect, Exit } from "effect"
 /** A last resort for a hung background child, not an ordinary execution deadline. */
 export const CHILD_WAIT_TIMEOUT_MS = 5 * 60 * 60_000
 
+/** The limit in force. Tests shorten it via env. */
+const childWaitLimitMs = () => Number(process.env.OPENCODE_ARENA_CHILD_WAIT_LIMIT_MS) || CHILD_WAIT_TIMEOUT_MS
+
 /** How often the limit asks whether the side is paused; an interval counts whole, or not at all. */
 export const CHILD_WAIT_CHECK_MS = 5_000
 
@@ -13,7 +16,7 @@ export const CHILD_WAIT_CHECK_MS = 5_000
  */
 export const CHILD_WAIT_PAUSE_HOLD_MS = 60_000
 
-/** The run's background agents and commands were cancelled; its Retry tells the model so. */
+/** The run's background agents and commands were cancelled. The side keeps its work as a result to vote on. */
 export class ChildWaitLimitError extends Error {
   constructor(readonly limitMs: number) {
     super(
@@ -39,7 +42,7 @@ export function withChildWaitLimit<A, E, R, E2, R2, R3>(
     readonly paused?: Effect.Effect<boolean, never, R3>
   },
 ) {
-  const limitMs = options.limitMs ?? CHILD_WAIT_TIMEOUT_MS
+  const limitMs = options.limitMs ?? childWaitLimitMs()
   const expiry = Effect.gen(function* () {
     let counted = 0
     let last = yield* Clock.currentTimeMillis
@@ -66,7 +69,7 @@ export function withChildWaitLimit<A, E, R, E2, R2, R3>(
         Effect.logWarning("Arena could not cancel timed-out child agents", { runID: options.runID, cause }),
       ),
     )
-    // Return a failed prompt exit so normal side finalization stores the reason.
+    // Side finalization recognizes this exit and settles the side as complete, with `backgroundStopped`.
     return Exit.fail(reason) as Exit.Exit<A, Error>
   })
 }

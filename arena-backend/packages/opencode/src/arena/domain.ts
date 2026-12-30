@@ -308,8 +308,9 @@ export const INTERRUPTED_RUN_MESSAGE = "Interrupted when Agent Duel closed"
 /**
  * What ended a failed run, recorded when it settles (`RunDocument.failure`). A content filter is
  * never retried: the same request is blocked again. Only `model` counts toward
- * `MAX_MANUAL_RUN_RETRIES`. `background_wait` is the engine's wait limit stopping the run's
- * background agents and commands; its Retry tells the model they stopped.
+ * `MAX_MANUAL_RUN_RETRIES`. `background_wait` is only on runs from before the wait limit left a
+ * result to vote on (`RunDocument.backgroundStopped`); its Retry tells the model that its background
+ * agents and commands stopped.
  */
 export type RunFailure = "content_filter" | "model" | "external" | "background_wait"
 

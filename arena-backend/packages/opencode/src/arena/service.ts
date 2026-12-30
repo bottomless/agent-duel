@@ -1686,9 +1686,6 @@ function settledFailure(
   promptExit: Exit.Exit<SessionV1.WithParts | void, unknown>,
   error: AssistantError | undefined,
 ): RunFailure {
-  if (Exit.isFailure(promptExit) && Cause.squash(promptExit.cause) instanceof ChildWaitLimitError) {
-    return "background_wait"
-  }
   if (!error) return "external"
   if (error.name === "ContentFilterError") return "content_filter"
   if (SessionRetry.retryable(error, "arena") !== undefined) return "external"
@@ -1699,6 +1696,11 @@ function settledFailure(
     return "external"
   }
   return "model"
+}
+
+/** Whether the background wait limit ended this prompt (`withChildWaitLimit`). */
+function reachedChildWaitLimit(promptExit: Exit.Exit<SessionV1.WithParts | void, unknown>) {
+  return Exit.isFailure(promptExit) && Cause.squash(promptExit.cause) instanceof ChildWaitLimitError
 }
 
 /** Whether a contestant prompt ended in a failure of its own: an error or defect, or an errored answer. */
@@ -5398,7 +5400,11 @@ export const layer: Layer.Layer<
         // A declined run ended on the user's answer rather than on its own state, so the checks
         // that a stopped run skips are skipped for it too — including the interrupt Core ends the
         // prompt with, which lands in the failure check below and would otherwise be the error.
-        const settled = stopped || declined || stored?.spendingEnded === true
+        // The wait limit cancels the run's background work, and its main agent if that was working, so
+        // the side has no clean end either. What it did until then is a result the voter can choose.
+        const backgroundStopped =
+          !stopped && (reachedChildWaitLimit(promptExit) || stored?.backgroundStopped === true)
+        const settled = stopped || declined || stored?.spendingEnded === true || backgroundStopped
         const unsettled: string[] = []
         if (!settled && !assistant) unsettled.push("Contestant prompt did not return a terminal assistant message")
         if (!settled && assistant && (!assistant.time.completed || (!assistant.finish && !assistant.error))) {
@@ -5463,6 +5469,7 @@ export const layer: Layer.Layer<
             ...(assistant ? { terminalAssistantMessageID: assistant.id } : {}),
             ...(runError ? { error: runError } : {}),
             ...(failure ? { failure } : {}),
+            ...(backgroundStopped ? { backgroundStopped } : {}),
             completedAt,
           }),
         )
@@ -5802,6 +5809,24 @@ export const layer: Layer.Layer<
       )
     })
 
+    /** Tells a side's servers, which stay for Preview, from its other commands. */
+    const serverCheck = () => {
+      // A server keeps listening, so a command found listening stays a server; any other is checked again.
+      const servers = new Map<number, { readonly server: boolean; readonly at: number }>()
+      return (pid: number) =>
+        Effect.gen(function* () {
+          const now = Date.now()
+          const known = servers.get(pid)
+          if (known && (known.server || now - known.at < SERVER_CHECK_INTERVAL_MS)) return known.server
+          const listeners = yield* Effect.tryPromise(
+            async () => (await sharedProcessTable(now).listenersForCommand?.(pid)) ?? [],
+          ).pipe(Effect.catch(() => Effect.succeed([])))
+          const server = listeners.length > 0
+          servers.set(pid, { server, at: now })
+          return server
+        })
+    }
+
     /**
      * Core's parent run ends when the parent ends its response, and each child result wakes it again
      * in a run nothing waits for. The contestant ends when the last of those runs ends, no child
@@ -5827,21 +5852,8 @@ export const layer: Layer.Layer<
       store: Store,
       run: SideRuntime,
       result: Exit.Exit<Effect.Success<ReturnType<typeof prompts.join>>, Error>,
+      isServer: ReturnType<typeof serverCheck>,
     ) {
-      // A server keeps listening, so a command found listening stays a server; any other is checked again.
-      const servers = new Map<number, { readonly server: boolean; readonly at: number }>()
-      const isServer = (pid: number) =>
-        Effect.gen(function* () {
-          const now = Date.now()
-          const known = servers.get(pid)
-          if (known && (known.server || now - known.at < SERVER_CHECK_INTERVAL_MS)) return known.server
-          const listeners = yield* Effect.tryPromise(
-            async () => (await sharedProcessTable(now).listenersForCommand?.(pid)) ?? [],
-          ).pipe(Effect.catch(() => Effect.succeed([])))
-          const server = listeners.length > 0
-          servers.set(pid, { server, at: now })
-          return server
-        })
       let latest = result
       let waited = false
       while (true) {
@@ -6201,14 +6213,15 @@ export const layer: Layer.Layer<
           : dispatch(prompt ? (prompt.command ? compact : send(prompt)) : continueSide(run, stoppedShellIDs)),
       )
       const triedSteers = new Set<string>()
+      const isServer = serverCheck()
       while (true) {
         const steer = interruptingSteers.get(run.runID)
         if (!steer || promptBlocked(result)) {
           // A read that fails here leaves the turn to close, and finalization checks every session.
           const answered = result
-          result = yield* withChildWaitLimit(awaitChildren(store, run, answered), {
+          result = yield* withChildWaitLimit(awaitChildren(store, run, answered, isServer), {
             runID: run.runID,
-            cancel: cancelRun(run.worktree.directory, run.sessionID),
+            cancel: cancelAtWaitLimit(run, isServer),
             paused: waitsOutsideModel(run),
           }).pipe(
             Effect.catch((cause) =>
@@ -6483,8 +6496,9 @@ export const layer: Layer.Layer<
       // history in step. A step that failed without a retry delivered its queue when it failed
       // (`keepFailedSteers`). A failure that never reached the retry decision keeps its queue for
       // Retry, unless the battle halted: it then has no Retry, also when it failed before the stop.
-      // A declined run finishes like a successful run, so its queue goes with its history too.
-      if (stopped || halted || declined || Exit.isSuccess(promptExit)) {
+      // A declined run finishes like a successful run, so its queue goes with its history too, and so
+      // does one the background wait limit ended.
+      if (stopped || halted || declined || reachedChildWaitLimit(promptExit) || Exit.isSuccess(promptExit)) {
         yield* inDirectory(run.worktree.directory, sessions.deliverPending(run.sessionID)).pipe(
           Effect.catchCause((cause) =>
             Effect.logWarning("Arena could not keep a contestant's queued steers", {
@@ -6581,6 +6595,38 @@ export const layer: Layer.Layer<
       // resume) is a new request. Cleared here, not before the next loop: by then the steer's own
       // prompt may already be running and have decided on a retry of its own.
       for (const id of [sessionID, ...children]) forgetScheduledRetry(id)
+    })
+
+    /**
+     * The background wait limit ends the side's commands with its agents, before its work is saved: a
+     * command left running would go on to change the worktree the voter previews, and a vote applies the
+     * saved work without that change. The turn closes last, so the contestant reads which commands were
+     * cancelled if a reply continues it. Held results wake nobody meanwhile.
+     */
+    const cancelAtWaitLimit = Effect.fn("Arena.cancelAtWaitLimit")(function* (
+      run: SideRuntime,
+      isServer: ReturnType<typeof serverCheck>,
+    ) {
+      const directory = run.worktree.directory
+      yield* Effect.gen(function* () {
+        const ids = [run.sessionID, ...(yield* descendants(run.sessionID))]
+        yield* prompts.holdChildResults(ids)
+        yield* Effect.forEach(ids, (id) => prompts.cancel(id, { shells: true, keepShell: isServer }), {
+          discard: true,
+        })
+        const deadline = Date.now() + CHILD_SETTLE_TIMEOUT_MS
+        while (Date.now() < deadline) {
+          const shells = yield* prompts.pendingShells(run.sessionID)
+          if ((yield* awaitedShells(shells, Date.now(), isServer)) === 0) return
+          yield* Effect.sleep(CHILD_POLL_INTERVAL)
+        }
+      }).pipe(
+        (work) => inDirectory(directory, work),
+        Effect.catch((cause) =>
+          Effect.logWarning("Arena could not stop a contestant's background commands", { runID: run.runID, cause }),
+        ),
+      )
+      yield* cancelRun(directory, run.sessionID)
     })
 
     const cancelUntilSettled = Effect.fn("Arena.cancelUntilSettled")(function* (
@@ -9414,6 +9460,8 @@ export const layer: Layer.Layer<
         store.updateRun(run._id, {
           manualRetries: (run.manualRetries ?? 0) + 1,
           ...(modelRetry ? { modelRetries: (run.modelRetries ?? 0) + 1 } : {}),
+          // Saving again runs no model, so the result is still the one the wait limit cut off.
+          ...(action === "save" && run.backgroundStopped ? { backgroundStopped: true } : {}),
         }),
       )
     })
