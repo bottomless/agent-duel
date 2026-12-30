@@ -2354,6 +2354,14 @@ A safety snapshot alone cannot tell which changes happened later. If the apply r
 or restoring a path could overwrite later work, leave the checkout and remaining refs untouched.
 This includes ignored files on disk and files whose only copy is staged.
 
+A contestant starts with a copy of the developer's ignored files, so a winner that stops ignoring
+`.env` has that copy in its result, and the developer's own, in no snapshot, would read as a file the
+winner adds. The apply does not write over such a file (`occupiedPaths`). It leaves the path out of
+what it writes, and the index still follows the winner. The record names the paths left out, so a
+restore neither removes such a file nor stops because its content on disk changed since. Where leaving
+a path out is not enough, an ignored file where the result needs a folder or a folder of them where it
+has a file, the apply stops before it writes anything (`write_over_ignored_files`).
+
 The checkout branch and the switch target are never in the locked set,
 which is what lets the checkout be written while the locks are held. A promotion that stops for any
 other reason offers an agent too, with the reason in its prompt.
