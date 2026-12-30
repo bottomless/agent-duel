@@ -1112,6 +1112,45 @@ describe("ArenaGit", () => {
     }),
   )
 
+  unreadableTest("does not save ignored files when another ignore file is a link Git does not follow", () =>
+    Effect.gen(function* () {
+      const { path: cwd } = yield* scopedTmpdir({ git: true })
+      yield* Effect.promise(async () => {
+        await fs.mkdir(path.join(cwd, "sub"))
+        // Git warns in the order the system lists the folders, so with several one comes before `sub`.
+        for (const folder of ["a", "b", "c", "d", "e", "f", "g", "h"]) {
+          await fs.mkdir(path.join(cwd, folder))
+          await fs.symlink(".gitignore", path.join(cwd, folder, ".gitignore"))
+          await fs.writeFile(path.join(cwd, folder, "file.txt"), "file\n")
+        }
+        await fs.writeFile(path.join(cwd, "sub/.gitignore"), ".env\n")
+        await $`git add sub && git commit -qm rules`.cwd(cwd).quiet()
+        await fs.writeFile(path.join(cwd, "sub/.env"), "SECRET=1\n")
+      })
+      yield* lock(path.join(cwd, "sub/.gitignore"), 0)
+      const baseSHA = yield* git(cwd, "rev-parse", "HEAD")
+      const saved = yield* Effect.exit(finalize({ worktree: cwd, baseSHA, permanentRef: "refs/battles/two-rules/a" }))
+      if (Exit.isSuccess(saved)) throw new Error("The save should have been refused")
+      expect((Cause.squash(saved.cause) as OperationError).operation).toBe("read_ignore_rules")
+    }),
+  )
+
+  unreadableTest("leaves copies of ignored files out when some originals cannot be read", () =>
+    Effect.gen(function* () {
+      const { path: cwd } = yield* scopedTmpdir({ git: true })
+      const write = (file: string, content: string) => Effect.promise(() => fs.writeFile(path.join(cwd, file), content))
+      yield* write(".gitignore", ".env\nlocked.key\n")
+      for (const file of [".env", ".env 2", "locked.key", "locked 2.key"]) yield* write(file, "SECRET=1\n")
+      yield* write("report", "aaaa\n")
+      yield* write("report 2", "bbbb\n")
+      for (const file of ["report", "locked.key"]) yield* lock(path.join(cwd, file), 0)
+      const baseSHA = yield* git(cwd, "rev-parse", "HEAD")
+      const saved = yield* finalize({ worktree: cwd, baseSHA, permanentRef: "refs/battles/unread-copies/a" })
+      expect(yield* git(cwd, "diff", "--name-only", baseSHA, saved.finalCommit)).toBe(".gitignore\nreport 2")
+      expect(saved.leftOutPaths).toEqual(["report"])
+    }),
+  )
+
   unreadableTest("saves when a side locks attributes, which Git reports as it does ignore rules", () =>
     Effect.gen(function* () {
       const { path: cwd } = yield* scopedTmpdir({ git: true })

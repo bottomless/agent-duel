@@ -3410,9 +3410,13 @@ const excludeSyncConflictCopies = Effect.fnUntraced(function* (
 })
 
 const REFUSED_READ = /(?:Permission denied|Operation not permitted)$/m
+// Git prints a line break in a name as it is, so a name can span lines but not the start of another message.
+const PRINTED_NAME = String.raw`((?:(?!\n(?:warning|error|fatal): )[\s\S])*?)`
 // A folder Git could not list, or a tracked file in a folder it could not enter. It goes on after both.
-const PASSED_OVER =
-  /^(?:warning: could not open directory '(.*)'|(?!warning: )(.*)): (?:Permission denied|Operation not permitted)$/gm
+const PASSED_OVER = new RegExp(
+  `^(?:warning: could not open directory '${PRINTED_NAME}'|(?!warning: )(.*)): (?:Permission denied|Operation not permitted)$`,
+  "gm",
+)
 
 const passedOverPaths = (stderr: string) =>
   Array.from(stderr.matchAll(PASSED_OVER), (match) => match[1] ?? match[2]!)
@@ -3429,8 +3433,10 @@ const onDisk = (files: readonly string[]) =>
     ),
   )
 
-// Git prints a line break in the name as it is.
-const UNREADABLE_RULES = /^warning: unable to access '([\s\S]*?)': (?:Permission denied|Operation not permitted)$/gm
+const UNREADABLE_RULES = new RegExp(
+  `^warning: unable to access '${PRINTED_NAME}': (?:Permission denied|Operation not permitted)$`,
+  "gm",
+)
 
 /** The path with its links resolved, as far as the system lets this process look. */
 const resolvedPath = (file: string): Promise<string> =>
