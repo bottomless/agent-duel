@@ -117,8 +117,11 @@ export interface CaptureIdentity {
   readonly turnID: string
   readonly chatID: string
   readonly projectID: string
-  /** `inputs`, `environment` (per turn) and `reads` (per side) go only to a control plane whose policy names their format. */
-  readonly kind: "base" | "side" | "inputs" | "reads" | "repo" | "environment"
+  /**
+   * `inputs`, `environment`, `services` (per turn) and `reads` (per side) go only to a control plane
+   * whose policy names their format.
+   */
+  readonly kind: "base" | "side" | "inputs" | "reads" | "repo" | "environment" | "services"
   readonly side?: "a" | "b"
   readonly formatVersion: number
   readonly baseTree: string

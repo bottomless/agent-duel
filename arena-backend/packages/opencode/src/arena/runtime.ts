@@ -176,7 +176,10 @@ async function openLocalStore() {
       jobs: local.snapshotJobs,
       wake,
       inputRoots: inputRootsFor,
+      servicesAccepted: () => collector?.acceptsServices() ?? false,
     })
+    // Not awaited: Docker can be slow to answer, and nothing here depends on it.
+    void inputs.resumeServices()
   } else inputs = undefined
   if (credentials?.mode === "hosted") {
     const accountID = credentials.researchAccountID

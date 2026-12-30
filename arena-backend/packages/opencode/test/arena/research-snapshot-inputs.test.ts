@@ -337,13 +337,18 @@ describe("staged inputs", () => {
       ],
     }
     expect(environment.envFiles).toEqual([dotenv, { path: "node_modules/pkg/.ENV.local", variables: ["INNER"] }])
+    // No value leaves the machine, also one that points at it: only names and what a URL connects to.
+    const text = gunzipSync(await readFile(machine.path)).toString()
+    expect(text).not.toMatch(/secret-|not_a_key|sslmode/)
     expect(environment.locale.timeZone).toBe(Intl.DateTimeFormat().resolvedOptions().timeZone)
     expect(environment.shell.variables).toContain("PATH")
     expect(environment.services).toBeDefined()
     expect(environment.os.platform).toBe(process.platform)
     expect(environment.processor.logicalCores).toBeGreaterThan(0)
     expect(environment.tools.git).toMatch(/^\d+\.\d+/)
-    expect(JSON.stringify(environment)).not.toContain("secret-")
+    // Nothing else leaves: not the token, the remote URL, or a value in another file.
+    const withoutLocal = JSON.stringify({ ...environment, envFiles: environment.envFiles.map(({ local: _local, ...file }: { local?: unknown }) => file) })
+    expect(withoutLocal).not.toContain("secret-")
     // A path the control plane denies loses even its dotenv names.
     const denied = await exportEnvironment({
       source: environmentSource(directory, "turn-1"),
@@ -769,12 +774,54 @@ describe("external reads", () => {
 
 describe("machine record", () => {
   test("reads where a URL points without its user, password, host or path", () => {
-    expect(connection("A", "mongodb://u:p@127.0.0.1:27018,other.example.com:27019/db")).toEqual({ variable: "A", scheme: "mongodb", local: true, port: 27018 })
+    expect(connection("A", "mongodb://u:p@127.0.0.1:27018,other.example.com:27019/db")).toEqual({ variable: "A", scheme: "mongodb", local: false, port: 27018 })
     expect(connection("B", "redis://[::1]:6380")).toEqual({ variable: "B", scheme: "redis", local: true, port: 6380 })
     expect(connection("C", "mongodb+srv://cluster0.example.net/app")).toEqual({ variable: "C", scheme: "mongodb+srv", local: false })
     expect(connection("D", "http://host.docker.internal:8080/x")).toEqual({ variable: "D", scheme: "http", local: true, port: 8080 })
     expect(connection("E", "localhost:5432")).toBeUndefined()
     expect(connection("F", "C:\\Users\\x")).toBeUndefined()
+  })
+
+  test("records every dotenv name a project uses, and reads past a value it cannot parse but stops at a line that is no assignment", async () => {
+    const dir = await tmpdir()
+    const files: Record<string, string> = {
+      "prod.env": "API_KEY=one\n",
+      ".dev.vars": "CF_TOKEN=two\n",
+      ".flaskenv": "FLASK_APP=app\n",
+      "config.env.txt": "NOT_DOTENV=1\n",
+      "app/.env": [
+        "DATABASE=Server=localhost;Database=shop",
+        "REDIS_URL=redis://localhost:6379",
+        "COMMAND=$(cat secret)",
+        "QUOTED='a' trailing",
+        "JWT_SECRET=example",
+        "",
+      ].join("\n"),
+      // A heredoc's body, and a key pasted without quotes, have lines that look like assignments.
+      ".envrc": ["export HELLO=ok", "cat <<'KEYFILE'", "-----BEGIN SAMPLE-----", "U3ludGhldGljS2V5MTIzNA==", "-----END SAMPLE-----", "KEYFILE", "export WORLD=ok", ""].join("\n"),
+      "keys/.env": ["FIRST=1", "-----BEGIN SAMPLE-----", "U3ludGhldGljS2V5MTIzNA==", "AAAA=", "-----END SAMPLE-----", "LAST=2", ""].join("\n"),
+      "worker/.env": ["FIRST=1", "SCRIPT=one \\", "HIDDEN=2", ""].join("\n"),
+    }
+    for (const [file, text] of Object.entries(files)) {
+      await mkdir(path.dirname(path.join(dir.path, file)), { recursive: true })
+      await writeFile(path.join(dir.path, file), text)
+    }
+    const record = await captureEnvironment(dir.path, Object.keys(files), () => false)
+    expect(record.envFiles).toEqual([
+      { path: ".dev.vars", variables: ["CF_TOKEN"] },
+      { path: ".envrc", variables: ["HELLO"], partial: true },
+      { path: ".flaskenv", variables: ["FLASK_APP"] },
+      {
+        path: "app/.env",
+        variables: ["COMMAND", "DATABASE", "JWT_SECRET", "QUOTED", "REDIS_URL"],
+        connections: [{ variable: "REDIS_URL", scheme: "redis", local: true, port: 6379 }],
+        partial: true,
+      },
+      { path: "keys/.env", variables: ["FIRST"], partial: true },
+      { path: "prod.env", variables: ["API_KEY"] },
+      // A continuation's next line can look like an assignment, so reading stops there.
+      { path: "worker/.env", variables: ["FIRST", "SCRIPT"], partial: true },
+    ])
   })
 
   test("names the agents' variables but never Agent Duel's own credentials", async () => {
@@ -794,6 +841,44 @@ describe("machine record", () => {
       if (before.url === undefined) delete process.env.AGENT_DUEL_TEST_DATABASE_URL
       else process.env.AGENT_DUEL_TEST_DATABASE_URL = before.url
     }
+  })
+
+  test("calls a URL local only when every host it can reach is this machine", () => {
+    const local = [
+      "mongodb://user:dummy@127.0.0.1:27017,localhost:27018/app?replicaSet=rs0&retryWrites=true",
+      "postgres://user:dummy@[::1]:5432/app?sslmode=disable&host=/var/run/postgresql",
+      "postgres://user:dummy@localhost/app?host=127.0.0.1&application_name=shop",
+      "mysql://user:dummy@localhost:3306/app?serverVersion=8.0.32&charset=utf8mb4",
+      "http://localhost:3000/api/v1?debug=1",
+    ]
+    for (const value of local) expect([value, connection("DATABASE_URL", value)?.local]).toEqual([value, true])
+    const other = [
+      // A remote host anywhere in the list, with or without ports and credentials.
+      "mongodb://user:dummy@localhost:27017,db.example.com:27017/app",
+      "mongodb://user:dummy@localhost,db.example.com/app",
+      "mongodb://localhost:27017,localhost:27018,10.0.0.5:27019/app",
+      "mongodb://user:dummy@[::1]:27017,[2001:db8::1]:27017/app",
+      "redis://user:dummy@localhost:6379,cache",
+      // A host named by a parameter, plain or encoded.
+      "postgres://user:dummy@localhost/app?host=db.example.com",
+      "postgres://user:dummy@localhost/app?host=localhost,db",
+      "postgres://user:dummy@localhost/app?hostaddr=10.0.0.5",
+      "postgres://user:dummy@localhost/app?%68ost=db.example.com",
+      "mysql://user:dummy@localhost/app?failover=db.example.com",
+      "http://localhost:3000/callback?next=https%3A%2F%2Fapp.example.com",
+      // More than one reading, or a lookup that answers with other hosts.
+      "mongodb+srv://user:dummy@db.localhost/app",
+      "mongodb://localhost:dummy@pass@db.example.com/app",
+      "mongodb://localhost:27017/dummy@db.example.com/app",
+      "redis://localhost#dummy@db.example.com:6379",
+      "http://localhost\\@db.example.com/",
+      "mongodb://localhost:27017,/app",
+      "mongodb://user:dummy@localhost:port/app",
+      "postgres://localhost/app?host=%zz",
+    ]
+    for (const value of other) expect([value, connection("DATABASE_URL", value)?.local ?? false]).toEqual([value, false])
+    const uri = other[0]!
+    expect(connection("MONGODB_URI", uri)).toEqual({ variable: "MONGODB_URI", scheme: "mongodb", local: false, port: 27017 })
   })
 
   test("keeps Git setting values without the passwords, tokens and home folder in them", () => {
