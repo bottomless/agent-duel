@@ -824,6 +824,65 @@ describe("machine record", () => {
     ])
   })
 
+  test("never takes a line of a value for a name, however the value runs on", async () => {
+    const secret = "U3ludGhldGljS2V5MTIzNA"
+    const shapes: Record<string, string[]> = {
+      heredoc: ["export KEY=$(cat <<EOF", `${secret}=`, "EOF", ")"],
+      "heredoc-quoted": ["export KEY=$(cat <<'EOF'", `${secret}=`, "EOF", ")"],
+      "heredoc-tabs": ["export KEY=$(cat <<-EOF", `\t${secret}=`, "\tEOF", ")"],
+      "heredoc-tabs-quoted": ["export KEY=$(cat <<-'EOF'", `${secret}=`, "EOF", ")"],
+      "heredoc-escaped": ["export KEY=$(cat <<\\EOF", `${secret}=`, "EOF", ")"],
+      "heredoc-in-quotes": ['export KEY="$(cat <<EOF', 'say "', `${secret}=`, "EOF", ')"'],
+      "heredoc-after-quotes": ['export KEY="a"$(cat <<EOF', `${secret}=`, "EOF", ")"],
+      substitution: ["export KEY=$(echo", `${secret}=`, ")"],
+      "substitution-with-parenthesis": ['export KEY=$(echo ")"', `${secret}=`, ")"],
+      backticks: ["export KEY=a`echo", `${secret}=`, "`"],
+      array: ["export KEY=(", `${secret}=`, ")"],
+      "quote-in-value": ['export KEY=a"', `${secret}=`, '"'],
+      "escaped-quote-after-quotes": ["KEY='a'\\''b", `${secret}=`, "'"],
+      "escaped-quote-in-dollar-quotes": ["KEY=$'a\\'b", `${secret}=`, "'"],
+      "quote-after-quotes": ['KEY="a"b"', `${secret}=`, '"'],
+      continuation: ["KEY=a \\", `${secret}=`],
+      "continuation-after-quotes": ['KEY="a" \\', `${secret}=`],
+      "unquoted-key": ["KEY=-----BEGIN SAMPLE-----", `${secret}=`, "-----END SAMPLE-----"],
+      wrapped: ["KEY=abcd", `${secret}==`],
+    }
+    for (const ending of ["\n", "\r\n"]) {
+      const dir = await tmpdir()
+      const files = Object.keys(shapes).map((shape) => `${shape}/.envrc`)
+      for (const [shape, lines] of Object.entries(shapes)) {
+        await mkdir(path.join(dir.path, shape), { recursive: true })
+        await writeFile(path.join(dir.path, shape, ".envrc"), [...lines, ""].join(ending))
+      }
+      const record = await captureEnvironment(dir.path, files, () => false)
+      expect(record.envFiles).toEqual(files.sort().map((file) => ({ path: file, variables: ["KEY"], partial: true })))
+    }
+  })
+
+  test("reads on past a value that ends on its own line", async () => {
+    const dir = await tmpdir()
+    await writeFile(
+      path.join(dir.path, ".env"),
+      [
+        "COMMAND=$(cat $(ls secret))",
+        "TICKS=`cat secret`",
+        'OPTIONS=-Dname="a b" -Dother=\'c\'',
+        "TITLE=Shop (test) # don't translate",
+        "KEY=-----BEGIN SAMPLE-----\\nAAAA==\\n-----END SAMPLE-----",
+        'LINES="one',
+        "TWO=2",
+        'three"',
+        "EMPTY=",
+        "LAST=1",
+        "",
+      ].join("\n"),
+    )
+    const record = await captureEnvironment(dir.path, [".env"], () => false)
+    expect(record.envFiles).toEqual([
+      { path: ".env", variables: ["COMMAND", "EMPTY", "KEY", "LAST", "LINES", "OPTIONS", "TICKS", "TITLE"] },
+    ])
+  })
+
   test("names the agents' variables but never Agent Duel's own credentials", async () => {
     const dir = await tmpdir()
     const before = { key: process.env.OPENROUTER_API_KEY, url: process.env.AGENT_DUEL_TEST_DATABASE_URL }

@@ -18,9 +18,31 @@ const exec = promisify(execFile)
 // `ENVIRONMENT_PATHS` in policy.ts, as one expression over a file name.
 const envName = /^(?:\.env(?:\..*)?|.+\.env|\.envrc|\.flaskenv|\.dev\.vars(?:\..+)?)$/i
 
-// Stops at a line that is no assignment, and at a continuation or heredoc: what follows can be a
-// command's input, such as a key a heredoc holds, and a base64 line ending in `=` looks like an
-// assignment. A value it cannot read keeps its name and reading goes on.
+/** Whether `text` opens a command, `$(...)` or backticks, that it does not close; outside quotes, any parenthesis. */
+function opensCommand(text: string, quoted: boolean) {
+  let depth = 0
+  let backtick = false
+  for (let index = 0; index < text.length; index++) {
+    if (text[index] === "`") backtick = !backtick
+    else if (text[index] === "(" && (depth > 0 || !quoted || text[index - 1] === "$")) depth++
+    else if (text[index] === ")" && depth > 0) depth--
+  }
+  return backtick || depth > 0
+}
+
+/** Whether an unquoted part of a value can run on to the next line, read as a shell would. */
+function runsOn(text: string) {
+  if (/<<|\$'|\\\s*$/.test(text)) return true
+  // A key pasted without quotes.
+  if (text.includes("-----BEGIN") && !text.includes("-----END")) return true
+  const unquoted = text.replace(/\\.|"(?:[^"\\]|\\.)*"|'[^']*'/g, "").replace(/\s+#.*$/, "")
+  return /["']/.test(unquoted) || opensCommand(unquoted, false)
+}
+
+// A name leaves this machine, so a line of a value must never be taken for one: a key's last line ends
+// in `=` and looks like an assignment. Reading stops at a line that is no assignment and after a value
+// that can run on to the next line. A value that ends on its line but cannot be read keeps its name,
+// and reading goes on.
 function readAssignments(text: string) {
   const names = new Set<string>()
   // Values never leave this process: only what `connection` derives from a URL does.
@@ -33,11 +55,12 @@ function readAssignments(text: string) {
     if (!quote) {
       if (/^\s*(?:#|$)/.test(line)) continue
       const assignment = /^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*)$/.exec(line)
-      if (!assignment) { complete = false; break }
+      // `name==` is the end of a base64 value.
+      if (!assignment || /^=\s*$/.test(assignment[2]!)) { complete = false; break }
       names.add(assignment[1]!)
       value = assignment[2]!
       if (!/^["'`]/.test(value)) {
-        if (/\\\s*$|<<\s*['"]?[A-Za-z_]/.test(value)) { complete = false; break }
+        if (runsOn(value)) { complete = false; break }
         // Shell syntax, such as `$(...)`, or a `;` in a connection string: the name stays, the value is not read.
         if (!/\$\(|[;`]/.test(value)) values.set(assignment[1]!, value.replace(/\s+#.*$/, "").trim())
         continue
@@ -51,9 +74,14 @@ function readAssignments(text: string) {
       if (quote !== "'" && value[i] === "\\") i++
       else if (value[i] === quote) { end = i; break }
     }
+    // Quotes inside a command do not end the value they are in, so where this one ends is unknown.
+    if (quote === '"' && opensCommand(end < 0 ? value : value.slice(0, end), true)) { complete = false; break }
     if (end >= 0) {
-      if (!/^\s*(?:#.*)?$/.test(value.slice(end + 1))) complete = false
-      else if (variable) values.set(variable, value.slice(0, end))
+      const rest = value.slice(end + 1)
+      if (!/^\s*(?:#.*)?$/.test(rest)) {
+        complete = false
+        if (runsOn(rest)) break
+      } else if (variable) values.set(variable, value.slice(0, end))
       quote = ""
     }
     variable = ""
