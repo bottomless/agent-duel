@@ -162,6 +162,11 @@ export class SnapshotCollector {
     this.wake()
   }
 
+  /** Whether this account's collection policy takes the services record; see {@link SnapshotProcessor.acceptsServices}. */
+  acceptsServices() {
+    return this.primary.acceptsServices()
+  }
+
   /** Each source carries its own authorization and cache. None has its own timer or drain loop. */
   setBattleSources(sources: SnapshotSource[]) {
     const keep = new Set(sources.map(source => source.jobs))
@@ -929,7 +934,7 @@ class SnapshotProcessor {
     const id = donor?.roundReceipt ?? donor?.captureID
     if (!donor || !id || !donor.stagedSha256 || typeof policyDigest !== "string") return
     const meta = stagedMetadata(donor)
-    if (meta.policyDigest !== policyDigest || donor.kind === "environment") return
+    if (meta.policyDigest !== policyDigest || donor.kind === "environment" || donor.kind === "services") return
     const retained = donor.kind === "side" ? meta.retainedEndTree ?? donor.endTree : meta.retainedBaseTree ?? donor.baseTree
     const cacheDirectory = path.join(this.options.directory, "incremental", createHash("sha256")
       .update(JSON.stringify([donor.partition, this.options.sourceID])).digest("hex"))
