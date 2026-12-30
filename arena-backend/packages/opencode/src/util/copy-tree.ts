@@ -394,14 +394,26 @@ export async function copyDirectory(source: string, target: string, signal?: Abo
  * the source (zero extra disk blocks), while top-level mutable package-manager state files are
  * plain-copied and transient bundler caches (`.cache`, `.vite`, `.turbo`) are omitted.
  */
-async function awaitJobsAndSubdirectories(jobs: readonly Promise<void>[], subdirectories: readonly Promise<void>[]) {
-  const jobResults = await Promise.allSettled(jobs)
-  const subResults = await Promise.allSettled(subdirectories)
+type SettledOutcome = { readonly ok: true } | { readonly ok: false; readonly reason: unknown }
+
+function captureRejection(promise: Promise<unknown>): Promise<SettledOutcome> {
+  return promise.then(
+    () => ({ ok: true }),
+    (reason: unknown) => ({ ok: false, reason }),
+  )
+}
+
+async function awaitCaptured(
+  jobs: readonly Promise<SettledOutcome>[],
+  subdirectories: readonly Promise<SettledOutcome>[],
+) {
+  const jobResults = await Promise.all(jobs)
+  const subResults = await Promise.all(subdirectories)
   for (const result of jobResults) {
-    if (result.status === "rejected") throw result.reason
+    if (!result.ok) throw result.reason
   }
   for (const result of subResults) {
-    if (result.status === "rejected") throw result.reason
+    if (!result.ok) throw result.reason
   }
 }
 
@@ -435,54 +447,57 @@ export async function linkDependencyTree(
       options.signal?.throwIfAborted()
       await mkdir(toDir, { recursive: true })
       const entries = await readdir(fromDir)
-      const subdirectories: Array<Promise<void>> = []
-      const fileJobs: Array<Promise<void>> = []
+      const subdirectories: Array<Promise<SettledOutcome>> = []
+      const fileJobs: Array<Promise<SettledOutcome>> = []
 
       for (const name of entries) {
-        options.signal?.throwIfAborted()
+        if (options.signal?.aborted) break
         const relativeEntry = relativeDir ? `${relativeDir}/${name}` : name
         if (isSkippedDependencyEntry(relativeEntry)) continue
         const fromPath = path.join(fromDir, name)
         const toPath = path.join(toDir, name)
         fileJobs.push(
-          run(async () => {
-            const entryStats = await lstat(fromPath)
-            if (entryStats.isDirectory()) {
-              subdirectories.push(walk(fromPath, toPath, relativeEntry, entryStats))
-              return
-            }
-            if (entryStats.isSymbolicLink()) {
-              await copyLink(fromPath, toPath, {
-                sourceRoot: source,
-                finalTargetRoot: target,
-                ...(options.canonicalRoot ? { canonicalRoot: options.canonicalRoot } : {}),
-                ...(options.targetRoot ? { targetRoot: options.targetRoot } : {}),
-              })
-              return
-            }
-            if (!entryStats.isFile()) return
-            if (isMutableDependencyFile(relativeEntry) || isPatchedPackageEntry(relativeEntry, patchedPackages)) {
-              await copyFile(fromPath, toPath, constants.COPYFILE_EXCL)
-              await lutimes(toPath, entryStats.atime, entryStats.mtime).catch(() => undefined)
-              return
-            }
-            try {
-              await link(fromPath, toPath)
-            } catch (error) {
-              const code = (error as NodeJS.ErrnoException | null)?.code
-              // NTFS caps a single MFT record at 1,024 hardlinks; copy the individual file past it.
-              if (code === "EMLINK") {
+          captureRejection(
+            run(async () => {
+              const entryStats = await lstat(fromPath)
+              if (entryStats.isDirectory()) {
+                subdirectories.push(captureRejection(walk(fromPath, toPath, relativeEntry, entryStats)))
+                return
+              }
+              if (entryStats.isSymbolicLink()) {
+                await copyLink(fromPath, toPath, {
+                  sourceRoot: source,
+                  finalTargetRoot: target,
+                  ...(options.canonicalRoot ? { canonicalRoot: options.canonicalRoot } : {}),
+                  ...(options.targetRoot ? { targetRoot: options.targetRoot } : {}),
+                })
+                return
+              }
+              if (!entryStats.isFile()) return
+              if (isMutableDependencyFile(relativeEntry) || isPatchedPackageEntry(relativeEntry, patchedPackages)) {
                 await copyFile(fromPath, toPath, constants.COPYFILE_EXCL)
                 await lutimes(toPath, entryStats.atime, entryStats.mtime).catch(() => undefined)
                 return
               }
-              throw error
-            }
-          }),
+              try {
+                await link(fromPath, toPath)
+              } catch (error) {
+                const code = (error as NodeJS.ErrnoException | null)?.code
+                // NTFS caps a single MFT record at 1,024 hardlinks; copy the individual file past it.
+                if (code === "EMLINK") {
+                  await copyFile(fromPath, toPath, constants.COPYFILE_EXCL)
+                  await lutimes(toPath, entryStats.atime, entryStats.mtime).catch(() => undefined)
+                  return
+                }
+                throw error
+              }
+            }),
+          ),
         )
       }
 
-      await awaitJobsAndSubdirectories(fileJobs, subdirectories)
+      await awaitCaptured(fileJobs, subdirectories)
+      options.signal?.throwIfAborted()
       if (process.platform !== "win32") await chmod(toDir, Number(dirStats.mode) & 0o7777).catch(() => undefined)
     }
 
@@ -737,27 +752,34 @@ async function copyTreeConcurrent(source: string, target: string, signal?: Abort
     signal?.throwIfAborted()
     await mkdir(toDir, { recursive: true })
     const entries = await readdir(fromDir)
-    const subdirectories: Array<Promise<void>> = []
-    const jobs = entries.map((name) =>
-      run(async () => {
-        const fromPath = path.join(fromDir, name)
-        const toPath = path.join(toDir, name)
-        const entryStats = await lstat(fromPath)
-        if (entryStats.isDirectory()) {
-          subdirectories.push(walk(fromPath, toPath, entryStats))
-          return
-        }
-        if (entryStats.isSymbolicLink()) {
-          await copyLink(fromPath, toPath, { sourceRoot: source, finalTargetRoot: target })
-          return
-        }
-        if (!entryStats.isFile()) return
-        await copyFile(fromPath, toPath)
-        if (process.platform !== "win32") await chmod(toPath, entryStats.mode & 0o7777).catch(() => undefined)
-        await lutimes(toPath, entryStats.atime, entryStats.mtime).catch(() => undefined)
-      }),
-    )
-    await awaitJobsAndSubdirectories(jobs, subdirectories)
+    const subdirectories: Array<Promise<SettledOutcome>> = []
+    const jobs: Array<Promise<SettledOutcome>> = []
+    for (const name of entries) {
+      if (signal?.aborted) break
+      jobs.push(
+        captureRejection(
+          run(async () => {
+            const fromPath = path.join(fromDir, name)
+            const toPath = path.join(toDir, name)
+            const entryStats = await lstat(fromPath)
+            if (entryStats.isDirectory()) {
+              subdirectories.push(captureRejection(walk(fromPath, toPath, entryStats)))
+              return
+            }
+            if (entryStats.isSymbolicLink()) {
+              await copyLink(fromPath, toPath, { sourceRoot: source, finalTargetRoot: target })
+              return
+            }
+            if (!entryStats.isFile()) return
+            await copyFile(fromPath, toPath)
+            if (process.platform !== "win32") await chmod(toPath, entryStats.mode & 0o7777).catch(() => undefined)
+            await lutimes(toPath, entryStats.atime, entryStats.mtime).catch(() => undefined)
+          }),
+        ),
+      )
+    }
+    await awaitCaptured(jobs, subdirectories)
+    signal?.throwIfAborted()
     if (process.platform !== "win32") await chmod(toDir, Number(dirStats.mode) & 0o7777).catch(() => undefined)
     await lutimes(toDir, dirStats.atime, dirStats.mtime).catch(() => undefined)
   }

@@ -448,6 +448,22 @@ describe("Arena ignored-content snapshot", () => {
     })
     expect(reusePlan.keep).toEqual(["node_modules"])
     expect(reusePlan.reclone).toEqual([])
+
+    // Pair comparison (`matchCopiedContent`, #593) recognizes each side's self-worktree workspace junction as equal.
+    const slotGen1B = join(chatPool, "generation-1-b")
+    await $`git clone -q ${root} ${slotGen1B}`
+    await copyIgnoredSeed({ targetRoot: slotGen1B, manifest, clone: noCowClone })
+    const recordsB = await recordIgnoredSeed({ targetRoot: slotGen1B, manifest })
+    const matched = await matchCopiedContent({
+      manifest,
+      sides: [
+        { targetRoot: slotGen1, records: adopted.records, leftOut: [] },
+        { targetRoot: slotGen1B, records: recordsB, leftOut: [] },
+      ],
+      clone: noCowClone,
+    })
+    expect(matched.paths).toEqual([])
+    expect(matched.recopied.size).toBe(0)
   })
 
   test.skipIf(cannotDenyReads)("leaves out of both contestants alike what this process cannot read", async () => {
