@@ -20,6 +20,7 @@ export const MODEL_VENDORS = [
   "moonshot",
   "openai",
   "qwen",
+  "weave",
   "xai",
   "xiaomi",
   "zai",
@@ -45,6 +46,7 @@ const VENDOR_PATTERNS: ReadonlyArray<readonly [ModelVendor, RegExp]> = [
   ["mistral", /\b(?:mistral|ministral|codestral|devstral|magistral|pixtral)/i],
   ["meta", /\b(?:meta|llama)/i],
   ["xiaomi", /\b(?:xiaomi|mi[\s-]?mo)/i],
+  ["weave", /\bweave\b/i],
 ];
 
 export function arenaModelVendor(raw: string | undefined): ModelVendor | null {

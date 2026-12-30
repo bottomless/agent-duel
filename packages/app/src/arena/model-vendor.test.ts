@@ -54,6 +54,12 @@ describe("arenaModelVendor", () => {
     expect(arenaModelVendor("ark2-large")).toBeNull();
   });
 
+  it("gives a router its own mark", () => {
+    expect(arenaModelVendor("Weave Router")).toBe("weave");
+    expect(arenaModelVendor("weave/auto")).toBe("weave");
+    expect(arenaModelVendor("Weaver (alpha)")).toBeNull();
+  });
+
   it("has no vendor for a model it does not know", () => {
     expect(arenaModelVendor(undefined)).toBeNull();
     expect(arenaModelVendor("")).toBeNull();
