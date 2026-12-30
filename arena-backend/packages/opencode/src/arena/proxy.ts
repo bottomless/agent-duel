@@ -155,8 +155,8 @@ export type ProxyOptions = {
    */
   readonly mediaUpload?: (input: string, init: RequestInit) => Promise<Response>
   /**
-   * Runs when a content filter refuses a session's main request or the summary it needs to go on,
-   * before the model call sees the refusal. Core starts the steps a refused run must not take as
+   * Runs when a content filter refuses a session's main request or a summary of it, before the model
+   * call sees the refusal. Core starts the steps a refused run must not take as
    * soon as that call fails.
    */
   readonly spendingRefusal?: (

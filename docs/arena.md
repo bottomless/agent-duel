@@ -2638,7 +2638,9 @@ error and the engine proxy takes it for the record before the model call sees th
 
 A steer queued behind the refused step starts no step; it is delivered unanswered, as for any step
 that fails without a retry (see the steer rules above). The engine proxy runs the side's failure
-handler before it hands the refusal to the model call.
+handler before it hands the refusal to the model call. The summary of a `/compact` is the exception,
+whether a filter or another failure ends it: the side goes on without the summary, so its queued
+steers are answered.
 
 The desktop lets Core budget up to 256,000 output tokens for either contestant. OpenRouter
 filters endpoints by requested output length even when the call succeeds. Using the top provider's

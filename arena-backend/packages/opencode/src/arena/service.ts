@@ -6305,11 +6305,15 @@ export const layer: Layer.Layer<
      * retry decision for the rest), close the run to new steers and deliver the queued ones as
      * unanswered messages, as Stop leaves them. A drain with nothing in the inbox ends without a
      * model request, and a Retry answers the delivered steer from the thread.
+     *
+     * A failed `/compact` ends no run: Core drops the summary and goes on to the queued steers, so
+     * they stay queued and the run stays open.
      */
     const keepFailedSteers = (run: SideRuntime) =>
       steerGates
         .withLock(run.runID)(
           Effect.gen(function* () {
+            if (yield* inDirectory(run.worktree.directory, sessions.compactingOnRequest(run.sessionID))) return
             closingRuns.add(run.runID)
             yield* inDirectory(run.worktree.directory, sessions.deliverPending(run.sessionID))
           }),

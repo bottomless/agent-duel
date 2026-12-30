@@ -123,6 +123,8 @@ export interface SessionInterface {
    * as an unanswered message when its run was cut off. Returns how many moved.
    */
   readonly deliverPending: (sessionID: SessionSchema.ID) => Effect.Effect<number, Error>
+  /** Whether the session is writing the summary that a `/compact` asked for. */
+  readonly compactingOnRequest: (sessionID: SessionSchema.ID) => Effect.Effect<boolean, Error>
   readonly getPart: (input: {
     readonly sessionID: SessionSchema.ID
     readonly messageID: SessionV1.MessageID
@@ -857,6 +859,15 @@ const layer: Layer.Layer<Session, never, SessionDeps> =
         pending: (input) => normalizeError(pending(input)),
         cancelPending: (input) => normalizeError(cancelPending(input)),
         deliverPending: (sessionID) => normalizeError(deliverPending(sessionID)),
+        compactingOnRequest: (sessionID) =>
+          normalizeError(
+            sessions.messages({ sessionID, type: "compaction", order: "desc", limit: 1 }).pipe(
+              Effect.map(
+                ([latest]) =>
+                  latest?.type === "compaction" && latest.status === "running" && latest.reason === "manual",
+              ),
+            ),
+          ),
         // A pane fetches every photo it shows and each tool call opened, and a contestant root is a
         // fork of the whole chat, so this reads the one row: a part is projected from its own message
         // alone. The session's model and agent only fill in the message's info, which is not returned.
