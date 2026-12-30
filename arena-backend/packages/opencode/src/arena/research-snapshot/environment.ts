@@ -18,8 +18,9 @@ const exec = promisify(execFile)
 // `ENVIRONMENT_PATHS` in policy.ts, as one expression over a file name.
 const envName = /^(?:\.env(?:\..*)?|.+\.env|\.envrc|\.flaskenv|\.dev\.vars(?:\..+)?)$/i
 
-// A line it cannot read is skipped and the file marked partial; a value it cannot read keeps its
-// name. Only a continuation or a heredoc stops it: their next lines can look like assignments.
+// Stops at a line that is no assignment, and at a continuation or heredoc: what follows can be a
+// command's input, such as a key a heredoc holds, and a base64 line ending in `=` looks like an
+// assignment. A value it cannot read keeps its name and reading goes on.
 function readAssignments(text: string) {
   const names = new Set<string>()
   // Values never leave this process: only what `connection` derives from a URL does.
@@ -32,7 +33,7 @@ function readAssignments(text: string) {
     if (!quote) {
       if (/^\s*(?:#|$)/.test(line)) continue
       const assignment = /^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*)$/.exec(line)
-      if (!assignment) { complete = false; continue }
+      if (!assignment) { complete = false; break }
       names.add(assignment[1]!)
       value = assignment[2]!
       if (!/^["'`]/.test(value)) {

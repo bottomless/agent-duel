@@ -782,7 +782,7 @@ describe("machine record", () => {
     expect(connection("F", "C:\\Users\\x")).toBeUndefined()
   })
 
-  test("records every dotenv name a project uses, and reads past a value it cannot parse", async () => {
+  test("records every dotenv name a project uses, and reads past a value it cannot parse but stops at a line that is no assignment", async () => {
     const dir = await tmpdir()
     const files: Record<string, string> = {
       "prod.env": "API_KEY=one\n",
@@ -794,10 +794,12 @@ describe("machine record", () => {
         "REDIS_URL=redis://localhost:6379",
         "COMMAND=$(cat secret)",
         "QUOTED='a' trailing",
-        "source ./other.sh",
         "JWT_SECRET=example",
         "",
       ].join("\n"),
+      // A heredoc's body, and a key pasted without quotes, have lines that look like assignments.
+      ".envrc": ["export HELLO=ok", "cat <<'KEYFILE'", "-----BEGIN SAMPLE-----", "U3ludGhldGljS2V5MTIzNA==", "-----END SAMPLE-----", "KEYFILE", "export WORLD=ok", ""].join("\n"),
+      "keys/.env": ["FIRST=1", "-----BEGIN SAMPLE-----", "U3ludGhldGljS2V5MTIzNA==", "AAAA=", "-----END SAMPLE-----", "LAST=2", ""].join("\n"),
       "worker/.env": ["FIRST=1", "SCRIPT=one \\", "HIDDEN=2", ""].join("\n"),
     }
     for (const [file, text] of Object.entries(files)) {
@@ -807,6 +809,7 @@ describe("machine record", () => {
     const record = await captureEnvironment(dir.path, Object.keys(files), () => false)
     expect(record.envFiles).toEqual([
       { path: ".dev.vars", variables: ["CF_TOKEN"] },
+      { path: ".envrc", variables: ["HELLO"], partial: true },
       { path: ".flaskenv", variables: ["FLASK_APP"] },
       {
         path: "app/.env",
@@ -814,6 +817,7 @@ describe("machine record", () => {
         connections: [{ variable: "REDIS_URL", scheme: "redis", local: true, port: 6379 }],
         partial: true,
       },
+      { path: "keys/.env", variables: ["FIRST"], partial: true },
       { path: "prod.env", variables: ["API_KEY"] },
       // A continuation's next line can look like an assignment, so reading stops there.
       { path: "worker/.env", variables: ["FIRST", "SCRIPT"], partial: true },
