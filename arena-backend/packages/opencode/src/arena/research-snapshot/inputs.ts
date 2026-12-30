@@ -26,6 +26,7 @@ import {
   type RecordedInput,
 } from "./inputs-archive"
 import { deniedPathMatcher, LOCAL_DENIED_PATHS } from "./policy"
+import { classifyRegenerable, type RegenerableInventory } from "./regenerable"
 
 /**
  * Takes the local copies the staged-inputs and external-reads artifacts are packaged from.
@@ -33,7 +34,8 @@ import { deniedPathMatcher, LOCAL_DENIED_PATHS } from "./policy"
  * Staged inputs are frozen once per turn, out of a staged contestant worktree while that side's
  * tools are still gated, so the copy is what the contestant receives and nothing can write under
  * it. A root is taken as a copy-on-write clone, or as a plain copy within a bounded allowance;
- * anything else is left out and named. The live checkout is never read.
+ * anything else is left out and named. Where nothing clones, a dependency or build folder the
+ * archive leaves out anyway is measured instead of copied. The live checkout is never read.
  *
  * The same freeze reads the repository's refs once and writes the history bundle from them.
  *
@@ -63,9 +65,12 @@ export type FreezeOutcome = "frozen" | "exists" | "failed" | "not_collected"
 /** A copy that shares blocks with its source, or undefined where this filesystem has none. */
 export type FreezeClone = (source: string, target: string, type: "file" | "directory") => Promise<string | undefined>
 
+/** A collected turn's repository, and the tree in it that both sides started from. */
+export type TurnRepository = SnapshotRepository & { readonly baseTree?: string }
+
 export interface InputsJobs {
   /** Undefined for a turn nothing is collected for; nothing is frozen for it. */
-  repositoryOf(turnID: string): SnapshotRepository | undefined
+  repositoryOf(turnID: string): TurnRepository | undefined
   admitFrozen(kind: "inputs" | "repo" | "environment", turnID: string, skip?: { readonly reason: string; readonly detail: string }): boolean
 }
 
@@ -115,6 +120,9 @@ export interface ReadInput {
 const PLAIN_COPY_BYTES = 256 * 1024 * 1024
 const PLAIN_COPY_FILES = 20_000
 const PLAIN_COPY_MS = 20_000
+/** The most of that time measuring may take, so a root that has to be copied still gets some. */
+const MEASURE_SHARE = 0.5
+const MAX_MEASURED_ENTRIES = 2_000_000
 const MAX_SIDE_BYTES = 256 * 1024 * 1024
 const MAX_SIDE_EVENTS = 20_000
 const MAX_BINDINGS = 256
@@ -201,6 +209,9 @@ function assemble(chunks: readonly ReadChunk[]) {
   }
 }
 
+/** Why a root was not frozen before a plain copy was allowed. Never recorded: the caller decides then. */
+const NEEDS_PLAIN_COPY = "needs_plain_copy"
+
 interface CopyBudget {
   bytes: number
   files: number
@@ -274,7 +285,7 @@ export class SnapshotInputs {
       }
     })()
     if (!repository) return "not_collected"
-    const outcome = await this.freezeRoots(input)
+    const outcome = await this.freezeRoots(input, repository)
     if (outcome === "exists") return outcome
     const staged = { root: input.stagedRoot, gitDir: hostRepoPath(input.stagedRoot) }
     // The contestant's repository holds the refs it was staged with; they are read before it can move one.
@@ -317,9 +328,9 @@ export class SnapshotInputs {
     } catch {}
   }
 
-  private async freezeRoots(input: FreezeInput): Promise<FreezeOutcome> {
+  private async freezeRoots(input: FreezeInput, repository: TurnRepository): Promise<FreezeOutcome> {
     const envPaths = new Set<string>()
-    const outcome = await this.copyRoots(input, envPaths)
+    const outcome = await this.copyRoots(input, repository, envPaths)
     if (outcome !== "exists") await this.freezeEnvironment(input, envPaths)
     return outcome
   }
@@ -347,7 +358,35 @@ export class SnapshotInputs {
     } catch {}
   }
 
-  private async copyRoots(input: FreezeInput, envPaths: Set<string>): Promise<FreezeOutcome> {
+  /**
+   * The staged directories the archive will leave out, measured where they stand. The packager asks
+   * the same rules again with the same entries, and a copy of these roots would only be thrown away.
+   * `unfinished` names those that could not be listed in time.
+   */
+  private async leftOutAnyway(input: FreezeInput, repository: TurnRepository, scratch: string, ms: number) {
+    if (!repository.baseTree) return { inventories: new Map<string, RegenerableInventory>(), unfinished: new Set<string>() }
+    const entries = input.entries
+      .map((entry) => ({ path: posix(entry.relativePath), type: entry.type, state: entry.state }))
+      .filter((entry) => safeRelativePath(entry.path))
+    const report = await classifyRegenerable({
+      repository,
+      baseTree: repository.baseTree,
+      frozen: input.stagedRoot,
+      candidates: entries.flatMap((entry) =>
+        entry.state === "copied" && entry.type === "directory" && !this.denied(entry.path) ? [entry.path] : [],
+      ),
+      ignored: entries.map(({ path, type }) => ({ path, type })),
+      denied: this.denied,
+      scratch,
+      inventory: { entries: MAX_MEASURED_ENTRIES, ms, share: 0.5 },
+    })
+    return {
+      inventories: new Map(report.omitted.map((entry) => [entry.path, entry.inventory])),
+      unfinished: new Set(report.kept.flatMap((entry) => (entry.reason === "inventory_budget" ? [entry.path] : []))),
+    }
+  }
+
+  private async copyRoots(input: FreezeInput, repository: TurnRepository, envPaths: Set<string>): Promise<FreezeOutcome> {
     const target = inputsSource(this.options.directory, input.turnID)
     const partial = `${target}.partial-${randomUUID()}`
     try {
@@ -359,6 +398,8 @@ export class SnapshotInputs {
       const notStaged: InputOmission[] = []
       // Null-prototype: a path is a key here, and `__proto__` is a legal file name.
       const kinds: Record<string, FreezeEntry["type"]> = Object.create(null)
+      const measured: Record<string, RegenerableInventory> = Object.create(null)
+      let leftOut: ReturnType<SnapshotInputs["leftOutAnyway"]> | undefined
       // One allowance for every root that has to be copied byte for byte, so a filesystem without
       // copy-on-write costs a battle a bounded amount of disk and time before its tools open.
       const allowance = this.options.plainCopy ?? { bytes: PLAIN_COPY_BYTES, files: PLAIN_COPY_FILES, ms: PLAIN_COPY_MS }
@@ -404,7 +445,8 @@ export class SnapshotInputs {
           // A whole-directory clone would also persist nested dotenv values. Split only affected
           // directories and keep the fast subtree clone for their unaffected siblings.
           const inspect = async (dir: string): Promise<void> => {
-            for (const child of await readdir(dir, { withFileTypes: true })) {
+            const children = await readdir(dir, { withFileTypes: true })
+            await Promise.all(children.map(async (child) => {
               const file = path.join(dir, child.name)
               if (isEnvironmentFile(child.name) || child.name.toLowerCase() === ".git") {
                 if (isEnvironmentFile(child.name)) envPaths.add(posix(path.relative(input.stagedRoot, file)))
@@ -413,11 +455,29 @@ export class SnapshotInputs {
                   if (cursor === source) break
                 }
               } else if (child.isDirectory()) await inspect(file)
-            }
+            }))
           }
           try { await inspect(source) } catch { omitted.push({path:relative, reason:"unreadable_directory"}); continue }
         }
-        const method = await this.freezeRoot(source, destination, entry.type, budget, splits)
+        let method = await this.freezeRoot(source, destination, entry.type, undefined, splits)
+        if (typeof method !== "string" && method.reason === NEEDS_PLAIN_COPY) {
+          if (entry.type === "directory") {
+            leftOut ??= this.leftOutAnyway(input, repository, `${partial}.kondo`, allowance.ms * MEASURE_SHARE)
+            const { inventories, unfinished } = await leftOut
+            const inventory = inventories.get(relative)
+            if (inventory) {
+              measured[relative] = inventory
+              roots.push({ path: relative, type: entry.type, method: "measured" })
+              continue
+            }
+            // Copying would take longer than listing did, out of the time the other roots still need.
+            if (unfinished.has(relative)) {
+              omitted.push({ path: relative, reason: "plain_copy_budget" })
+              continue
+            }
+          }
+          method = await this.freezeRoot(source, destination, entry.type, budget, splits)
+        }
         if (typeof method !== "string") {
           omitted.push({ path: relative, reason: method.reason })
           continue
@@ -429,6 +489,7 @@ export class SnapshotInputs {
         formatVersion: 1,
         frozenAt: this.now(),
         roots,
+        ...(Object.keys(measured).length > 0 ? { measured } : {}),
         omitted,
         notStaged,
         kinds,
@@ -455,11 +516,12 @@ export class SnapshotInputs {
     }
   }
 
+  /** Without a budget the root is cloned or refused. With one it was refused before, and is copied byte for byte. */
   private async freezeRoot(
     source: string,
     destination: string,
     type: "file" | "directory" | "symlink",
-    budget: CopyBudget,
+    budget: CopyBudget | undefined,
     splits?: ReadonlySet<string>,
   ): Promise<string | { readonly reason: string }> {
     await mkdir(path.dirname(destination), { recursive: true })
@@ -485,9 +547,12 @@ export class SnapshotInputs {
       await chmod(destination, (await lstat(source)).mode & 0o777)
       return "filtered_copy"
     }
-    const cloned = await this.clone(source, destination, type).catch(() => undefined)
-    if (cloned) return cloned
-    await rm(destination, { recursive: true, force: true })
+    if (!budget) {
+      const cloned = await this.clone(source, destination, type).catch(() => undefined)
+      if (cloned) return cloned
+      await rm(destination, { recursive: true, force: true })
+      return { reason: NEEDS_PLAIN_COPY }
+    }
     // Without copy-on-write the root is copied byte for byte while it fits what is left of the
     // turn's allowance. One that does not fit is left out whole and named, never kept in part.
     const { bytes, files } = budget
