@@ -869,7 +869,10 @@ async function copyReadable(input: {
 
 type Seeded = {
   readonly kind: "cloned" | "copied" | "left-out"
-  /** What of the root was left out, relative to the checkout: the root itself when `left-out`. */
+  /**
+   * What of the root was left out, relative to the checkout: the root itself when `left-out`.
+   * Operating-system metadata is not listed: a copy without it is complete.
+   */
   readonly omitted: readonly string[]
 }
 
@@ -889,7 +892,10 @@ async function seedEntry(
   // cleared seed goes rather than having this one land inside it.
   await discardExisting(target, trash)
   await mkdir(dirname(target), { recursive: true })
-  const absent = { kind: "left-out", omitted: [entry.relativePath] } as const
+  const absent = {
+    kind: "left-out",
+    omitted: isOSMetadata(entry.relativePath, entry.type) ? [] : [entry.relativePath],
+  } as const
   if (entry.type === "symlink") {
     const link = await readlink(source).catch(unlessRefused)
     if (link === undefined) return absent
@@ -944,21 +950,24 @@ async function seedEntry(
   // output folder first takes it away, or it could not be read at all, as a database file another
   // program holds. The contestant goes without it, and the caller must know it did.
   if (!(await lstat(target).catch(unlessRefused))) return absent
-  const omitted = unreadable.map((path) =>
-    [entry.relativePath, ...relative(source, path).split(sep).filter(Boolean)].join("/"),
-  )
+  const omitted: string[] = []
+  for (const path of unreadable) {
+    const relativePath = [entry.relativePath, ...relative(source, path).split(sep).filter(Boolean)].join("/")
+    // Looked up for its type: a folder that cannot be listed is left out whatever its name.
+    const stats = isOSMetadata(relativePath) ? await lstat(path).catch(() => undefined) : undefined
+    if (!isOSMetadata(relativePath, stats && entryType(stats))) omitted.push(relativePath)
+  }
   return { kind: "copied", omitted }
 }
 
 /**
  * The paths one side's copy left out and the other's did not (`leftOut`), sorted. Empty when two
- * sides went without the same paths, and so start from the same files. Operating-system metadata
- * does not count, as in `ignoredRootsMismatch`.
+ * sides went without the same paths, and so start from the same files.
  */
 export function differentlyLeftOut(left: readonly string[], right: readonly string[]) {
   const a = new Set(left)
   const b = new Set(right)
-  return [...a.symmetricDifference(b)].filter((path) => !isOSMetadata(path)).sort()
+  return [...a.symmetricDifference(b)].sort()
 }
 
 /** Clone the recorded roots from the checkout into one contestant directory. */
@@ -1318,7 +1327,7 @@ export async function matchCopiedContent(input: MatchCopiedContentInput): Promis
           trash,
           signal,
         )
-        return seeded.omitted.some((omission) => !isOSMetadata(omission)) ? undefined : { ...move, staged }
+        return seeded.omitted.length > 0 ? undefined : { ...move, staged }
       })
       const ready = moves.filter((move) => move !== undefined)
       // Not all of it could be read, or it was written to meanwhile: not the copy its sync made.
@@ -1380,7 +1389,8 @@ export async function matchCopiedContent(input: MatchCopiedContentInput): Promis
     const copied =
       (await copyFrom(0, () => asSynced(0))) ||
       (await copyFrom(1, () => asSynced(1))) ||
-      (await copyFrom(0, alikeShort))
+      (await copyFrom(0, alikeShort)) ||
+      (await copyFrom(1, alikeShort))
     if (!copied) {
       signal?.throwIfAborted()
       if (refused) throw refused
@@ -2002,7 +2012,7 @@ export async function applyIgnoredResync(input: IgnoredResyncApplyInput): Promis
     // Copied without some of its entries, the root is not what the checkout holds. With no record
     // the next sync copies it again rather than keeping it as it is, and a pair does not copy it
     // to its other side.
-    if (seeded.omitted.some((path) => !isOSMetadata(path))) return undefined
+    if (seeded.omitted.length > 0) return undefined
     return await slotRootRecord(entry, stats, target, sourceTree)
   })
 

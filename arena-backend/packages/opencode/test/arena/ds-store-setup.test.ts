@@ -192,7 +192,7 @@ describe("a .DS_Store Finder writes into a side's folder during setup", () => {
         throw Object.assign(new Error("ENOENT"), { code: "ENOENT", path: finder })
       },
     })
-    expect(applied.leftOut).toEqual(["dist/.DS_Store"])
+    expect(applied.leftOut).toEqual([])
     expect([...applied.records.keys()]).toContain("dist")
   })
 

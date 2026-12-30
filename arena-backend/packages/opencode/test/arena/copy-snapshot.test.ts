@@ -1344,7 +1344,7 @@ describe("Arena ignored content another process is changing", () => {
     const [a, b] = [await synced("a"), await synced("b")]
     await writeFile(join(a.targetRoot, ".DS_Store"), "browsed\n")
     await rm(join(b.targetRoot, ".DS_Store"))
-    const matched = await matchCopiedContent({ manifest, trash, sides: [a, { ...b, leftOut: [".DS_Store"] }] })
+    const matched = await matchCopiedContent({ manifest, trash, sides: [a, b] })
     expect(matched.recopied.size).toBe(0)
     expect(matched.fingerprint).toBe(await fingerprintCopiedContent({ targetRoot: b.targetRoot, manifest }))
     expect(await held(a, ".DS_Store")).toBe("browsed\n")
@@ -1444,6 +1444,19 @@ describe("Arena ignored content another process is changing", () => {
     const matched = await matchCopiedContent({ manifest, trash, sides: [a, b] })
     expect(matched.recopied.get("dist")).toEqual({ to: 1 })
     expect([await held(a, "dist/app.js"), await held(b, "dist/app.js")]).toEqual(["app\n", "app\n"])
+  })
+
+  test("evens out such a folder the other way when side B's files cannot be replaced", async () => {
+    const { root, manifest, trash, synced, without } = await pair()
+    const a = await without(await synced("a"), "dist/app.db")
+    const b = await without(await synced("b", () => writeFile(join(root, "dist", "app.js"), "new\n")), "dist/app.db")
+    const clone = async (source: string, target: string) => {
+      if (!source.startsWith(a.targetRoot)) await cp(source, target, { recursive: true, preserveTimestamps: true })
+      return "clonefile" as const
+    }
+    const matched = await matchCopiedContent({ manifest, trash, sides: [a, b], clone })
+    expect(matched.recopied.get("dist")).toEqual({ to: 0 })
+    expect([await held(a, "dist/app.js"), await held(b, "dist/app.js")]).toEqual(["new\n", "new\n"])
   })
 
   test("copies a folder whole when too much of it differs, and names it when neither side is complete", async () => {
@@ -1710,7 +1723,6 @@ describe("Arena ignored content another process is changing", () => {
     expect(differentlyLeftOut(["dist"], [])).toEqual(["dist"])
     expect(differentlyLeftOut(["dev.db"], ["dist", "dev.db"])).toEqual(["dist"])
     expect(differentlyLeftOut(["out"], ["dist"])).toEqual(["dist", "out"])
-    expect(differentlyLeftOut([".DS_Store", "dist/.DS_Store"], [])).toEqual([])
   })
 
   test.skipIf(process.platform !== "win32")("goes without an ignored file a running program holds", async () => {
@@ -1785,6 +1797,42 @@ describe("Arena ignored content another process is changing", () => {
     }
     expect(await readFile(join(directory, "dist", "other.js"), "utf8")).toBe("other\n")
   })
+
+  test.skipIf(cannotDenyReads)(
+    "counts an unreadable folder as left out whatever its name, but no Finder file",
+    async () => {
+      const root = await repository("dist/\n")
+      await mkdir(join(root, "dist", "._cache"), { recursive: true })
+      await writeFile(join(root, "dist", "._cache", "state"), "one\n")
+      await writeFile(join(root, "dist", "._app.js"), "finder\n")
+      await writeFile(join(root, "dist", "app.js"), "app\n")
+      const manifest = await createIgnoredContentSnapshot({ canonical: root })
+      const trash = join(await mkdtemp(join(tmpdir(), "arena-pair-trash-")), "trash")
+      const synced = async (name: string, refused?: string) => {
+        const targetRoot = join(await mkdtemp(join(tmpdir(), "arena-slot-test-")), name)
+        await $`git clone -q ${root} ${targetRoot}`
+        const decided = await plan(targetRoot, manifest, new Map())
+        const mode = refused && (await lstat(join(root, refused))).mode & 0o7777
+        if (refused) await chmod(join(root, refused), 0o000)
+        try {
+          return { targetRoot, ...(await applyIgnoredResync({ targetRoot, manifest, plan: decided, trash })) }
+        } finally {
+          if (refused) await chmod(join(root, refused), mode as number)
+        }
+      }
+      const finder = await synced("finder", "dist/._app.js")
+      expect(finder.leftOut).toEqual([])
+      expect(finder.records.has("dist")).toBe(true)
+
+      const [a, b] = [await synced("a", "dist/._cache"), await synced("b")]
+      expect(a.leftOut).toEqual(["dist/._cache"])
+      expect(a.records.has("dist")).toBe(false)
+      expect(differentlyLeftOut(a.leftOut, b.leftOut)).toEqual(["dist/._cache"])
+      // So the complete side is the one copied from, and it keeps its folder.
+      await matchCopiedContent({ manifest, trash, sides: [a, b] })
+      for (const side of [a, b]) expect(await held(side, "dist/._cache/state")).toBe("one\n")
+    },
+  )
 
   test("does not certify a partial tree when a child vanishes after the copy listed it", async () => {
     const root = await repository("dist/\n")
