@@ -5824,7 +5824,12 @@ const holdsApplied = Effect.fn("ArenaGit.holdsApplied")(function* (
  * What the apply leaves to do once nothing undoes it any more: remove the folders it emptied, as `git
  * checkout` does, and give the index and the disk the capitals of the winner's names.
  */
-const tidyApplied = Effect.fn("ArenaGit.tidyApplied")(function* (git: Git.Interface, root: string, safetyRef: string) {
+const tidyApplied = Effect.fn("ArenaGit.tidyApplied")(function* (
+  git: Git.Interface,
+  root: string,
+  safetyRef: string,
+  chatFolders: Effect.Effect<readonly string[]>,
+) {
   const applied = appliedRef(safetyRef)
   if ((yield* git.run(["rev-parse", "--verify", "--quiet", applied], { cwd: root })).exitCode !== 0) return
   const delta = yield* run(git, root, "read_applied_names", [
@@ -5846,6 +5851,8 @@ const tidyApplied = Effect.fn("ArenaGit.tidyApplied")(function* (git: Git.Interf
   const staged = (yield* readIndex).filter(({ fields: [, mode] }) => mode === "160000").map(({ path }) => path)
   const links = new Set([...submodules, ...staged].map(foldName))
   const folders = [...trackedLayout(paths(/D$/), []).names.keys()].filter(Boolean)
+  // Read last, so a chat opened a moment ago counts.
+  const chats = folders.length ? yield* chatFolders : []
   yield* Effect.promise(async () => {
     // Not through a link the winner put in place of a folder.
     const real = new Set(["."])
@@ -5854,9 +5861,15 @@ const tidyApplied = Effect.fn("ArenaGit.tidyApplied")(function* (git: Git.Interf
       if (real.has(dirname(folder)) && entry?.isDirectory()) real.add(folder)
     }
     // Deepest first. `rmdir` refuses a folder that holds anything, ignored files and repositories included.
-    // A submodule's, in any capitals, stays though it is empty.
-    for (const folder of [...real].slice(1).reverse())
-      if (!links.has(foldName(folder))) await rmdir(join(root, folder)).catch(() => undefined)
+    // A submodule's, in any capitals, stays though it is empty. So does one a chat is open in, as Git keeps
+    // the folder it runs in: after a restart the chat can't load without it.
+    if (!chats.length || real.size === 1) return
+    const place = (path: string) => realpath(path).catch(() => undefined)
+    const open = new Set(await Promise.all(chats.map(place)))
+    for (const folder of [...real].slice(1).reverse()) {
+      const path = join(root, folder)
+      if (!links.has(foldName(folder)) && !open.has(await place(path))) await rmdir(path).catch(() => undefined)
+    }
   })
 
   const names = yield* readCaseRenames(git, root, applied)
@@ -5948,6 +5961,11 @@ export const finishWinnerPromotion = Effect.fn("ArenaGit.finishWinnerPromotion")
    * unrecoverable, so they outlive the turn and the UI hands out the ref name.
    */
   readonly retainSafetyRef?: boolean
+  /**
+   * The folders of this repository that chats are open in. They stay when the winner empties them. The chat
+   * that runs the battle is always one, so an empty list means they aren't known, and then every folder stays.
+   */
+  readonly chatFolders?: Effect.Effect<readonly string[]>
 }) {
   const git = yield* Git.Service
   const root = yield* readRoot(git, input.canonical, "find_finish_winner_root")
@@ -5956,7 +5974,7 @@ export const finishWinnerPromotion = Effect.fn("ArenaGit.finishWinnerPromotion")
     return yield* Effect.fail(new OperationError("verify_winner_conflicts", `Unresolved files: ${conflicts.join(", ")}`))
   }
   // The winner's content is in place, so a name or folder that can't be changed doesn't fail the vote.
-  yield* tidyApplied(trackingStat(git), root, input.safetyRef).pipe(
+  yield* tidyApplied(trackingStat(git), root, input.safetyRef, input.chatFolders ?? Effect.succeed([])).pipe(
     Effect.catch((cause) => Effect.logWarning("Arena could not finish the winner's names", { cause })),
   )
   if (input.retainSafetyRef) {

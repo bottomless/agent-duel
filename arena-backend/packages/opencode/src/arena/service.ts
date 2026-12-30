@@ -14389,6 +14389,13 @@ export const layer: Layer.Layer<
             finishWinnerPromotion({
               canonical: chat.repository.root,
               safetyRef,
+              chatFolders: sessions
+                .foldersIn(chat.repository.root)
+                .pipe(
+                  Effect.catch((cause) =>
+                    Effect.logWarning("Arena could not read the folders chats are open in", { cause }).pipe(Effect.as([])),
+                  ),
+                ),
               ...(setAside ? { retainSafetyRef: true } : {}),
             }),
           ),

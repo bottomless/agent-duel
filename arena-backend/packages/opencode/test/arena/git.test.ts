@@ -6609,7 +6609,7 @@ describe("ArenaGit capitals and emptied folders of an applied winner", () => {
           ...(targetBranch ? { targetBranch } : {}),
           ...(result.agentCommit ? { checkoutAction: { action: branch, agent: result.agentCommit } } : {}),
         })
-      const finish = finishWinnerPromotion({ canonical: root, safetyRef })
+      const finish = finishWinnerPromotion({ canonical: root, safetyRef, chatFolders: Effect.succeed([root]) })
       const restore = recoverFailedPromotion({ canonical: root, safetyRef, expectedBranch })
       const ignoresCase = (yield* sh(root, "git config --bool core.ignoreCase || true")) === "true"
       return { root, candidate, result, promote, finish, restore, ignoresCase }
@@ -6841,6 +6841,40 @@ describe("ArenaGit capitals and emptied folders of an applied winner", () => {
         expect((yield* sh(root, `git ls-tree -r --name-only ${next.baseTree}`)).split("\n").sort()).toEqual(files)
       }),
     )
+
+  // After a restart a chat can't load without the folder it is open in.
+  for (const { chat, winner, expected } of [
+    { chat: "src/old", winner: "rm -rf src/old", expected: without("src/old/deep", "src/old/deep/o.ts") },
+    { chat: "src/old/deep", winner: "rm -rf src/old", expected: without("src/old/deep/o.ts") },
+    {
+      chat: "src/old/deep",
+      winner: "git mv src/old lib/old && git commit -q -m winner",
+      expected: [...without("src/old/deep/o.ts"), "lib/old", "lib/old/deep", "lib/old/deep/o.ts"],
+    },
+    { chat: "link", winner: "rm -rf src/old", expected: without("src/old/deep", "src/old/deep/o.ts") },
+    { chat: "SRC/Old", winner: "rm -rf src/old", expected: without("src/old/deep", "src/old/deep/o.ts") },
+  ])
+    it.live(`keeps the folder a chat is open in, ${chat}, when the winner runs ${winner}`, () =>
+      Effect.gen(function* () {
+        const { root, candidate, promote, ignoresCase } = yield* battle(winner)
+        if (chat === "SRC/Old" && !ignoresCase) return
+        yield* promote()
+        const outside = (yield* scopedTmpdir()).path
+        yield* sh(outside, `ln -s '${root}/src/old' link`)
+        const folder = path.join(chat === "link" ? outside : root, chat)
+        yield* finishWinnerPromotion({ canonical: root, safetyRef, chatFolders: Effect.succeed([candidate, folder]) })
+        expect(yield* listing(root)).toEqual([...expected].sort())
+      }),
+    )
+
+  it.live("keeps the emptied folders when the folders chats are open in are unknown", () =>
+    Effect.gen(function* () {
+      const { root, promote } = yield* battle("rm -rf src/old")
+      yield* promote()
+      yield* finishWinnerPromotion({ canonical: root, safetyRef })
+      expect(yield* listing(root)).toEqual(without("src/old/deep/o.ts").sort())
+    }),
+  )
 
   it.live("restores the old names and folders when the vote was not finished", () =>
     Effect.gen(function* () {
@@ -7194,7 +7228,7 @@ describe("ArenaGit restore of a cut-off apply by its record", () => {
       expect(yield* sh(root, `git show ${safetyRef}-applied:winner.txt`)).toBe("winner")
       expect(yield* sh(root, `git show ${safetyRef}-applied:notes.txt`)).toBe("notes")
       expect(yield* sh(root, `git rev-parse ${safetyRef}-applied-index^{tree}`)).toBe(yield* sh(root, "git write-tree"))
-      yield* finishWinnerPromotion({ canonical: root, safetyRef })
+      yield* finishWinnerPromotion({ canonical: root, safetyRef, chatFolders: Effect.succeed([root]) })
       expect(yield* refs(root)).toBe("")
     }),
   )
