@@ -1,7 +1,6 @@
 import { $ } from "bun"
 import { afterEach, expect, test } from "bun:test"
-import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises"
-import os from "node:os"
+import { mkdir, mkdtemp, readFile, realpath, writeFile } from "node:fs/promises"
 import path from "node:path"
 
 const previous = {
@@ -10,7 +9,6 @@ const previous = {
   PASEO_HOME: process.env.PASEO_HOME,
 }
 let originalFetch: typeof globalThis.fetch | undefined
-let home: string | undefined
 
 afterEach(async () => {
   if (originalFetch) globalThis.fetch = originalFetch
@@ -22,8 +20,6 @@ afterEach(async () => {
     if (value === undefined) delete process.env[name]
     else process.env[name] = value
   }
-  if (home) await rm(home, { recursive: true, force: true })
-  home = undefined
 })
 
 function sse(...chunks: object[]) {
@@ -47,7 +43,8 @@ test("rewinding past two battles restores every file their winners changed", asy
     import("@/arena/runtime"),
     import("@/arena/credentials"),
   ])
-  home = await realpath(await mkdtemp(path.join(os.tmpdir(), "agent-duel-rewind-")))
+  // The preload removes this folder, retrying while Windows still holds the store's files.
+  const home = await realpath(await mkdtemp(path.join(path.dirname(process.env.XDG_DATA_HOME!), "rewind-")))
   const directory = path.join(home, "project")
   const committed = {
     "one.txt": "one\n",
@@ -59,6 +56,8 @@ test("rewinding past two battles restores every file their winners changed", asy
   await $`git init -q -b main`.cwd(directory).quiet()
   await $`git config user.email test@example.com`.cwd(directory).quiet()
   await $`git config user.name test`.cwd(directory).quiet()
+  // The assertions compare bytes, even where Git's own default is core.autocrlf=true.
+  await $`git config core.autocrlf false`.cwd(directory).quiet()
   await writeFile(path.join(directory, ".gitattributes"), "crlf.txt text eol=crlf\n")
   for (const [file, text] of Object.entries(committed)) await writeFile(path.join(directory, file), text)
   await $`git add .`.cwd(directory).quiet()
