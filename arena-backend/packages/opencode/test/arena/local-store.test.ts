@@ -6,6 +6,7 @@ import { Database } from "bun:sqlite"
 import { describe, expect, test } from "bun:test"
 import { connectLocalStore } from "@/arena/local-store"
 import { MAX_ARTIFACT_BYTES, MAX_RUN_ARTIFACT_BYTES } from "@/arena/artifact"
+import { compileFilter } from "@/arena/sqlite-query"
 import { ArenaTranscriptArtifact } from "@/arena/transcript-artifact"
 import type { ArenaRecord } from "@agent-duel/arena-service/collection"
 import type { ChatDocument, ComparisonDocument, GenerationDocument, RunDocument, TurnDocument } from "@/arena/records"
@@ -64,6 +65,54 @@ function generation(_id: string, callIndex: number, providerGenerationID?: strin
 
 async function temporaryDirectory() {
   return mkdtemp(path.join(os.tmpdir(), "arena-local-store-"))
+}
+
+const generalFields = [
+  ["chat", "chatID"],
+  ["turn", "turnID"],
+  ["run", "runID"],
+  ["session", "sessionID"],
+  ["canonical_session", "canonicalSessionID"],
+  ["source_session", "sourceCanonicalSessionID"],
+  ["state", "state"],
+  ["status", "status"],
+  ["user", "userId"],
+] as const
+const fullIndex = (name: string, field: string) =>
+  `CREATE INDEX arena_documents_${name} ON arena_documents(collection, json_extract(document, '$."${field}"'))`
+const newIndexes: Record<string, string> = Object.fromEntries(
+  generalFields.map(([name, field]) => [
+    name,
+    fullIndex(name, field) + (name === "user" ? "" : ` WHERE json_extract(document, '$."${field}"') IS NOT NULL`),
+  ]),
+)
+/** Every record in each, and one on the collection alone. */
+const olderIndexes: Record<string, string> = {
+  collection: "CREATE INDEX arena_documents_collection ON arena_documents(collection)",
+  ...Object.fromEntries(generalFields.map(([name, field]) => [name, fullIndex(name, field)])),
+}
+
+function generalIndexes(database: Database) {
+  const rows = database
+    .query<
+      { name: string; sql: string },
+      []
+    >("SELECT name, sql FROM sqlite_master WHERE type = 'index' AND name LIKE 'arena_documents_%'")
+    .all()
+  return Object.fromEntries(rows.map((row) => [row.name.replace("arena_documents_", ""), row.sql]))
+}
+
+/** A store with one run and these indexes, as an older version made it or was cut off while making it. */
+function storeWithIndexes(directory: string, indexes: Record<string, string>) {
+  const database = new Database(path.join(directory, "arena.sqlite"))
+  database.run(
+    "CREATE TABLE arena_documents (collection TEXT NOT NULL, id TEXT NOT NULL, document TEXT NOT NULL, PRIMARY KEY(collection, id))",
+  )
+  for (const sql of Object.values(indexes)) database.run(sql)
+  database.run("INSERT INTO arena_documents VALUES ('runs', 'run', ?)", [
+    JSON.stringify({ _id: "run", turnID: "turn", side: "a" }),
+  ])
+  database.close()
 }
 
 describe("local Arena store", () => {
@@ -174,6 +223,92 @@ describe("local Arena store", () => {
       await Promise.all([writer.close(), observer.close()])
     } finally {
       await rm(directory, { recursive: true, force: true })
+    }
+  })
+
+  // Every insert writes to each index that holds the record.
+  test("a new store indexes a record only by the fields it has", async () => {
+    const directory = await temporaryDirectory()
+    try {
+      const store = await connectLocalStore({ directory })
+      expect(generalIndexes(store.database)).toEqual(newIndexes)
+      const records = store.db.collection<ArenaRecord>("records")
+      for (const [name, field] of generalFields) {
+        await records.insertOne({ _id: `${field}-set`, [field]: "value" })
+        await records.insertOne({ _id: `${field}-null`, [field]: null })
+        const where = compileFilter({ [field]: "value" }).sql
+        // Finalized as in the store's `rows`, so the directory can be removed on Windows.
+        const plan = store.database.prepare<{ detail: string }, [string, string]>(
+          `EXPLAIN QUERY PLAN SELECT document FROM arena_documents WHERE collection = ? AND ${where}`,
+        )
+        const steps = plan.all("records", "value")
+        plan.finalize()
+        expect(steps.map((step) => step.detail).join()).toContain(`arena_documents_${name} `)
+        expect(await records.find({ [field]: "value" }).toArray()).toEqual([{ _id: `${field}-set`, [field]: "value" }])
+      }
+      // 18 records, one with a run. The others are in no index for it and are still found, updated and deleted.
+      expect(await records.find({ runID: null }).toArray()).toHaveLength(17)
+      expect(await records.find({ runID: { $exists: false } }).toArray()).toHaveLength(16)
+      expect((await records.updateMany({ runID: null }, { $set: { runID: "later" } })).modifiedCount).toBe(17)
+      expect(await records.find({ runID: "later" }).toArray()).toHaveLength(17)
+      expect((await records.deleteMany({ status: null })).deletedCount).toBe(17)
+      expect(await records.find({}).toArray()).toEqual([{ _id: "status-set", status: "value", runID: "later" }])
+      await store.close()
+    } finally {
+      await rm(directory, { recursive: true, force: true })
+    }
+  })
+
+  // Newer chats have lower ids, and startup recovery takes the last chat of a repository, its newest
+  // within one account. These records have no `userId`, so they are one group.
+  test("a whole collection is read oldest first within one account, on a new and an existing store", async () => {
+    for (const indexes of [undefined, olderIndexes]) {
+      const directory = await temporaryDirectory()
+      try {
+        if (indexes) storeWithIndexes(directory, indexes)
+        const store = await connectLocalStore({ directory })
+        const records = store.db.collection<ArenaRecord>("records")
+        for (const id of ["c", "b", "a"]) await records.insertOne({ _id: id })
+        await records.updateOne({ _id: "c" }, { $set: { status: "saved again" } })
+        expect((await records.find({}).toArray()).map((record) => record._id)).toEqual(["c", "b", "a"])
+        await store.close()
+      } finally {
+        await rm(directory, { recursive: true, force: true })
+      }
+    }
+  })
+
+  test("a store keeps the indexes it has and gets the missing ones, opened twice at once and again", async () => {
+    const some = (indexes: Record<string, string>, names: string[]) =>
+      Object.fromEntries(names.map((name) => [name, indexes[name]!]))
+    for (const [before, after] of [
+      [undefined, newIndexes],
+      [olderIndexes, olderIndexes],
+      // Quit while the store was made, by this version and by an older one.
+      [some(newIndexes, ["chat", "turn"]), newIndexes],
+      [{}, newIndexes],
+      [
+        some(olderIndexes, ["collection", "chat", "turn"]),
+        { ...newIndexes, ...some(olderIndexes, ["collection", "chat", "turn"]) },
+      ],
+    ] as const) {
+      const directory = await temporaryDirectory()
+      try {
+        if (before) storeWithIndexes(directory, before)
+        const [left, right] = await Promise.all([connectLocalStore({ directory }), connectLocalStore({ directory })])
+        expect(generalIndexes(left.database)).toEqual(after)
+        const version = () =>
+          left.database.query<{ schema_version: number }, []>("PRAGMA schema_version").get()!.schema_version
+        const opened = version()
+        const third = await connectLocalStore({ directory })
+        expect(version()).toBe(opened)
+        expect(await third.runs.find({ turnID: "turn" }, { projection: { _id: 1 } }).toArray()).toEqual(
+          before ? [{ _id: "run" }] : [],
+        )
+        await Promise.all([left.close(), right.close(), third.close()])
+      } finally {
+        await rm(directory, { recursive: true, force: true })
+      }
     }
   })
 
