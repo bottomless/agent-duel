@@ -1146,7 +1146,7 @@ describe("ArenaGit", () => {
           lock(path.join(cwd, locked), 0).pipe(Effect.andThen(Effect.exit(save))),
         )
         if (Exit.isSuccess(refused)) throw new Error("The save should have been refused")
-        expect((Cause.squash(refused.cause) as OperationError).message).toContain(rules)
+        expect((Cause.squash(refused.cause) as OperationError).message).toContain(path.normalize(rules))
         // Retry works once the rules can be read again.
         const saved = yield* save
         expect(yield* git(cwd, "ls-tree", "-r", "--name-only", saved.finalCommit)).not.toContain(".env")
@@ -1228,7 +1228,8 @@ describe("ArenaGit", () => {
     }),
   )
 
-  unreadableTest("saves when the user's own ignore file, outside the project, cannot be read", () =>
+  // On Windows `git status` itself fails without that file, so no battle starts.
+  unreadableModeTest("saves when the user's own ignore file, outside the project, cannot be read", () =>
     Effect.gen(function* () {
       const { path: cwd } = yield* scopedTmpdir({ git: true })
       const { path: home } = yield* scopedTmpdir()
