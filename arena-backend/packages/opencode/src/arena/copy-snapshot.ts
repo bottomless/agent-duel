@@ -51,6 +51,7 @@ import {
 import { ALL_IGNORED_PATHS_COMMAND, IGNORED_PATHS_COMMAND, withEmptyIgnoredFolders } from "./warm"
 
 const execFile = promisify(nodeExecFile)
+const snapshotCloneFn = new WeakMap<CopyManifest, Clone>()
 
 /**
  * The ignored content of a checkout, as the roots git lists rather than the files under them.
@@ -793,7 +794,7 @@ export async function createIgnoredContentSnapshot(input: IgnoredContentSnapshot
     })
   }
 
-  return {
+  const result: CopyManifest = {
     manifestID: randomUUID(),
     canonicalRoot: canonical,
     resolvedPolicy: policy,
@@ -802,6 +803,8 @@ export async function createIgnoredContentSnapshot(input: IgnoredContentSnapshot
     createdAt: new Date().toISOString(),
     ...(input.scan ? { scan: true } : {}),
   }
+  snapshotCloneFn.set(result, input.clone ?? cloneTree)
+  return result
 }
 
 /**
@@ -950,6 +953,7 @@ async function seedEntry(
     readonly link: LinkDependency
     readonly canonicalRoot: string
     readonly targetRoot: string
+    readonly overrideClone?: boolean
   },
 ): Promise<Seeded> {
   // Whatever is already at the target is not from the base tree: git only collapses a
@@ -978,7 +982,7 @@ async function seedEntry(
       ...(linkOptions ? { canonicalRoot: linkOptions.canonicalRoot, targetRoot: linkOptions.targetRoot } : {}),
     })
     if (linked) return { kind: "cloned", omitted: [] }
-  } else if (entry.method !== "copy") {
+  } else if (linkOptions?.overrideClone || entry.method !== "copy") {
     if (await clone(source, target, { staging, signal })) return { kind: "cloned", omitted: [] }
   }
   let vanished: string | undefined
@@ -1003,7 +1007,7 @@ async function seedEntry(
   await discardExisting(target, trash)
   const readable = {
     source,
-    clone: entry.method === "copy" || entry.method === "hardlink" ? undefined : clone,
+    clone: (entry.method === "copy" && !linkOptions?.overrideClone) || entry.method === "hardlink" ? undefined : clone,
     whole: false,
     signal,
   }
@@ -1061,6 +1065,7 @@ export async function copyIgnoredSeed(input: SeedCopyInput): Promise<SeedCopyRes
   const trash = input.trash ?? seedTrash(canonical)
   await mkdir(targetRoot, { recursive: true })
   const entries = copiedEntries(input.manifest)
+  const overrideClone = (snapshotCloneFn.get(input.manifest) ?? cloneTree) !== clone
   const results = await mapConcurrent(entries, input.concurrency ?? 4, async (entry) => {
     const source = join(canonical, entry.relativePath)
     const target = join(targetRoot, entry.relativePath)
@@ -1070,6 +1075,7 @@ export async function copyIgnoredSeed(input: SeedCopyInput): Promise<SeedCopyRes
         link,
         canonicalRoot: canonical,
         targetRoot,
+        overrideClone,
       })
     ).kind
   })
@@ -2212,6 +2218,7 @@ export async function applyIgnoredResync(input: IgnoredResyncApplyInput): Promis
       link,
       canonicalRoot: canonical,
       targetRoot,
+      overrideClone: (snapshotCloneFn.get(input.manifest) ?? cloneTree) !== clone,
     })
     leftOut.push(...seeded.omitted)
     if (seeded.kind === "left-out") return undefined

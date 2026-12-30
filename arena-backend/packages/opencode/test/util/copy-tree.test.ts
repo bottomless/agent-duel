@@ -16,6 +16,7 @@ import {
 import os from "os"
 import path from "path"
 import {
+  canCloneDirectory,
   canHardlinkDirectory,
   cloneTree,
   copyDirectory,
@@ -117,11 +118,12 @@ describe("copyTree", () => {
     expect(readdirSync(staging)).toEqual([])
   })
 
-  // Windows has no clone to stop: `cloneTree` returns at once.
+  // Non-CoW volumes (Windows NTFS, Linux ext4) have no clone to stop: `cloneTree` returns at once.
   test.skipIf(process.platform === "win32")(
     "stops a staged clone partway and leaves neither the target nor the staged tree",
     async () => {
       const root = workspace()
+      if (!(await canCloneDirectory(root))) return
       for (let index = 0; index < 4000; index++) write(root, `source/pkg-${index}/index.js`, String(index))
       const staging = path.join(root, "staging")
       const controller = new AbortController()
@@ -257,7 +259,7 @@ describe("linkDependencyTree", () => {
     if (process.platform === "win32") {
       symlinkSync(path.join(canonical, "packages/shared"), path.join(source, "@scope/shared"), "junction")
     } else {
-      symlinkSync("../../../packages/shared", path.join(source, "@scope/shared"))
+      symlinkSync("../../packages/shared", path.join(source, "@scope/shared"))
     }
 
     const worktree = path.join(root, "worktree-a")

@@ -36,9 +36,9 @@ import {
   type RootObservation,
   type SlotRootRecord,
 } from "@/arena/copy-snapshot"
-import { copyDirectory } from "@/util/copy-tree"
+import { canCloneDirectory, copyDirectory } from "@/util/copy-tree"
 
-const canClone = process.platform === "darwin" || process.platform === "linux"
+const canClone = await canCloneDirectory(tmpdir())
 /** File modes deny nothing to root, and Windows has none. */
 const cannotDenyReads = process.platform === "win32" || process.getuid?.() === 0
 
