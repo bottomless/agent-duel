@@ -66,6 +66,12 @@ export interface Interface extends State.Transformable<Editor> {
    * absent from its selected tree is removed; paths outside the map are untouched.
    */
   readonly restore: (input: RestoreInput) => Effect.Effect<void, Error>
+
+  /**
+   * Agent Duel vendor patch: the Git directory that holds this Location's trees, created when missing.
+   * Arena copies a battle winner's trees into the chat's own store before the winner's is deleted.
+   */
+  readonly store: () => Effect.Effect<AbsolutePath, Error>
 }
 
 export class Service extends Context.Service<Service, Interface>()("@opencode/Snapshot") {}
@@ -77,6 +83,7 @@ const noop: Interface = {
   files: () => Effect.succeed([]),
   diff: () => Effect.succeed([]),
   restore: () => Effect.void,
+  store: () => Effect.fail(new Error({ operation: "restore", message: "Snapshots are unavailable" })),
 }
 
 const layer = Layer.effect(
@@ -247,7 +254,12 @@ const layer = Layer.effect(
         .pipe(Effect.mapError((cause) => failure("restore", cause)))
     })
 
-    return Service.of({ transform: state.transform, reload: state.reload, capture, files, diff, restore })
+    const store = Effect.fn("Snapshot.store")(function* () {
+      const repo = yield* repository.pipe(Effect.mapError((cause) => failure("restore", cause)))
+      return repo.snapshotRepository.gitDirectory
+    })
+
+    return Service.of({ transform: state.transform, reload: state.reload, capture, files, diff, restore, store })
   }).pipe(Effect.withSpan("Snapshot.boot")),
 )
 

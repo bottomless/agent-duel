@@ -1210,6 +1210,12 @@ that nothing opens again. The engine deletes a released run's repository once no
 at startup. It hashes only run worktrees, so a standalone OpenCode's data in the same directory is
 never matched.
 
+A step names the files it started from by a tree ID, and the tree is in the repository of the folder
+the step ran in. The graft moves the winner's messages to the chat, so it also copies the trees they
+name into the checkout's repository (`arena/rewind-trees.ts`). "Rewind conversation and files" reads
+them there after the winner's own repository is gone. A battle voted before that copy existed can be
+rewound with its files only when the checkout's Git holds the same trees.
+
 A chat's pool directory carries Time Machine's sticky exclusion attribute (`arena/backup-exclusion.ts`):
 its slots are copies the next battle can build again. Spotlight already skips `.agent-duel`, whose
 name is hidden. Worktrees the user works in, under `.agent-duel/worktrees/<id>`, stay in backups.
