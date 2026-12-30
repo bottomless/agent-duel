@@ -1962,7 +1962,7 @@ checkout does not ignore. The contestant is checked against the base, and in a c
 apply.
 
 Two states a side can leave behind have no snapshot in Git, and a save that failed on them failed on
-every Retry too. On macOS and Linux, a file the system refuses to read, or a folder it refuses to open, stays
+every Retry too. A file the system refuses to read, or a folder it refuses to open, stays
 out of the result and is named in the engine log. A file of the battle base among them keeps the
 version the side staged, or else the one the battle started with, the developer's unstaged edits
 included: a missing or older one reads as the side's change, and the vote would take it from the
@@ -1970,8 +1970,14 @@ developer's checkout. An entry the side brought back to `HEAD` by unstaging does
 Edits the side made to it without staging them are only in its worktree. Unreadable ignore rules
 (`.gitignore`, `info/exclude`, a `core.excludesFile` in the project) still fail the save: without them
 Git lists ignored files such as `.env` as new. Each Git command that reads the rules is checked, since a
-process of the side can lock them during the save. On Windows any unreadable file fails it, because a file
-another program holds open can look the same.
+process of the side can lock them during the save.
+
+Windows also refuses to read a file another program has open, and Git reports both the same way. The
+save opens the file itself, where the two have different codes (`refuses` in `arena/git.ts`). A file in
+use is never left out, since its edit would be lost: the save waits two seconds for it, then fails, and
+Retry works once that program lets go. Git for Windows also stages the tracked files of a folder it
+cannot open as deleted, from its cache of folder listings, so the save turns that cache off once it sees
+such a folder.
 
 A merge, rebase or cherry-pick left in conflict is saved with its files as they are on disk, markers
 included, while the index tree gets `HEAD`'s version of each conflicted file: the winner's markers

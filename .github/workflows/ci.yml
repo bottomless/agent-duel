@@ -91,11 +91,8 @@ jobs:
           bun test --timeout 120000 test/arena/git.test.ts -t "^ArenaGit (?!apply).*(unreadable| locks |a lock$|is locked|closed folder|cannot be read|program holds|merge is open|merge unresolved|branches renamed)"
       - name: Generated cases (temporary)
         if: always()
-        shell: bash
         working-directory: arena-backend/packages/opencode
-        run: |
-          for k in 1 2 3 4; do bun run test/arena/zz-fuzz.ts $((k*10000)) 240 > fuzz-$k.txt 2>&1 & done; wait
-          cat fuzz-*.txt
+        run: bun run test/arena/zz-fuzz-all.ts
       - name: Verify post-vote publication and recovery
         working-directory: arena-backend/packages/opencode
         run: bun run test ./test/arena/battle-finalize-recovery.e2e.test.ts -t "winner publication after the vote" --bail

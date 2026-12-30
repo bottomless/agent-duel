@@ -72,7 +72,7 @@ async function one(seed: number): Promise<string[]> {
       const k = r(), d = pick(DIRS)
       if (k < 0.4) { if (await put(w, d + ".gitignore", ".env\n*.key\n")) rules.push(d + ".gitignore") }
       else if (k < 0.6) { const f = d + pick(["ignore-rules", ".rules ", "nl\nrules", ".gitignore"].filter(valid)); if (await put(w, f, ".env\n*.key\n")) { rules.push(f); await sh(w, "config", "core.excludesFile", chance(0.5) ? f : path.join(w, f)) } }
-      else if (k < 0.7) { await put(top, "home-ignore", ".env\n*.key\n"); await sh(w, "config", "core.excludesFile", extra); if (chance(0.5)) { await shut_(extra, 0); modes.push([extra, 0o644]) } }
+      else if (k < 0.7) { await put(top, "home-ignore", ".env\n*.key\n"); await sh(w, "config", "core.excludesFile", extra); if (!WIN && chance(0.5)) { await shut_(extra, 0); modes.push([extra, 0o644]) } }
       else if (k < 0.8) { const f = d + ".gitignore"; await fs.mkdir(path.join(w, d), { recursive: true }).catch(() => undefined); await fs.symlink(".gitignore", path.join(w, f)).catch(() => undefined) }
       else if (k < 0.9) { await put(w, d + ".gitattributes", "*.txt text\n") }
     }
