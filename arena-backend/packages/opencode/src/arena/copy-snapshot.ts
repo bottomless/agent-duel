@@ -737,9 +737,11 @@ export async function createIgnoredContentSnapshot(input: IgnoredContentSnapshot
  * changes it and an edit deep inside does not — accepted, because a stale warm pair costs a
  * re-clone measured in seconds, and re-checking the tree would cost the walk the clone
  * exists to avoid. Omissions decided from the path alone still hold, and a root left out as
- * unreadable stays so while its own lstat holds, since a chmod or chown moves its ctime. The
- * ones decided from the tree's size cannot be re-checked without walking it and count as
- * changed.
+ * unreadable stays so while its own lstat holds, since a chmod or chown moves its ctime. So does
+ * a root left out for its size, on the same terms as a copied tree: a package added or removed
+ * moves it, a file rewritten deep inside does not, and re-checking the size would walk the tree.
+ * Counting it as changed refreshed every warm pair of a checkout whose ignored content passes the
+ * limit, which is where nothing can be cloned and a refresh costs the most.
  */
 export async function matchesIgnoredContentSnapshot(input: IgnoredContentMatchInput): Promise<boolean> {
   const canonical = await realpath(input.canonical)
@@ -769,7 +771,9 @@ export async function matchesIgnoredContentSnapshot(input: IgnoredContentMatchIn
         continue
       }
       if (reason === "nested_worktree" && nested.has(relativePath)) continue
-      if (reason === "copy_failed" && entry.sourceIdentity) {
+      const heldByIdentity =
+        reason === "copy_failed" || reason === "ignored_total_limit" || reason === "ignored_file_too_large"
+      if (heldByIdentity && entry.sourceIdentity) {
         const stats = await lstat(join(canonical, relativePath)).catch(() => undefined)
         if (stats && sameIdentity(entry.sourceIdentity, identity(stats))) continue
       }

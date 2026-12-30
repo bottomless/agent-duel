@@ -248,6 +248,41 @@ describe("Arena ignored-content snapshot", () => {
     expect(cloned.entries.find((entry) => entry.relativePath === "ignored")?.logicalBytes).toBe(0)
   })
 
+  test("keeps a root left out for its size unchanged while the root itself holds", async () => {
+    // A checkout whose dependencies pass the limit, where nothing can be cloned: every warm pair
+    // was refreshed because such a root always counted as changed.
+    const root = await repository()
+    await mkdir(join(root, "ignored", "package"), { recursive: true })
+    await writeFile(join(root, "ignored", "package", "index.js"), "x".repeat(64))
+    await writeFile(join(root, "config.secret"), "s".repeat(64))
+    const policy = { ignoredFileMaxBytes: 32, ignoredTotalMaxBytes: 32 }
+    const manifest = await createIgnoredContentSnapshot({ canonical: root, policy, clone: async () => undefined })
+    expect(manifest.entries.find((entry) => entry.relativePath === "ignored")).toMatchObject({
+      state: "omitted",
+      omissionReason: "ignored_total_limit",
+    })
+    expect(manifest.entries.find((entry) => entry.relativePath === "config.secret")).toMatchObject({
+      state: "omitted",
+      omissionReason: "ignored_file_too_large",
+    })
+    expect(await matchesIgnoredContentSnapshot({ canonical: root, policy, manifest })).toBe(true)
+
+    // A file rewritten deep inside leaves the root as it was, as it does for a copied tree.
+    await writeFile(join(root, "ignored", "package", "index.js"), "y".repeat(64))
+    expect(await matchesIgnoredContentSnapshot({ canonical: root, policy, manifest })).toBe(true)
+
+    // A package added moves the root.
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    await mkdir(join(root, "ignored", "added"))
+    expect(await matchesIgnoredContentSnapshot({ canonical: root, policy, manifest })).toBe(false)
+
+    // A file left out as too large is held by its own size and times.
+    const again = await createIgnoredContentSnapshot({ canonical: root, policy, clone: async () => undefined })
+    expect(await matchesIgnoredContentSnapshot({ canonical: root, policy, manifest: again })).toBe(true)
+    await writeFile(join(root, "config.secret"), "s".repeat(16))
+    expect(await matchesIgnoredContentSnapshot({ canonical: root, policy, manifest: again })).toBe(false)
+  })
+
   test.skipIf(cannotDenyReads)("leaves out of both contestants alike what this process cannot read", async () => {
     // A root-owned file from a `sudo` run, or a folder a container wrote as another user.
     const root = await repository("secret/\nlocked/\n*.secret\n")
