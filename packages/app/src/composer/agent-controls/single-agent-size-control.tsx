@@ -11,7 +11,7 @@ import {
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
-import type { SingleAgentModelSize } from "@/arena/single-agent";
+import { SINGLE_AGENT_MODELS, type SingleAgentModelSize } from "@/arena/single-agent";
 import type { Theme } from "@/styles/theme";
 
 const ThemedChevronDown = withUnistyles(ChevronDown);
@@ -64,7 +64,7 @@ export function SingleAgentSizeControl({
         </DropdownMenuTrigger>
         <DropdownMenuContent side="top" align="start" offset={8} width={300}>
           <Text style={styles.explanation}>
-            {t("arena.mediumHelp", { model: "GPT Luna 5.6 Xhigh" })}
+            {t("arena.mediumHelp", { model: SINGLE_AGENT_MODELS.medium.label })}
           </Text>
           <Text style={styles.explanation}>{t("arena.frontierHelp")}</Text>
         </DropdownMenuContent>
@@ -85,7 +85,7 @@ export function SingleAgentSizeControl({
             selected={value === "medium"}
             disabled={disabled}
             onSelect={selectMedium}
-            description={t("arena.noRatingModel", { model: "GPT Luna 5.6 Xhigh" })}
+            description={t("arena.noRatingModel", { model: SINGLE_AGENT_MODELS.medium.label })}
             testID="arena-single-agent-size-medium"
           >
             {t("arena.medium")}

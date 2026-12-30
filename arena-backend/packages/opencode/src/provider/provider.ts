@@ -1301,7 +1301,7 @@ function arenaProvider(): Info {
   const medium = {
     ...model,
     id: ModelV2.ID.make(ArenaModelProfile.medium.id),
-    name: "GPT Luna 5.6 Xhigh",
+    name: "DeepSeek V4.1 Flash 1214",
     api: { ...model.api, id: ArenaModelProfile.medium.id },
     limit: {
       context: ArenaModelProfile.medium.contextWindow,

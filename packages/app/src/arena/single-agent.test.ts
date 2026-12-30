@@ -67,7 +67,7 @@ describe("single-agent rating gate", () => {
     expect(SINGLE_AGENT_MODELS.medium).toEqual({
       model: "arena/medium",
       thinking: "xhigh",
-      label: "GPT Luna 5.6 Xhigh",
+      label: "DeepSeek V4.1 Flash 1214",
     });
   });
 });
@@ -78,7 +78,7 @@ describe("singleAgentTurnsByPrompt", () => {
       messageID: "msg_engine",
       clientMessageID: "msg_client",
       modelSize: "medium" as const,
-      identity: { name: "GPT Luna 5.6 Xhigh" },
+      identity: { name: "DeepSeek V4.1 Flash 1214" },
     };
     const unrated = { messageID: "msg_other", modelSize: "frontier" as const };
     const byPrompt = singleAgentTurnsByPrompt([medium, unrated]);

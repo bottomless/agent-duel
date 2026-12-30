@@ -1,7 +1,12 @@
 import { afterEach, describe, expect, mock, spyOn, test } from "bun:test"
-import { defaultPool, mediumModel } from "@agent-duel/arena-service/default-pool"
+import { defaultPool, mediumModel, unnamedMediumModel } from "@agent-duel/arena-service/default-pool"
 import { utilityModels } from "@agent-duel/arena-service/utility-model"
-import { createBattleAssignments, invalidateBattleDecision, resolveAssignments } from "@/arena/assignment-client"
+import {
+  createBattleAssignments,
+  createSingleAssignment,
+  invalidateBattleDecision,
+  resolveAssignments,
+} from "@/arena/assignment-client"
 import { createArenaBackend } from "@/arena/backend"
 import { hashArenaControlToken, setArenaCredentials } from "@/arena/credentials"
 import { backend, closeStore, contestantFetch, registry, store } from "@/arena/runtime"
@@ -39,7 +44,7 @@ function fakeNetwork(catalogAvailable = true) {
     if (request.url === "https://openrouter.ai/api/v1/models/user") {
       if (!catalogAvailable) return new Response(null, { status: 503 })
       return Response.json({
-        data: [...defaultPool, mediumModel].map((profile) => ({
+        data: [...defaultPool, mediumModel, unnamedMediumModel].map((profile) => ({
           canonical_slug: profile.canonicalSlug,
           context_length: profile.contextWindow,
           architecture: { input_modalities: ["text", "image"], output_modalities: ["text"] },
@@ -88,6 +93,43 @@ describe("Arena backend", () => {
       new Error("OpenRouter model catalog request failed with status 503"),
     )
     expect(requests).toHaveLength(1)
+  })
+
+  test("names Medium's model from the draw and never a frontier contestant", async () => {
+    await using directory = await tmpdir()
+    process.env.PASEO_HOME = directory.path
+    fakeNetwork()
+    setArenaCredentials({
+      mode: "byok",
+      openRouterApiKey: "sk-or-v1-user-key",
+      controlTokenHash: hashArenaControlToken("local-control-token"),
+    })
+    expect(await createSingleAssignment("single-medium", "medium")).toEqual({
+      assignmentID: expect.any(String),
+      model: mediumModel.displayName,
+    })
+    expect(await createSingleAssignment("single-frontier", "frontier")).toEqual({ assignmentID: expect.any(String) })
+  })
+
+  test("leaves Medium unnamed when the control plane predates the name", async () => {
+    let headers: Headers | undefined
+    globalThis.fetch = Object.assign(
+      async (_input: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]) => {
+        headers = new Headers(init?.headers)
+        return Response.json({ assignments: [{ assignmentID: "opaque" }], decided: false })
+      },
+      { preconnect: originalFetch.preconnect.bind(originalFetch) },
+    )
+    setArenaCredentials({
+      mode: "hosted",
+      researchPartition: "test-research-partition",
+      researchAccountID: "test-account",
+      token: "test-session",
+      controlPlaneUrl: "https://control.test",
+      controlTokenHash: hashArenaControlToken("local-control-token"),
+    })
+    expect(await createSingleAssignment("single-medium", "medium")).toEqual({ assignmentID: "opaque" })
+    expect(headers?.get("x-arena-names-medium")).toBe("1")
   })
 
   test("BYOK invalidates a delayed decision exactly once per epoch in SQLite", async () => {

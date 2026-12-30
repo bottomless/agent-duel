@@ -199,7 +199,7 @@ describe("a chat's single-agent turns", () => {
     sessionID,
     messageID,
     modelSize,
-    assignment,
+    assignment: { ...assignment, model: modelSize === "medium" ? "DeepSeek V4.1 Flash 1214" : assignment.model },
     ...(vote ? { vote } : {}),
     createdAt: now,
     updatedAt: now,
@@ -211,9 +211,15 @@ describe("a chat's single-agent turns", () => {
       await store.claimSingleAgentRating(rating("session-source", "msg_01", "medium"))
       await store.claimSingleAgentRating(rating("session-source", "msg_03", "frontier", "up"))
       await store.claimSingleAgentRating(rating("session-source", "msg_05", "frontier"))
-      await store.claimSingleAgentRating({ ...rating("session-source", "msg_07", "medium"), clientMessageID: "client_07" })
+      // Recorded before Medium's name was.
+      const { model: _, ...unnamed } = assignment
+      await store.claimSingleAgentRating({
+        ...rating("session-source", "msg_07", "medium"),
+        assignment: unnamed,
+        clientMessageID: "client_07",
+      })
       expect(project(await store.snapshot("source")).singleAgentTurns).toEqual([
-        { messageID: "msg_01", modelSize: "medium", identity: { name: "GPT Luna 5.6 Xhigh" } },
+        { messageID: "msg_01", modelSize: "medium", identity: { name: "DeepSeek V4.1 Flash 1214" } },
         { messageID: "msg_03", modelSize: "frontier", identity: { name: "Contestant" } },
         { messageID: "msg_05", modelSize: "frontier" },
         {

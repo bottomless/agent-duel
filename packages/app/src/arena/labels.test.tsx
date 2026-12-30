@@ -120,7 +120,11 @@ describe("Arena labels", () => {
     await act(() => i18n.changeLanguage("zh-CN"));
     expect(view.getByRole("button", { name: "模型规格：中等" })).toBeTruthy();
     expect(view.getByRole("button", { name: "关于模型规格和必需评价" })).toBeTruthy();
-    expect(view.getByText("中等规格使用 GPT Luna 5.6 Xhigh，无需评价即可无限使用。")).toBeTruthy();
+    expect(
+      view.getByText(
+        "中等规格使用 DeepSeek V4.1 Flash 1214，无需评价。它会计入你每周的单智能体额度，审阅对战并投票可增加额度。",
+      ),
+    ).toBeTruthy();
   });
 
   it("translates expanded transition status badges and leaves commands intact", async () => {

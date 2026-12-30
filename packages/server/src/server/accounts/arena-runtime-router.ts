@@ -148,7 +148,7 @@ function sendFailure(res: express.Response, path: string, error: unknown): void 
 }
 
 // Keep-alive marks cache pings; compaction marks steps the control plane can ask to summarize;
-// media type names an uploaded file's type.
+// media type names an uploaded file's type; names medium asks for the name of Medium's model.
 const forwardedRequestHeaders = [
   "x-arena-assignment-id",
   "x-arena-scope-id",
@@ -158,6 +158,7 @@ const forwardedRequestHeaders = [
   "x-arena-follow-up-target",
   "x-arena-compaction",
   "x-arena-media-type",
+  "x-arena-names-medium",
 ];
 
 function forwardedHeaders(

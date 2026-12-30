@@ -3,7 +3,7 @@ import os from "node:os"
 import path from "node:path"
 import { describe, expect, test } from "bun:test"
 import { createArenaService, type Fetch, type ModelPool } from "@agent-duel/arena-service"
-import { mediumModel } from "@agent-duel/arena-service/default-pool"
+import { mediumModel, unnamedMediumModel } from "@agent-duel/arena-service/default-pool"
 import { utilityModels } from "@agent-duel/arena-service/utility-model"
 import { connectLocalStore } from "@/arena/local-store"
 
@@ -72,10 +72,10 @@ async function localService(input: {
   const fetch: Fetch = async (url, init) => {
     if (String(url) === "https://openrouter.ai/api/v1/models/user") {
       catalogRequests++
-      const data = [...pool, mediumModel].map((profile, index) => ({
+      const data = [...pool, mediumModel, unnamedMediumModel].map((profile, index) => ({
         canonical_slug: profile.canonicalSlug,
         context_length: profile.contextWindow,
-        top_provider: { max_completion_tokens: [450_000, null, 450_000, 128_000][index] },
+        top_provider: { max_completion_tokens: [450_000, null, 450_000, 128_000, 128_000][index] },
         architecture: { input_modalities: ["text", "image"], output_modalities: ["text"] },
         supported_parameters: ["reasoning", "reasoning_effort", "tool_choice", "tools"],
         reasoning: { supported_efforts: ["high", "xhigh"] },
@@ -326,7 +326,7 @@ describe("Arena service on the desktop SQLite local store", () => {
     expect(arena.upstream).toHaveLength(1)
   })
 
-  test("routes a Medium assignment with its catalog output and xhigh reasoning", async () => {
+  test("routes an older desktop's Medium assignment with its catalog output and xhigh reasoning", async () => {
     await using arena = await localService({ ids: ["assignment-medium"], random: [0.5] })
 
     const created = await arena.assignments({

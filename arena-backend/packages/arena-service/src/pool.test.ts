@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test"
 import type { ArenaDb } from "./collection"
 import { sampleOne, samplePair, validateCatalog, validateOpenRouter, type ModelPool, type ModelProfile } from "./pool"
 import { createArenaService } from "./service"
-import { mediumModel } from "./default-pool"
+import { mediumModel, unnamedMediumModel } from "./default-pool"
 
 // The control plane's development profiles, so the expectations name real contestants.
 const pool = [
@@ -150,7 +150,7 @@ describe("Arena model pool", () => {
         calls++
         expect(String(input)).toBe("https://openrouter.ai/api/v1/models/user")
         expect(new Headers(init?.headers).get("authorization")).toBe("Bearer server-secret")
-        const data = [...pool, mediumModel].map(catalogModel)
+        const data = [...pool, mediumModel, unnamedMediumModel].map(catalogModel)
         return Response.json({ data: calls === 1 ? data.slice(0, 2) : data })
       },
     })

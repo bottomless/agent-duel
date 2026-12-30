@@ -1,7 +1,7 @@
 import { describe, expect, spyOn, test } from "bun:test"
 import type { ArenaDb } from "./collection"
 import type { Fetch } from "./context"
-import { defaultPool, mediumModel } from "./default-pool"
+import { defaultPool, mediumModel, unnamedMediumModel } from "./default-pool"
 import { probeRouting } from "./openrouter"
 import type { ModelPool } from "./pool"
 import { createArenaService, type ArenaServiceOptions } from "./service"
@@ -2951,7 +2951,7 @@ describe("OpenRouter proxy", () => {
   test.skipIf(!process.env.ARENA_PROBE_OPENROUTER_KEY)(
     "the default pool and Medium accept the routing fields on OpenRouter",
     async () => {
-      await probeRouting([...defaultPool, mediumModel], process.env.ARENA_PROBE_OPENROUTER_KEY!)
+      await probeRouting([...defaultPool, mediumModel, unnamedMediumModel], process.env.ARENA_PROBE_OPENROUTER_KEY!)
     },
     120_000,
   )
@@ -3188,7 +3188,7 @@ describe("OpenRouter proxy", () => {
     expect(upstreamBody).toMatchObject({ messages, tools })
   })
 
-  test("forces xhigh reasoning for a medium assignment", async () => {
+  test("forces xhigh reasoning for a medium assignment whose profile sets none", async () => {
     let upstreamBody: Record<string, unknown> | undefined
     const proxy = openrouter({
       db: async () =>

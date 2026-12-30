@@ -4,7 +4,7 @@ import type { ArenaSnapshot } from "@getpaseo/protocol/arena/rpc-schemas";
 export type SingleAgentModelSize = NonNullable<ArenaSnapshot["singleAgent"]>["modelSize"];
 
 export const SINGLE_AGENT_MODELS = {
-  medium: { model: "arena/medium", thinking: "xhigh", label: "GPT Luna 5.6 Xhigh" },
+  medium: { model: "arena/medium", thinking: "xhigh", label: "DeepSeek V4.1 Flash 1214" },
   frontier: {
     model: "arena/contestant",
     thinking: "high",

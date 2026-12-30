@@ -1,9 +1,9 @@
 import { createHash } from "crypto"
-import { isAssignmentDecision, type AssignmentDecision } from "./assignment-decision"
+import { NAMES_MEDIUM_HEADER, isAssignmentDecision, type AssignmentDecision } from "./assignment-decision"
 import { isDuplicateKeyError, type ArenaCollection, type ArenaDb } from "./collection"
 import { authorize, type ArenaContext, type ResolveDetails } from "./context"
 import type { StoredGenerationMetrics } from "./metrics"
-import { mediumModel } from "./default-pool"
+import { unnamedMediumModel } from "./default-pool"
 import { sampleOne, samplePair, type ModelProfile } from "./pool"
 
 export type SingleAgentModelSize = "medium" | "frontier"
@@ -26,7 +26,10 @@ type AssignmentSetDocument = {
   revealedAt?: Date
 }
 
-type PublicAssignment = Pick<PrivateAssignment, "assignmentID">
+type PublicAssignment = Pick<PrivateAssignment, "assignmentID"> & {
+  /** Medium's display name. A contestant's stays out until its reveal. */
+  readonly model?: string
+}
 
 type AssignmentGenerationMetricsDocument = StoredGenerationMetrics & {
   readonly _id: string
@@ -48,8 +51,11 @@ function setID(userId: string, kind: AssignmentSetDocument["kind"], scopeID: str
   return createHash("sha256").update(`${userId.length}:${userId}|${kind}|${scopeID}`).digest("hex")
 }
 
-function publicAssignments(document: AssignmentSetDocument): readonly PublicAssignment[] {
-  return document.assignments.map(({ assignmentID }) => ({ assignmentID }))
+function publicAssignments(document: AssignmentSetDocument, namesMedium: boolean): readonly PublicAssignment[] {
+  return document.assignments.map(({ assignmentID, model, modelSize }) => ({
+    assignmentID,
+    ...(namesMedium && document.kind === "single" && modelSize === "medium" ? { model: model.displayName } : {}),
+  }))
 }
 
 /** A request the caller got wrong. Anything else thrown while answering one is the service's own failure. */
@@ -84,15 +90,21 @@ function requireOnly(input: Record<string, unknown>, allowed: readonly string[])
 // `decided` lets the engine skip a scope an earlier, since-forgotten battle already decided: a store
 // restored behind the control plane reuses turn IDs. It rides on the draw the engine already waits
 // for, so the check costs no round trip of its own.
-function createAnswer(document: AssignmentSetDocument) {
+function createAnswer(document: AssignmentSetDocument, namesMedium = false) {
   return Response.json({
-    assignments: publicAssignments(document),
+    assignments: publicAssignments(document, namesMedium),
     decided: document.decision !== undefined,
     ...(document.decisionEpoch !== undefined ? { decisionEpoch: document.decisionEpoch } : {}),
   })
 }
 
-async function createSet(db: ArenaDb, context: ArenaContext, userId: string, input: Record<string, unknown>) {
+async function createSet(
+  db: ArenaDb,
+  context: ArenaContext,
+  userId: string,
+  input: Record<string, unknown>,
+  namesMedium: boolean,
+) {
   requireOnly(input, ["action", "kind", "scopeID", "modelSize"])
   const kind = input.kind
   if (kind !== "battle" && kind !== "single") throw new InvalidRequestError("Arena assignment kind is invalid")
@@ -109,16 +121,17 @@ async function createSet(db: ArenaDb, context: ArenaContext, userId: string, inp
   const assignments = collection(db)
   const id = setID(userId, kind, scopeID)
   const existing = await assignments.findOne({ _id: id, userId, kind, scopeID })
-  if (existing) return createAnswer(existing)
+  if (existing) return createAnswer(existing, namesMedium)
 
   // Recovery reads a saved pair through create. Only a new draw needs the model catalog.
   const apiKey = context.openRouterApiKey
   if (!apiKey) return Response.json({ error: "Arena contestants are unavailable" }, { status: 503 })
   const outputs = await context.validateModels(apiKey)
+  const medium = namesMedium ? context.mediumModel : unnamedMediumModel
   const profiles =
     kind === "battle"
       ? samplePair(context.pool, context.random)
-      : [modelSize === "medium" ? mediumModel : sampleOne(context.pool, context.random)]
+      : [modelSize === "medium" ? medium : sampleOne(context.pool, context.random)]
   const privateAssignments: readonly PrivateAssignment[] = profiles.map((profile) => {
     const maxCompletionTokens = outputs?.get(profile.canonicalSlug)
     const model = maxCompletionTokens === undefined ? profile : { ...profile, maxCompletionTokens }
@@ -136,12 +149,12 @@ async function createSet(db: ArenaDb, context: ArenaContext, userId: string, inp
   }
   try {
     await assignments.insertOne(document)
-    return createAnswer(document)
+    return createAnswer(document, namesMedium)
   } catch (error) {
     if (!isDuplicateKeyError(error)) throw error
     const raced = await assignments.findOne({ _id: id, userId, kind, scopeID })
     if (!raced) throw error
-    return createAnswer(raced)
+    return createAnswer(raced, namesMedium)
   }
 }
 
@@ -322,7 +335,10 @@ export async function handleAssignmentsRequest(request: Request, context: ArenaC
     // deployment may read the request again in `db`.
     input = record(parsed(await request.clone().text()))
     const db = await context.db()
-    if (input.action === "create") return await createSet(db, context, caller.id, input)
+    if (input.action === "create") {
+      const namesMedium = request.headers.get(NAMES_MEDIUM_HEADER) === "1"
+      return await createSet(db, context, caller.id, input, namesMedium)
+    }
     if (input.action === "invalidate") return await invalidateDecision(db, caller.id, input)
     if (input.action === "resolve") return await resolveSet(db, context, caller.id, input)
     throw new InvalidRequestError("Arena assignment action is invalid")
