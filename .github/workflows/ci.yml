@@ -89,10 +89,6 @@ jobs:
           git config --global user.name CI
           git config --global user.email ci@localhost
           bun test --timeout 120000 test/arena/git.test.ts -t "^ArenaGit (?!apply).*(unreadable| locks |a lock$|is locked|closed folder|cannot be read|program holds|merge is open|merge unresolved|branches renamed)"
-      - name: Generated cases (temporary)
-        if: always()
-        working-directory: arena-backend/packages/opencode
-        run: bun run test/arena/zz-fuzz-all.ts
       - name: Verify post-vote publication and recovery
         working-directory: arena-backend/packages/opencode
         run: bun run test ./test/arena/battle-finalize-recovery.e2e.test.ts -t "winner publication after the vote" --bail
