@@ -306,6 +306,8 @@ async function load() {
       args: [FFIType.u64, FFIType.i32, FFIType.ptr, FFIType.u32, FFIType.ptr],
       returns: FFIType.i32,
     },
+    NtSuspendProcess: { args: [FFIType.u64], returns: FFIType.i32 },
+    NtResumeProcess: { args: [FFIType.u64], returns: FFIType.i32 },
   })
   const iphlpapi = dlopen("iphlpapi.dll", {
     GetExtendedTcpTable: {
@@ -326,6 +328,7 @@ const TH32CS_SNAPPROCESS = 0x2
 const PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
 const PROCESS_VM_READ = 0x10
 const PROCESS_TERMINATE = 0x1
+const PROCESS_SUSPEND_RESUME = 0x800
 const ERROR_ACCESS_DENIED = 5
 const ERROR_INVALID_PARAMETER = 87
 // PROCESSENTRY32W on x64: th32ProcessID at 8, th32ParentProcessID at 32, szExeFile at 44.
@@ -564,11 +567,7 @@ export async function terminateWindowsProcesses(
       throw new Error(`cannot open process ${pid} to stop it (Win32 error ${error})`)
     }
     try {
-      if (expected !== undefined) {
-        const times = new BigUint64Array(4)
-        const read = k.GetProcessTimes(handle, times.subarray(0, 1), times.subarray(1, 2), times.subarray(2, 3), times.subarray(3, 4))
-        if (expected === 0n || !read || times[0] !== expected) continue
-      }
+      if (expected !== undefined && !startedAt(k, handle, expected)) continue
       if (!k.TerminateProcess(handle, 1)) {
         const error = k.GetLastError()
         // Access is denied to a process that is already exiting.
@@ -578,6 +577,65 @@ export async function terminateWindowsProcesses(
       k.CloseHandle(handle)
     }
   }
+}
+
+/** Whether the process behind `handle` is the one that started at `created`, not a later owner of its pid. */
+function startedAt(k: Win32["kernel32"], handle: bigint, created: bigint) {
+  const times = new BigUint64Array(4)
+  const [started, exited, kernel, user] = [0, 1, 2, 3].map((index) => times.subarray(index, index + 1))
+  return created !== 0n && k.GetProcessTimes(handle, started, exited, kernel, user) !== 0 && times[0] === created
+}
+
+type StartedProcess = Pick<WindowsProcessRow, "pid" | "created">
+
+// Suspensions are counted, so a resume must reach exactly the processes the suspend did.
+const suspended = new Map<number, readonly StartedProcess[]>()
+const SUSPEND_PASSES = 5
+
+function signalProcess(w: Win32, target: StartedProcess, signal: "NtSuspendProcess" | "NtResumeProcess") {
+  const k = w.kernel32
+  const handle = k.OpenProcess(PROCESS_SUSPEND_RESUME | PROCESS_QUERY_LIMITED_INFORMATION, 0, target.pid)
+  if (!handle) return false
+  try {
+    return startedAt(k, handle, target.created) && w.ntdll[signal](handle) === 0
+  } finally {
+    k.CloseHandle(handle)
+  }
+}
+
+/**
+ * Suspend a group until `resumeWindowsGroup`, the way SIGSTOP does elsewhere. Only a group a
+ * contestant's command started, which its marker tells: Windows shows no controlling terminal, so a
+ * program the user runs in the worktree looks the same otherwise. Those also end with the engine
+ * (`endChildrenWithThisProcess`), so a crash leaves none suspended. A member that cannot be opened
+ * keeps running.
+ */
+export async function suspendWindowsGroup(group: number) {
+  const w = await api()
+  if (!w) return
+  const seen = new Set<string>()
+  // A member can start another one before its own turn comes; a suspended one cannot.
+  for (let pass = 0; pass < SUSPEND_PASSES; pass++) {
+    const rows = await readWindowsProcesses()
+    const pids = new Set(groupMembers(rows, group))
+    const members = rows.filter((row) => pids.has(row.pid))
+    if (pass === 0 && !members.some((row) => row.commandID !== undefined)) return
+    const started = members.filter((row) => !seen.has(`${row.pid}:${row.created}`))
+    if (started.length === 0) return
+    for (const { pid, created } of started) {
+      seen.add(`${pid}:${created}`)
+      if (!signalProcess(w, { pid, created }, "NtSuspendProcess")) continue
+      suspended.set(group, [...(suspended.get(group) ?? []), { pid, created }])
+    }
+  }
+}
+
+export async function resumeWindowsGroup(group: number) {
+  const members = suspended.get(group) ?? []
+  suspended.delete(group)
+  const w = await api()
+  if (!w) return
+  for (const member of members) signalProcess(w, member, "NtResumeProcess")
 }
 
 export async function windowsGroupAlive(group: number) {

@@ -1,11 +1,19 @@
 import { describe, expect, test } from "bun:test"
-import { spawn } from "node:child_process"
-import { mkdtemp, rm } from "node:fs/promises"
+import { spawn, spawnSync } from "node:child_process"
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises"
 import { createServer } from "node:net"
 import os from "node:os"
 import path from "node:path"
-import { captureOwnedServices, SERVICE_OWNER_ENV, serviceOwnerID, stopOwnedServices } from "@/arena/services"
 import {
+  captureOwnedServices,
+  pauseOwnedProcessGroups,
+  resumeProcessGroups,
+  SERVICE_OWNER_ENV,
+  serviceOwnerID,
+  stopOwnedServices,
+} from "@/arena/services"
+import {
+  COMMAND_ID_ENV,
   commandListeners,
   directoryHolders,
   groupListeners,
@@ -13,6 +21,7 @@ import {
   isSessionShell,
   readWindowsProcesses,
   splitWindowsCommandLine,
+  terminateWindowsGroup,
   windowsSnapshots,
   type WindowsProcessRow,
 } from "@/arena/windows-processes"
@@ -251,4 +260,94 @@ describe.skipIf(process.platform !== "win32")("Windows process table", () => {
       await rm(worktree, { recursive: true, force: true })
     }
   })
+
+  // Rewrites files past 32 KB, which Git maps into memory: one that shrinks there ends `git add` with
+  // an access violation and no reason. `beat` tells whether the program runs.
+  const writer = `
+    const fs = require("node:fs")
+    fs.mkdirSync("Generated", { recursive: true })
+    let n = 0
+    setInterval(() => {
+      for (let i = 0; i < 10; i++) {
+        const text = "generated line\\n".repeat(3000 + Math.floor(Math.random() * 6000))
+        fs.writeFileSync("Generated/f" + (n++ % 100) + ".txt", text)
+      }
+      fs.writeFileSync(process.env.BEAT, String(n))
+    }, 1)`
+
+  /** Runs `writer` in a new repository, in the group of a `cmd` as a contestant's command does. */
+  async function writingIn(marker: Record<string, string>) {
+    const worktree = await mkdtemp(path.join(os.tmpdir(), "arena-windows-pause-"))
+    const outside = await mkdtemp(path.join(os.tmpdir(), "arena-windows-writer-"))
+    const beat = path.join(outside, "beat")
+    await writeFile(path.join(outside, "writer.cjs"), writer)
+    spawnSync("git", ["init", "-q"], { cwd: worktree, windowsHide: true })
+    const shell = spawn("cmd.exe", ["/d", "/c", process.execPath, path.join(outside, "writer.cjs")], {
+      cwd: worktree,
+      stdio: "ignore",
+      windowsHide: true,
+      env: { ...process.env, ...marker, BEAT: beat },
+    })
+    const read = () => readFile(beat, "utf8").catch(() => "")
+    const deadline = Date.now() + 10_000
+    while (!(await read()) && Date.now() < deadline) await Bun.sleep(50)
+    return {
+      worktree,
+      group: shell.pid!,
+      /** Whether the writer got anywhere in the next moments. */
+      writes: async () => {
+        const before = await read()
+        await Bun.sleep(500)
+        return (await read()) !== before
+      },
+      stop: async () => {
+        await terminateWindowsGroup(shell.pid!)
+        // Windows keeps a directory in use for a moment after the process working in it ended.
+        for (let attempt = 0; ; attempt++) {
+          const removed = await Promise.all(
+            [worktree, outside].map((directory) => rm(directory, { recursive: true, force: true })),
+          ).then(
+            () => true,
+            () => false,
+          )
+          if (removed || attempt === 50) return
+          await Bun.sleep(100)
+        }
+      },
+    }
+  }
+
+  test("a contestant's paused program cannot change the worktree under git add", async () => {
+    const run = await writingIn({ [COMMAND_ID_ENV]: "pause-test" })
+    try {
+      expect(await run.writes()).toBe(true)
+      const paused = await pauseOwnedProcessGroups(run.worktree)
+      expect(paused).toEqual([run.group])
+      expect(await run.writes()).toBe(false)
+      for (let attempt = 0; attempt < 5; attempt++) {
+        const add = spawnSync("git", ["-c", "core.autocrlf=true", "add", "-A"], {
+          cwd: run.worktree,
+          windowsHide: true,
+          env: { ...process.env, GIT_INDEX_FILE: path.join(run.worktree, ".git", `paused-${attempt}`) },
+        })
+        expect(add.status).toBe(0)
+      }
+      await resumeProcessGroups(paused)
+      expect(await run.writes()).toBe(true)
+    } finally {
+      await run.stop()
+    }
+  }, 30_000)
+
+  test("a program someone else runs in the worktree is never paused", async () => {
+    const run = await writingIn({})
+    try {
+      const paused = await pauseOwnedProcessGroups(run.worktree)
+      expect(paused).toEqual([run.group])
+      expect(await run.writes()).toBe(true)
+      await resumeProcessGroups(paused)
+    } finally {
+      await run.stop()
+    }
+  }, 30_000)
 })

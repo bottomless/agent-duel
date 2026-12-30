@@ -3545,6 +3545,10 @@ const stageEmbeddedRepositories = Effect.fnUntraced(function* (
 // could not find. The file is gone, which is the state the result should record. `--ignore-errors`
 // does not cover a vanished file.
 const VANISHED_FILE = /(?:unable to stat '.*'|open\(".*"\)): No such file or directory/
+// The same race when the file got shorter instead. Past 32 KB Git maps the file into memory, and on
+// Windows it can crash there (0xC0000005) with nothing but its CRLF warnings printed: that one is an
+// `UnexplainedGitError`.
+const SHRUNK_FILE = /^(?:error: short read while indexing |fatal: mmap failed)/m
 const SNAPSHOT_ATTEMPTS = 3
 
 // An embedded repo can become ignored between ls-files and add. Git rejects even an exclusion
@@ -3553,6 +3557,7 @@ const canRetrySnapshot = (error: unknown) =>
   error instanceof UnexplainedGitError ||
   (error instanceof OperationError &&
     (VANISHED_FILE.test(error.message) ||
+      SHRUNK_FILE.test(error.message) ||
       (error.operation === "stage_snapshot" &&
         error.message.includes("The following paths are ignored by one of your .gitignore files:"))))
 
