@@ -315,6 +315,7 @@ const snapshot = (capture: () => Effect.Effect<Snapshot.ID | undefined>) =>
       files: () => Effect.succeed([]),
       diff: () => Effect.succeed([]),
       restore: () => Effect.void,
+      store: () => Effect.die("unused snapshot.store"),
     }),
   )
 

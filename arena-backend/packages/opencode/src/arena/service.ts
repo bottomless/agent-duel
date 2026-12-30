@@ -110,6 +110,7 @@ import { ignoreForFileProviderSync } from "@/util/file-provider-ignore"
 import { isRecord } from "@/util/record"
 import { generate as generateComparison, skip as skipComparison } from "./comparison"
 import { expireCopiedReasoning } from "./reasoning"
+import { copyRewindTrees } from "./rewind-trees"
 import { canonicalizeTranscriptPaths } from "./canonical-path"
 import { captureLoadedSetup, turnInstructions, withTurnInstructions } from "./loaded-setup"
 import { LocationServiceMap } from "@opencode/core/location-service-map"
@@ -13401,6 +13402,16 @@ export const layer: Layer.Layer<
       // history keeps the summary but loses the verbatim tail, which is the whole compacted turn.
       const unanswered = winner.spendingEnded ? unansweredLimitedReply(source, turn._id, boundary) : undefined
       const messages = messagesToGraft(source, boundary)
+      // The vote stands without them: only rewinding this turn's files would fail.
+      const rewindTrees = yield* withGit(
+        copyRewindTrees({ locations, worktree: winner.worktree, canonical: chat.repository.root, messages }),
+      ).pipe(
+        Effect.timeout(Duration.millis(gitTimeoutMs())),
+        Effect.catchCause((cause) =>
+          Effect.logWarning("Arena could not copy the trees a rewind restores from", { turnID: turn._id, cause }),
+        ),
+        Effect.forkChild,
+      )
       const last = yield* copyKeepingReferences({
         sessions,
         sourceSessionID: winnerRoot,
@@ -13445,6 +13456,7 @@ export const layer: Layer.Layer<
             ),
         })
       }
+      yield* Fiber.join(rewindTrees)
       yield* promise(() =>
         store.updateTurn(turn._id, {
           canonicalGraftedAt: new Date(),
