@@ -7336,6 +7336,344 @@ describe("ArenaGit apply of a winner that stops ignoring files", () => {
 })
 
 /**
+ * A contestant starts with a copy of the developer's ignored files. A winner that stops ignoring them has
+ * those copies in its result, and the developer's own are in no snapshot of the checkout: an apply that
+ * wrote over them, or a restore that took them for files the apply added, would lose them for good.
+ */
+describe("ArenaGit apply where the checkout holds ignored files the winner has too", () => {
+  const safetyRef = "refs/battles/occupied/public-safety"
+  const sh = (cwd: string, command: string) =>
+    Effect.promise(() => $`sh -c ${command}`.cwd(cwd).quiet().text()).pipe(Effect.map((text) => text.trim()))
+  const unignore = "echo node_modules/ > .gitignore"
+  const commit = "git add -A && git commit -q -m winner"
+
+  /**
+   * `.env`, `dist`, `cache` and `web/.env` are ignored and in both checkouts. `winner` runs in the
+   * contestant's, and `during` in the developer's once the contestant is done. `base` runs before the
+   * first commit. The apply keeps its record, as a quit does.
+   */
+  const battle = (winner: string, during = "true", base = "true") =>
+    Effect.gen(function* () {
+      const root = (yield* scopedTmpdir({ git: true })).path
+      const candidate = (yield* scopedTmpdir()).path
+      yield* sh(root, "git config core.excludesFile /dev/null")
+      yield* sh(
+        root,
+        "printf '.env\\ndist/\\ncache\\n' > .gitignore && echo a > app.ts && mkdir web && echo a > web/a.ts",
+      )
+      yield* sh(root, `${base} && git add -A && git commit -q -m base`)
+      const frozenHead = yield* sh(root, "git rev-parse HEAD")
+      const branch = yield* sh(root, "git branch --show-current")
+      yield* sh(root, `git worktree add -q --detach '${candidate}' ${frozenHead}`)
+      yield* Effect.addFinalizer(() => sh(root, `git worktree remove --force '${candidate}'`).pipe(Effect.ignore))
+      for (const checkout of [root, candidate])
+        yield* sh(
+          checkout,
+          "echo KEY=mine > .env && chmod 600 .env && mkdir dist && echo built > dist/app.js && echo cached > cache && echo KEY=web > web/.env",
+        )
+      yield* sh(candidate, winner)
+      const result = yield* finalize({
+        worktree: candidate,
+        baseSHA: frozenHead,
+        permanentRef: "refs/battles/occupied/a",
+      })
+      yield* sh(root, during)
+      const promote = promoteWinnerState({
+        canonical: root,
+        expectedBranch: branch,
+        frozenHead,
+        baseWorkingTree: frozenHead,
+        baseIndexTree: frozenHead,
+        resultCommit: result.finalCommit,
+        finalIndexTree: result.finalIndexTree,
+        safetyRef,
+        retainSafetyRef: true,
+        ...(result.agentCommit ? { checkoutAction: { action: "agent" as const, agent: result.agentCommit } } : {}),
+      })
+      const restore = recoverFailedPromotion({ canonical: root, safetyRef, expectedBranch: branch })
+      return { root, promote, restore }
+    })
+  /** Every file with its mode and content, links as links, and what Git says of them. */
+  const state = (root: string) =>
+    sh(
+      root,
+      'git rev-parse HEAD && git status --short --ignored && find . -path ./.git -prune -o ! -type d -print | sort | while read -r f; do ls -l "$f" | cut -c1-10; echo "$f"; [ -L "$f" ] && readlink "$f" || cat "$f"; done',
+    )
+
+  it.live("leaves the developer's files as they are, and writes the rest of the result", () =>
+    Effect.gen(function* () {
+      const { root, promote } = yield* battle(
+        `${unignore} && echo winner > app.ts && echo new > dist/new.js`,
+        "echo KEY=edited > .env",
+      )
+      expect((yield* promote).conflicts).toEqual([])
+      expect(yield* sh(root, "cat .env dist/app.js cache dist/new.js app.ts .gitignore")).toBe(
+        "KEY=edited\nbuilt\ncached\nnew\nwinner\nnode_modules/",
+      )
+      if (process.platform !== "win32")
+        expect((yield* Effect.promise(() => fs.stat(`${root}/.env`))).mode & 0o777).toBe(0o600)
+    }),
+  )
+
+  // The index follows the winner, so a file it tracks shows as modified where the developer's differs.
+  for (const [how, track, status] of [
+    ["left them untracked", "true", "M .gitignore\n?? .env\n?? cache\n?? dist/\n?? web/.env"],
+    ["staged them", "git add -A", "AM .env\nM  .gitignore\nA  cache\nA  dist/app.js\nA  dist/new.js\nA  web/.env"],
+    ["committed them", commit, "M .env"],
+  ] as const)
+    it.live(`a restore takes back only what the apply wrote when the winner ${how}`, () =>
+      Effect.gen(function* () {
+        const { root, promote, restore } = yield* battle(
+          `${unignore} && echo new > dist/new.js && ${track}`,
+          "echo KEY=edited > .env",
+        )
+        const before = yield* state(root)
+        yield* promote
+        expect(yield* sh(root, "git status --short")).toBe(status)
+        expect(yield* sh(root, "cat .env")).toBe("KEY=edited")
+        expect(yield* restore).toBe(true)
+        expect(yield* state(root)).toBe(before)
+        // The same result applies again, as after "Try again".
+        yield* promote
+        expect(yield* sh(root, "cat .env dist/app.js dist/new.js")).toBe("KEY=edited\nbuilt\nnew")
+      }),
+    )
+
+  // A Git that was killed leaves `index.lock` behind. The apply then stops with its record made and no
+  // file written, and the developer's files are the same bytes as the copies that record would name.
+  it.live("a restore after an apply that wrote nothing leaves them too", () =>
+    Effect.gen(function* () {
+      const { root, promote, restore } = yield* battle(unignore)
+      const before = yield* state(root)
+      yield* sh(root, "touch .git/index.lock")
+      expect(((yield* promote.pipe(Effect.flip)) as OperationError).operation).toBe("write_promoted_index")
+      yield* sh(root, "rm .git/index.lock")
+      expect(yield* restore).toBe(true)
+      expect(yield* state(root)).toBe(before)
+    }),
+  )
+
+  const folder = "rm cache && mkdir cache && echo data > cache/data.txt"
+  const submodule = (at: string) =>
+    `rm -rf ${at} && git init -q ${at} && git -C ${at} -c user.name=w -c user.email=w@example.com -c commit.gpgsign=false commit -q --allow-empty -m sub && git add ${at}`
+  for (const [what, winner, kept] of [
+    ["one where the winner has a submodule", submodule("cache"), "cat cache"],
+    ["a folder of them where the winner has a submodule", submodule("dist"), "cat dist/app.js"],
+  ] as const)
+    it.live(`leaves ${what}, and a restore does too`, () =>
+      Effect.gen(function* () {
+        const { root, promote, restore } = yield* battle(`${unignore} && echo winner > app.ts && ${winner}`)
+        const before = yield* state(root)
+        const mine = yield* sh(root, kept)
+        yield* promote
+        expect(yield* sh(root, `cat app.ts && ${kept} 2>/dev/null || echo gone`)).toBe(`winner\n${mine}`)
+        expect(yield* restore).toBe(true)
+        expect(yield* state(root)).toBe(before)
+      }),
+    )
+
+  // Nothing can be written beside what is in the way, and leaving the winner's paths out there would apply
+  // half of a change, a folder's tracked files gone and nothing in their place.
+  for (const [what, winner, during, name] of [
+    ["file where a folder holds only ignored files", "rm -rf dist && echo file > dist", "true", "dist"],
+    ["file where a folder holds tracked files and an ignored one", "rm -rf web && echo file > web", "true", "web"],
+    ["folder where an ignored file stands", `${unignore} && ${folder}`, "true", "cache"],
+    ["committed folder where an ignored file stands", `${unignore} && ${folder} && ${commit}`, "true", "cache"],
+    ["folder where an ignored link stands", `${unignore} && ${folder}`, "ln -sf app.ts cache", "cache"],
+  ] as const)
+    it.live(`refuses a winner's ${what}, before it writes anything`, () =>
+      Effect.gen(function* () {
+        const { root, promote, restore } = yield* battle(`echo winner > app.ts && ${winner}`, during)
+        const before = yield* state(root)
+        const refused = yield* promote.pipe(Effect.exit)
+        const error = Exit.isFailure(refused) ? (Cause.squash(refused.cause) as OperationError) : undefined
+        expect([error?.operation, error?.paths]).toEqual(["write_over_ignored_files", [name]])
+        expect(yield* state(root)).toBe(before)
+        // Nothing was recorded, so there is nothing to restore.
+        expect(yield* restore).toBe(false)
+      }),
+    )
+
+  // What a folder that cannot be read holds is unknown, so it is in the way as well.
+  it.live("refuses a winner's file where a folder cannot be read", () =>
+    Effect.gen(function* () {
+      const { root, promote } = yield* battle("rm -rf dist && echo file > dist", "chmod 000 dist")
+      yield* Effect.addFinalizer(() => sh(root, "chmod 755 dist").pipe(Effect.ignore))
+      const error = (yield* promote.pipe(Effect.flip)) as OperationError
+      expect([error.operation, error.paths]).toEqual(["write_over_ignored_files", ["dist"]])
+      expect(yield* sh(root, "chmod 755 dist && cat dist/app.js app.ts")).toBe("built\na")
+    }),
+  )
+
+  it.live("leaves them under the spelling the disk has, and a restore does too", () =>
+    Effect.gen(function* () {
+      const { root, promote, restore } = yield* battle(
+        `${unignore} && ${commit}`,
+        "mv .env e && mv e .ENV && echo KEY=edited > .ENV && mv dist d && mv d Dist",
+      )
+      const before = yield* state(root)
+      yield* promote
+      expect(yield* sh(root, "ls -A | grep -i -e env -e dist && cat .ENV Dist/app.js")).toContain("KEY=edited\nbuilt")
+      expect(yield* restore).toBe(true)
+      expect(yield* state(root)).toBe(before)
+    }),
+  )
+
+  // A record with one parent, as versions before this wrote it, names nothing the apply left out. A file in
+  // neither tree then reads as made since, and the restore stops.
+  it.live("a restore by a record that names nothing left out stops at them", () =>
+    Effect.gen(function* () {
+      const { root, promote, restore } = yield* battle(`${unignore} && git add -A`)
+      yield* promote
+      const applied = `${safetyRef}-applied`
+      yield* sh(root, `git update-ref ${applied} $(git commit-tree ${applied}^{tree} -p ${applied}^ -m old)`)
+      const before = yield* state(root)
+      expect(yield* restore.pipe(Effect.flip)).toBeInstanceOf(PublicEditsAtRiskError)
+      expect(yield* state(root)).toBe(before)
+    }),
+  )
+
+  // The winner staged a file it does not have on disk, so the apply wrote none, and one there now was made
+  // since. On a disk that folds names, a file the restore writes takes the place of what answers to its
+  // name, and a removal goes through a link that answers to a folder's. These nine pass on main too.
+  const respell = "mv web w && mv w Web"
+  // The winner has only an ignored file in `d` under the new name of the folder around it.
+  const had = (folder: string) => `mkdir -p ${folder}/d && echo x > ${folder}/d/x && echo k > ${folder}/d/.env`
+  const left = (from: string, to: string) =>
+    `${unignore} && git rm -q -r --cached ${from} && rm -r ${from} && mkdir -p ${to}/d && echo k > ${to}/d/.env && echo b > ${to}/b && git add ${to}/b`
+  for (const [what, winner, since, mine, base] of [
+    [
+      "in a folder it would replace",
+      "git rm -q app.ts && mkdir App.ts && echo a > App.ts/a && echo l > App.ts/local && git add -A && rm App.ts/local",
+      "echo mine > App.ts/local",
+      "App.ts/local",
+      "true",
+    ],
+    [
+      "where it would write",
+      `git rm -q -r --cached web && ${respell} && echo b > Web/b && git add Web/a.ts Web/b && rm Web/a.ts`,
+      "echo mine > Web/a.ts",
+      "Web/a.ts",
+      "true",
+    ],
+    [
+      "where it needs a folder",
+      `git rm -q -r --cached web && rm -r web/d && ${respell} && echo d > Web/d && echo b > Web/b && git add Web/b Web/d && rm Web/d`,
+      `rm -rf web/d && ${respell} && echo mine > Web/d`,
+      "Web/d",
+      "mkdir web/d && echo x > web/d/x",
+    ],
+    [
+      "behind a link where it would remove one",
+      `mkdir web/d && echo x > web/d/x && echo b > web/b && git add web/d/x && for f in b d; do git update-index --add --cacheinfo 100644,$(git hash-object -w web/b),Web/$f; done`,
+      `mkdir .git/away && echo mine > .git/away/x && rm -r web/d && ${respell} && ln -s ../.git/away Web/d`,
+      "Web/d/x",
+      "true",
+    ],
+    [
+      "that only the disk takes for the same name",
+      "git rm -q app.ts && echo w > app.t\u017f && git add app.t\u017f && rm app.t\u017f",
+      "echo mine > app.t\u017f",
+      "app.t\u017f",
+      "true",
+    ],
+    [
+      "where the folder of a file the apply left alone was",
+      left("web", "Web"),
+      "rm -rf web && mkdir Web && echo mine > Web/d",
+      "Web/d",
+      had("web"),
+    ],
+    [
+      "and only staged where such a folder was",
+      left("web", "Web"),
+      "rm -rf web && mkdir Web && echo mine > Web/d && git add Web/d && rm Web/d",
+      "Web/d",
+      had("web"),
+    ],
+    [
+      "where such a folder was, with SS for a sharp s,",
+      left("stra\u00dfe", "STRASSE"),
+      "rm -rf stra\u00dfe && mkdir STRASSE && echo mine > STRASSE/d",
+      "STRASSE/d",
+      had("stra\u00dfe"),
+    ],
+    [
+      "where a folder left alone for a submodule was",
+      `${unignore} && git rm -q -r --cached web && rm -r web && mkdir Web && ${submodule("Web/d")} && echo b > Web/b && git add Web/b`,
+      "rm -rf web && mkdir Web && echo mine > Web/d",
+      "Web/d",
+      had("web"),
+    ],
+  ] as const)
+    it.live(`a restore leaves a file made since ${what} under another spelling`, () =>
+      Effect.gen(function* () {
+        const { root, promote, restore } = yield* battle(winner, "true", base)
+        if ((yield* sh(root, "git config --bool core.ignoreCase || true")) !== "true") return
+        yield* promote
+        yield* sh(root, since)
+        expect(yield* restore.pipe(Effect.flip)).toBeInstanceOf(PublicEditsAtRiskError)
+        expect(yield* sh(root, `cat ${mine} 2>/dev/null || git show :${mine}`)).toBe("mine")
+      }),
+    )
+
+  // The winner has only its `.env` under the folder's new name, and that is not written.
+  const renamed = `${unignore} && git rm -q -r --cached web && rm web/a.ts && ${respell}`
+  for (const [what, winner] of [
+    ["the winner's name for it", renamed],
+    ["the name of the winner's submodule", `${unignore} && git rm -q -r --cached web && rm -r web && ${submodule("Web")}`],
+  ] as const)
+    it.live(`a restore writes in an empty folder made since under ${what}`, () =>
+      Effect.gen(function* () {
+        const { root, promote, restore } = yield* battle(winner)
+        // Where capitals count, no folder is there for the submodule and the apply fails its own check, as on main.
+        if (winner !== renamed && (yield* sh(root, "git config --bool core.ignoreCase || true")) !== "true") return
+        yield* promote
+        yield* sh(root, "rm -rf web Web && mkdir Web")
+        expect(yield* restore).toBe(true)
+        expect(yield* sh(root, "cat web/a.ts && git status --short")).toBe("a")
+      }),
+    )
+
+  it.live("a restore passes an ignored link the apply left in a folder the winner renamed", () =>
+    Effect.gen(function* () {
+      const { root, promote, restore } = yield* battle(renamed, "rm web/.env && ln -s ../app.ts web/.ENV")
+      const before = yield* state(root)
+      yield* promote
+      expect(yield* restore).toBe(true)
+      expect(yield* state(root)).toBe(before)
+    }),
+  )
+
+  // Passes on main too. On a disk that folds names the old name's file answers to the new one, and it is the
+  // write's own to replace, not a file in the way. Such a disk folds more than capitals and accents. The
+  // dotless i removed beside it is another file there, though it has the same capital.
+  for (const [what, from, to] of [
+    ["by capitals alone", "I.md", "i.md"],
+    ["from SS to a sharp s", "STRASSE.md", "stra\u00dfe.md"],
+    ["from a capital sharp s to a small one", "STRA\u1e9eE.md", "stra\u00dfe.md"],
+    ["from one Greek sigma to the other", "\u039f\u0394\u039f\u03a3.md", "\u03bf\u03b4\u03bf\u03c2.md"],
+    ["from the micro sign to the Greek letter", "\u00b5m.ts", "\u03bcm.ts"],
+    ["from an s to a long s", "s", "\u017f"],
+  ] as const)
+    it.live(`still writes a file the winner renamed ${what}, and a restore takes it back`, () =>
+      Effect.gen(function* () {
+        const { root, promote, restore } = yield* battle(
+          `git rm -q \u0131.md && git mv ${from} t && git mv t ${to}`,
+          "true",
+          `echo a > ${from} && echo b > \u0131.md`,
+        )
+        const before = yield* state(root)
+        expect((yield* promote).conflicts).toEqual([])
+        expect(yield* Effect.promise(() => fs.readdir(root))).toContain(to)
+        expect(yield* sh(root, `cat ${to}`)).toBe("a")
+        expect(yield* restore).toBe(true)
+        expect(yield* state(root)).toBe(before)
+      }),
+    )
+})
+
+/**
  * The apply records what it is about to write, so a restore after a quit puts back only that. The
  * apply here is the real one, left as a quit leaves it by keeping its safety refs as the service does.
  */
