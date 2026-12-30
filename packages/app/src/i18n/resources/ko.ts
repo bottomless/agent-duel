@@ -2163,6 +2163,10 @@ export const ko: TranslationResources = {
       restore: "창 복원",
       close: "창 닫기",
     },
+    launchUpdate: {
+      title: "{{version}}(으)로 업데이트 중",
+      detail: "완료되면 Agent Duel이 다시 열립니다.",
+    },
     quitting: {
       title: "Agent Duel 종료 중...",
       detail: "로컬 데몬을 중지하는 중입니다.",

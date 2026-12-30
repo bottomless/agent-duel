@@ -2182,6 +2182,10 @@ export const ja: TranslationResources = {
       restore: "ウィンドウを元に戻す",
       close: "ウィンドウを閉じる",
     },
+    launchUpdate: {
+      title: "{{version}} に更新中",
+      detail: "完了すると Agent Duel が再び開きます。",
+    },
     quitting: {
       title: "Agent Duelを終了中...",
       detail: "ローカルデーモンを停止中。",

@@ -52,6 +52,8 @@ export interface AppUpdateRuntime {
   checkForUpdates(): Promise<RuntimeUpdateCheckResult | null>;
   downloadUpdate(targetVersion: string): Promise<unknown>;
   quitAndInstall(input: AppUpdateInstallRequest): void;
+  /** Leaves the app running when an install that has not quit it yet finishes after all. */
+  cancelRestart(): void;
 }
 
 export interface AppUpdateService {
@@ -73,6 +75,18 @@ export interface AppUpdateService {
     signal: AbortSignal;
     onBeforeQuit?: () => Promise<void>;
   }): Promise<boolean>;
+  /**
+   * Installs a newer release and reopens on it. Resolves when the running version should open
+   * instead: nothing newer, `shouldInstall` refused it, the signal aborted, or the install failed.
+   * While the app quits to install it stays pending.
+   */
+  installUpdateOnLaunch(input: {
+    currentVersion: string;
+    releaseChannel: AppReleaseChannel;
+    signal: AbortSignal;
+    shouldInstall: (version: string) => Promise<boolean>;
+    onBeforeQuit: () => Promise<void>;
+  }): Promise<void>;
 }
 
 export interface AppUpdateServiceDeps {
@@ -147,6 +161,7 @@ export function createAppUpdateService(deps: AppUpdateServiceDeps): AppUpdateSer
   let preparationError: { version: string; message: string } | null = null;
   let preparingUpdateVersion: string | null = null;
   let checkQueue: Promise<void> = Promise.resolve();
+  let onRestartFailed: (() => void) | null = null;
 
   function isReadyToInstallVersion(version: string): boolean {
     return downloadedUpdateVersion === version;
@@ -225,6 +240,7 @@ export function createAppUpdateService(deps: AppUpdateServiceDeps): AppUpdateSer
           preparingUpdateVersion = null;
         }
         deps.reportRuntimeError?.(error);
+        onRestartFailed?.();
       },
     });
   }
@@ -497,9 +513,53 @@ export function createAppUpdateService(deps: AppUpdateServiceDeps): AppUpdateSer
     return result.installed;
   }
 
+  async function installUpdateOnLaunch({
+    currentVersion,
+    releaseChannel,
+    signal,
+    shouldInstall,
+    onBeforeQuit,
+  }: {
+    currentVersion: string;
+    releaseChannel: AppReleaseChannel;
+    signal: AbortSignal;
+    shouldInstall: (version: string) => Promise<boolean>;
+    onBeforeQuit: () => Promise<void>;
+  }): Promise<void> {
+    const check = await checkForAppUpdate({
+      currentVersion,
+      releaseChannel,
+      intent: "automatic",
+    });
+    if (signal.aborted || !check.hasUpdate) return;
+    if (!(await shouldInstall(check.latestVersion))) return;
+
+    let stopWaiting!: () => void;
+    const restartFailed = new Promise<void>((resolve) => {
+      stopWaiting = resolve;
+    });
+    const result = await installCachedUpdate(currentVersion, {
+      signal,
+      restart: true,
+      onBeforeQuit: async () => {
+        await onBeforeQuit();
+        signal.throwIfAborted();
+        // The updater reports a failed install only through its error event, which can come before
+        // quitAndInstall returns.
+        onRestartFailed = stopWaiting;
+        signal.addEventListener("abort", stopWaiting, { once: true });
+      },
+    });
+    if (!result.installed) return;
+    await restartFailed;
+    onRestartFailed = null;
+    deps.runtime.cancelRestart();
+  }
+
   return {
     checkForAppUpdate,
     downloadAndInstallUpdate,
     installUpdateOnQuit,
+    installUpdateOnLaunch,
   };
 }

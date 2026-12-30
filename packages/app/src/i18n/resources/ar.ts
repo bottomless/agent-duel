@@ -2145,6 +2145,10 @@ export const ar: TranslationResources = {
       restore: "استعادة النافذة",
       close: "إغلاق النافذة",
     },
+    launchUpdate: {
+      title: "جارٍ التحديث إلى {{version}}",
+      detail: "سيُعاد فتح Agent Duel عند الانتهاء.",
+    },
     quitting: {
       title: "جارٍ إنهاء Agent Duel...",
       detail: "إيقاف البرنامج الخفي المحلي.",

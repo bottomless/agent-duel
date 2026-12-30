@@ -4,9 +4,13 @@ import path from "node:path";
 import { UUID } from "builder-util-runtime";
 import { describe, expect, it, vi } from "vitest";
 
-const { autoUpdaterMock, deploymentConfigMock } = vi.hoisted(() => {
+const { autoUpdaterMock, deploymentConfigMock, squirrelMock } = vi.hoisted(() => {
+  // Hoisted above the imports, so the module is loaded here.
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  const { EventEmitter } = require("node:events") as typeof import("node:events");
   const handlers = new Map<string, (value: unknown) => void>();
   return {
+    squirrelMock: new EventEmitter(),
     deploymentConfigMock: { updatesEnabled: true },
     autoUpdaterMock: {
       handlers,
@@ -40,6 +44,7 @@ vi.mock("electron", () => ({
     getPath: vi.fn(),
     isPackaged: true,
   },
+  autoUpdater: squirrelMock,
 }));
 
 vi.mock("electron-updater", () => ({
@@ -50,11 +55,12 @@ import {
   bucketFromStagingUserId,
   checkForAppUpdate,
   createAppUpdateLifecycleLogger,
+  installAppUpdateOnLaunch,
   resolveStagingUserId,
   rolloutManifestSchema,
   shouldAdmitToRollout,
   linuxPackageLauncher,
-  shouldInstallAppUpdateOnQuit,
+  installsAppUpdatesUnasked,
 } from "./auto-updater";
 
 describe("checkForAppUpdate", () => {
@@ -168,11 +174,59 @@ describe("checkForAppUpdate", () => {
   });
 });
 
-describe("shouldInstallAppUpdateOnQuit", () => {
+describe("installsAppUpdatesUnasked", () => {
   it("keeps every Linux package on the manual install path", () => {
-    expect(shouldInstallAppUpdateOnQuit("linux")).toBe(false);
-    expect(shouldInstallAppUpdateOnQuit("darwin")).toBe(true);
-    expect(shouldInstallAppUpdateOnQuit("win32")).toBe(true);
+    expect(installsAppUpdatesUnasked("linux")).toBe(false);
+    expect(installsAppUpdatesUnasked("darwin")).toBe(true);
+    expect(installsAppUpdatesUnasked("win32")).toBe(true);
+  });
+});
+
+describe("installAppUpdateOnLaunch", () => {
+  const input = {
+    currentVersion: "1.2.3",
+    releaseChannel: "stable" as const,
+    signal: new AbortController().signal,
+    shouldInstall: async () => true,
+    onBeforeQuit: async () => undefined,
+  };
+
+  it("leaves Linux on the manual install path", async () => {
+    const platform = vi.spyOn(process, "platform", "get").mockReturnValue("linux");
+    const checks = autoUpdaterMock.checkForUpdates.mock.calls.length;
+    await installAppUpdateOnLaunch(input);
+    platform.mockRestore();
+    expect(autoUpdaterMock.checkForUpdates).toHaveBeenCalledTimes(checks);
+  });
+
+  it("does not restart a running app when Squirrel finishes after a failed install", async () => {
+    const home = await mkdtemp(path.join(os.tmpdir(), "install-on-launch-"));
+    const platform = vi.spyOn(process, "platform", "get").mockReturnValue("darwin");
+    const consoleError = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    vi.stubEnv("PASEO_HOME", home);
+    const updateInfo = { version: "1.2.4" };
+    const otherListener = vi.fn();
+    const restart = vi.fn();
+    squirrelMock.on("update-downloaded", otherListener);
+    autoUpdaterMock.checkForUpdates.mockResolvedValueOnce({ isUpdateAvailable: true, updateInfo });
+    autoUpdaterMock.downloadUpdate.mockResolvedValueOnce([]);
+    autoUpdaterMock.quitAndInstall.mockImplementationOnce(() => {
+      squirrelMock.on("update-downloaded", restart);
+      autoUpdaterMock.handlers.get("error")?.(new Error("bad signature"));
+    });
+    try {
+      await installAppUpdateOnLaunch(input);
+      expect(autoUpdaterMock.quitAndInstall).toHaveBeenCalledOnce();
+      squirrelMock.emit("update-downloaded");
+      expect(restart).not.toHaveBeenCalled();
+      expect(otherListener).toHaveBeenCalledOnce();
+    } finally {
+      squirrelMock.removeAllListeners();
+      vi.unstubAllEnvs();
+      consoleError.mockRestore();
+      platform.mockRestore();
+      await rm(home, { recursive: true, force: true });
+    }
   });
 });
 

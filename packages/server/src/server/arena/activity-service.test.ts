@@ -260,6 +260,26 @@ describe("global battle activity", () => {
     await h.service.refresh();
     expect(h.onNotification).toHaveBeenCalledTimes(3);
   });
+  it("reports a running battle until its result is waiting for a vote", async () => {
+    const h = serviceHarness();
+    expect(h.service.hasRunningBattle()).toBe(false);
+    await h.service.refresh();
+    expect(h.service.hasRunningBattle()).toBe(true);
+    h.setRows([ready(activity())]);
+    await h.service.refresh();
+    expect(h.service.hasRunningBattle()).toBe(false);
+    h.setRows([{ ...ready(activity()), resolved: true, state: "applying" }]);
+    await h.service.refresh();
+    expect(h.service.hasRunningBattle()).toBe(true);
+  });
+  it("counts a battle it cannot read as running", async () => {
+    const h = serviceHarness();
+    h.setRows([ready(activity())]);
+    await h.service.refresh();
+    h.read.mockRejectedValueOnce(new Error("offline"));
+    await h.service.refresh();
+    expect(h.service.hasRunningBattle()).toBe(true);
+  });
   it("does not replay historical ready results at startup", async () => {
     const h = serviceHarness();
     h.setRows([ready(activity())]);

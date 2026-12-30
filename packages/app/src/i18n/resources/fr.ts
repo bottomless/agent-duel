@@ -2216,6 +2216,10 @@ export const fr: TranslationResources = {
       restore: "Restaurer la fenêtre",
       close: "Fermer la fenêtre",
     },
+    launchUpdate: {
+      title: "Mise à jour vers {{version}}",
+      detail: "Agent Duel se rouvrira une fois terminé.",
+    },
     quitting: {
       title: "Fermeture d’Agent Duel…",
       detail: "Arrêt du daemon local.",

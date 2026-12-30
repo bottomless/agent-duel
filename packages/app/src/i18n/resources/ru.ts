@@ -2182,6 +2182,10 @@ export const ru: TranslationResources = {
       restore: "Восстановить окно",
       close: "Закрыть окно",
     },
+    launchUpdate: {
+      title: "Обновление до {{version}}",
+      detail: "Agent Duel откроется снова после завершения.",
+    },
     quitting: {
       title: "Завершение работы Agent Duel...",
       detail: "Остановка локального демона.",

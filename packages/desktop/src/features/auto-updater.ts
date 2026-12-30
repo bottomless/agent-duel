@@ -151,11 +151,12 @@ export function getStagingUserId(): Promise<string> {
   return cachedStagingUserIdPromise;
 }
 
-export function shouldInstallAppUpdateOnQuit(platform: NodeJS.Platform): boolean {
+/** Whether an update may install without a click, when the app quits or opens. */
+export function installsAppUpdatesUnasked(platform: NodeJS.Platform): boolean {
   // Linux installs only from Install & restart. AppImage's no-relaunch install path blocks while
   // launching the replacement binary, which can hang after the running file has already been
   // replaced. The deb and rpm install through pkexec (or sudo), so a root prompt would appear on
-  // quit and hold the quit until someone answers it.
+  // quit or launch and hold it until someone answers.
   return platform !== "linux";
 }
 
@@ -180,6 +181,7 @@ export function linuxPackageLauncher(input: {
 
 class ElectronAppUpdateRuntime implements AppUpdateRuntime {
   private configured = false;
+  private restartListeners: (() => void)[] = [];
 
   configure(input: AppUpdateRuntimeConfiguration): void {
     autoUpdater.autoDownload = true;
@@ -279,7 +281,20 @@ class ElectronAppUpdateRuntime implements AppUpdateRuntime {
       return;
     }
     autoUpdater.autoRunAppAfterInstall = isForceRunAfter;
+    const listeners = electronAutoUpdater.listeners("update-downloaded");
     autoUpdater.quitAndInstall(isSilent, isForceRunAfter);
+    this.restartListeners = electronAutoUpdater
+      .listeners("update-downloaded")
+      .filter((listener) => !listeners.includes(listener)) as (() => void)[];
+  }
+
+  cancelRestart(): void {
+    // On macOS quitAndInstall only asks Squirrel for the update and restarts the app from this
+    // event, however late it comes. Squirrel still installs what it prepared when the app quits.
+    for (const listener of this.restartListeners) {
+      electronAutoUpdater.removeListener("update-downloaded", listener);
+    }
+    this.restartListeners = [];
   }
 }
 
@@ -357,7 +372,7 @@ export async function installAppUpdateOnQuit({
   signal: AbortSignal;
   onBeforeQuit?: () => Promise<void>;
 }): Promise<boolean> {
-  if (!shouldInstallAppUpdateOnQuit(process.platform)) {
+  if (!installsAppUpdatesUnasked(process.platform)) {
     return false;
   }
 
@@ -367,4 +382,15 @@ export async function installAppUpdateOnQuit({
     signal,
     onBeforeQuit,
   });
+}
+
+export async function installAppUpdateOnLaunch(input: {
+  currentVersion: string;
+  releaseChannel: AppReleaseChannel;
+  signal: AbortSignal;
+  shouldInstall: (version: string) => Promise<boolean>;
+  onBeforeQuit: () => Promise<void>;
+}): Promise<void> {
+  if (!installsAppUpdatesUnasked(process.platform)) return;
+  return appUpdateService.installUpdateOnLaunch(input);
 }

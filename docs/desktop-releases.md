@@ -76,12 +76,21 @@ documents when to change the tag.
 
 Release builds check the published GitHub release when they start and every 30
 minutes, download a newer version in the background and offer Install in the
-sidebar; an update the user does not install is applied when the app quits,
-except on Linux, which installs only from Install. The
+sidebar. An update the user does not install is applied when the app quits or
+the next time it opens, except on Linux, which installs only from Install. The
 Mac reads `latest-mac.yml` and the ZIP from the release; Windows reads
 `latest.yml`, the Setup exe and its blockmap; Linux reads `latest-linux.yml`
 and the AppImage or deb.
 
+- On launch the window shows "Updating to v…" instead of the workspace while a
+  newer version installs. The check, the download and the install each have a time
+  limit (`packages/desktop/src/features/launch-update.ts`); past it, or on any
+  error, the installed version opens and the update goes on in the background.
+  Each version gets one install attempt on launch, so a machine that cannot
+  install it does not repeat the attempt every time it opens. The update waits
+  when a daemon kept running after the last quit is still working, and when the
+  launch was asked to open a project or an agent, which the reopened app would
+  not know about.
 - Publish is the rollout. A draft is invisible to the app, so test the draft's
   DMG first. A published release reaches every running copy within about half an
   hour, and there is no downgrade: fix a bad release with a newer version.
@@ -103,7 +112,7 @@ and the AppImage or deb.
   silently. An assisted or per-machine installer would ask again on every update.
 - Linux installs an update only when the user clicks Install. The AppImage's
   install-on-quit path can hang after the running file is replaced, and the
-  deb's would hold the quit on a root prompt. The AppImage's name,
+  deb's would hold the quit or the launch on a root prompt. The AppImage's name,
   `Agent-Duel-x86_64.AppImage`, has no version, so the update overwrites it in
   place and shortcuts and the `paseo` CLI link keep working. electron-builder
   embeds the AppImage's blockmap in the file, so the release has no

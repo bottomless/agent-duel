@@ -2167,6 +2167,10 @@ export const en = {
       restore: "Restore window",
       close: "Close window",
     },
+    launchUpdate: {
+      title: "Updating to {{version}}",
+      detail: "Agent Duel reopens when it is done.",
+    },
     quitting: {
       title: "Quitting Agent Duel...",
       detail: "Stopping the local daemon.",
