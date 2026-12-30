@@ -264,6 +264,192 @@ describe("Arena ignored-content snapshot", () => {
     expect(cloned.entries.find((entry) => entry.relativePath === "ignored")?.logicalBytes).toBe(0)
   })
 
+  test("hardlinks dependency roots beyond the plain-copy cap without calling clone on non-CoW volumes", async () => {
+    const root = await repository("node_modules/\n.venv/\ndist/\n*.secret\n")
+    await mkdir(join(root, "node_modules", "pkg"), { recursive: true })
+    await mkdir(join(root, "node_modules", ".cache", "vite"), { recursive: true })
+    await writeFile(join(root, "node_modules", "pkg", "index.js"), "x".repeat(128))
+    await writeFile(join(root, "node_modules", ".package-lock.json"), '{"lockfileVersion":3}\n')
+    await writeFile(join(root, "node_modules", ".cache", "vite", "chunk.js"), "cached\n")
+    await mkdir(join(root, ".venv", "lib"), { recursive: true })
+    await writeFile(join(root, ".venv", "lib", "mod.py"), "y".repeat(128))
+    await writeFile(join(root, ".venv", "pyvenv.cfg"), "home = /usr/bin\n")
+    await mkdir(join(root, "dist"), { recursive: true })
+    await writeFile(join(root, "dist", "bundle.js"), "z".repeat(64))
+    await writeFile(join(root, "config.secret"), "secret\n")
+
+    let cloneCalls = 0
+    const noCowClone = async () => {
+      cloneCalls++
+      return undefined
+    }
+    const policy = { ignoredFileMaxBytes: 32, ignoredTotalMaxBytes: 32 }
+    const manifest = await createIgnoredContentSnapshot({
+      canonical: root,
+      policy,
+      clone: noCowClone,
+      scan: true,
+    })
+    // Only the initial probe tried `clone`; non-CoW entries honour that answer.
+    expect(cloneCalls).toBe(1)
+
+    expect(manifest.entries.find((entry) => entry.relativePath === "node_modules")).toMatchObject({
+      state: "copied",
+      method: "hardlink",
+      logicalBytes: 0,
+    })
+    expect(manifest.entries.find((entry) => entry.relativePath === ".venv")).toMatchObject({
+      state: "copied",
+      method: "hardlink",
+      logicalBytes: 0,
+    })
+    // Non-dependency build folders still obey the plain-copy byte cap.
+    expect(manifest.entries.find((entry) => entry.relativePath === "dist")).toMatchObject({
+      state: "omitted",
+      omissionReason: "ignored_total_limit",
+    })
+    expect(manifest.entries.find((entry) => entry.relativePath === "config.secret")).toMatchObject({
+      state: "copied",
+      method: "copy",
+      logicalBytes: 7,
+    })
+
+    const a = join(await mkdtemp(join(tmpdir(), "arena-hardlink-a-")), "slot-a")
+    const b = join(await mkdtemp(join(tmpdir(), "arena-hardlink-b-")), "slot-b")
+    await $`git clone -q ${root} ${a}`
+    await $`git clone -q ${root} ${b}`
+
+    const seededA = await copyIgnoredSeed({ targetRoot: a, manifest, clone: noCowClone })
+    const recordsA = await recordIgnoredSeed({ targetRoot: a, manifest })
+    const seededB = await copyIgnoredSeed({ targetRoot: b, manifest, clone: noCowClone })
+    // Neither seed retried `clone` after the snapshot recorded `hardlink` and `copy`.
+    expect(cloneCalls).toBe(1)
+    expect(seededA).toEqual({ entries: 3, cloned: 2, copied: 1 })
+    expect(seededB).toEqual({ entries: 3, cloned: 2, copied: 1 })
+
+    expect((await lstat(join(a, "node_modules", "pkg", "index.js"))).ino).toBe(
+      (await lstat(join(root, "node_modules", "pkg", "index.js"))).ino,
+    )
+    expect((await lstat(join(a, "node_modules", ".package-lock.json"))).ino).not.toBe(
+      (await lstat(join(root, "node_modules", ".package-lock.json"))).ino,
+    )
+    expect(await exists(join(a, "node_modules", ".cache"))).toBe(false)
+
+    // Removing side B decrements st_nlink (updating ctime on shared inodes), yet side A's scanned
+    // resync keeps both hardlinked dependency trees without re-linking them.
+    await rm(b, { recursive: true, force: true })
+    const unwatched: RootObservation = { complete: false, changed: new Set(), reason: "no watcher" }
+    const resyncPlan = await planIgnoredResync({
+      targetRoot: a,
+      manifest,
+      slotRoots: await listIgnoredRoots(a),
+      records: recordsA,
+      canonical: unwatched,
+      slot: unwatched,
+    })
+    expect(resyncPlan.keep.sort()).toEqual([".venv", "config.secret", "node_modules"])
+    expect(resyncPlan.reclone).toEqual([])
+
+    // Patching a changed package file under a hardlinked root also skips `clone` and links the new file.
+    await writeFile(join(root, "node_modules", "pkg", "added.js"), "added\n")
+    const updatedManifest = await createIgnoredContentSnapshot({ canonical: root, policy, clone: noCowClone })
+    cloneCalls = 0
+    const patchPlan = await planIgnoredResync({
+      targetRoot: a,
+      manifest: updatedManifest,
+      slotRoots: await listIgnoredRoots(a),
+      records: recordsA,
+      canonical: {
+        complete: true,
+        changed: new Set(["node_modules"]),
+        paths: new Map([["node_modules", new Set(["pkg/added.js"])]]),
+      },
+      slot: quiet,
+    })
+    expect([...patchPlan.patch.keys()]).toEqual(["node_modules"])
+    const patched = await applyIgnoredResync({
+      targetRoot: a,
+      manifest: updatedManifest,
+      plan: patchPlan,
+      clone: noCowClone,
+    })
+    expect(cloneCalls).toBe(0)
+    expect(patched.patched).toBe(1)
+    expect((await lstat(join(a, "node_modules", "pkg", "added.js"))).ino).toBe(
+      (await lstat(join(root, "node_modules", "pkg", "added.js"))).ino,
+    )
+  })
+
+  test("retargets workspace junctions inside a kept hardlinked node_modules when a spare or slot is renamed", async () => {
+    const root = await repository("node_modules/\n.agent-duel/\n")
+    await mkdir(join(root, "packages", "shared"), { recursive: true })
+    await writeFile(join(root, "packages", "shared", "index.js"), "export const where = 'canonical'\n")
+    await $`git -C ${root} add packages/shared/index.js`
+    await $`git -C ${root} commit -qm shared`
+    await mkdir(join(root, "node_modules", "pkg"), { recursive: true })
+    await mkdir(join(root, "node_modules", "@scope"), { recursive: true })
+    await writeFile(join(root, "node_modules", "pkg", "index.js"), "export const ok = 1\n")
+    if (process.platform === "win32") {
+      await symlink(join(root, "packages", "shared"), join(root, "node_modules", "@scope", "shared"), "junction")
+    } else {
+      await symlink(join(root, "packages", "shared"), join(root, "node_modules", "@scope", "shared"))
+    }
+
+    const noCowClone = async () => undefined
+    const manifest = await createIgnoredContentSnapshot({ canonical: root, clone: noCowClone, scan: true })
+    const spareDir = join(root, ".agent-duel", "worktrees", "_spares")
+    const spare = join(spareDir, "spare-1")
+    await mkdir(spareDir, { recursive: true })
+    await $`git clone -q ${root} ${spare}`
+    await writeFile(join(spare, "packages", "shared", "index.js"), "export const where = 'spare-1'\n")
+    await copyIgnoredSeed({ targetRoot: spare, manifest, clone: noCowClone })
+    const spareRecords = await recordIgnoredSeed({ targetRoot: spare, manifest })
+    expect(await readFile(join(spare, "node_modules", "@scope", "shared", "index.js"), "utf8")).toContain("spare-1")
+
+    // Worktree.adopt moves the spare slot to the chat's generation-1-a path by rename.
+    const chatPool = join(root, ".agent-duel", "worktrees", "chat-1")
+    const slotGen1 = join(chatPool, "generation-1-a")
+    await mkdir(chatPool, { recursive: true })
+    await rename(spare, slotGen1)
+    await writeFile(join(slotGen1, "packages", "shared", "index.js"), "export const where = 'generation-1-a'\n")
+
+    const unwatched: RootObservation = { complete: false, changed: new Set(), reason: "no watcher" }
+    const adoptPlan = await planIgnoredResync({
+      targetRoot: slotGen1,
+      manifest,
+      slotRoots: await listIgnoredRoots(slotGen1),
+      records: spareRecords,
+      canonical: unwatched,
+      slot: unwatched,
+    })
+    expect(adoptPlan.keep).toEqual(["node_modules"])
+    expect(adoptPlan.reclone).toEqual([])
+
+    const adopted = await applyIgnoredResync({
+      targetRoot: slotGen1,
+      manifest,
+      plan: adoptPlan,
+      clone: noCowClone,
+    })
+    expect(adopted.kept).toBe(1)
+    expect(adopted.recloned).toBe(0)
+    expect(await readFile(join(slotGen1, "node_modules", "@scope", "shared", "index.js"), "utf8")).toContain(
+      "generation-1-a",
+    )
+
+    // And a subsequent scanned check at the adopted path still trusts the warm pair without recloning.
+    const reusePlan = await planIgnoredResync({
+      targetRoot: slotGen1,
+      manifest,
+      slotRoots: await listIgnoredRoots(slotGen1),
+      records: adopted.records,
+      canonical: unwatched,
+      slot: unwatched,
+    })
+    expect(reusePlan.keep).toEqual(["node_modules"])
+    expect(reusePlan.reclone).toEqual([])
+  })
+
   test.skipIf(cannotDenyReads)("leaves out of both contestants alike what this process cannot read", async () => {
     // A root-owned file from a `sudo` run, or a folder a container wrote as another user.
     const root = await repository("secret/\nlocked/\n*.secret\n")

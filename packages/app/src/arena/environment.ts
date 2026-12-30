@@ -8,6 +8,9 @@ import type {
 
 export type ArenaTransition = NonNullable<ArenaHistoryItem["transition"]>;
 export type ArenaTransitionCommand = ArenaTransition["stoppedCommands"][number];
+export type ArenaCopyOmission = ArenaTransition["copyOmissions"][number];
+export type ArenaTransitionReport = Pick<ArenaTransition, "stoppedCommands" | "copyOmissions"> &
+  Partial<Pick<ArenaTransition, "summary">>;
 /** The parts of a transition the summaries read; older records may lack the rolled-up counts. */
 export type ArenaTransitionInput = Partial<
   Pick<ArenaTransition, "stoppedCommands" | "copyOmissions" | "summary">
@@ -168,6 +171,53 @@ export function transitionSummaryLabel(transition: ArenaTransitionInput): string
     parts.push(i18n.t("arena.skippedPaths", { paths: plural(counts.omitted, "path") }));
   }
   return parts.length > 0 ? parts.join(" · ") : null;
+}
+
+const OMISSION_REASON_KEYS: Record<string, string> = {
+  ignored_total_limit: "arena.omissionTotalLimit",
+  ignored_file_too_large: "arena.omissionFileTooLarge",
+  excluded: "arena.omissionExcluded",
+  copy_failed: "arena.omissionCopyFailed",
+  outside_root: "arena.omissionOutsideRoot",
+  nested_worktree: "arena.omissionNestedWorktree",
+  special_file: "arena.omissionSpecialFile",
+  git_admin: "arena.omissionSpecialFile",
+  changed_during_snapshot: "arena.omissionChanged",
+};
+
+/**
+ * A turn without a retained winner writes no transition event, so skipped copy paths arrive on
+ * its runs instead. Fold them into the same report shape when no transition event exists.
+ */
+export function effectiveArenaTransition(
+  transition: ArenaTransition | undefined,
+  copyOmissions?: readonly ArenaCopyOmission[],
+): ArenaTransitionReport | undefined {
+  if (transition) return transition;
+  if (!copyOmissions || copyOmissions.length === 0) return undefined;
+  return {
+    stoppedCommands: [],
+    copyOmissions: [...copyOmissions],
+  };
+}
+
+export function copyOmissionReasonLabel(
+  reason: string | undefined,
+  translate: (key: string) => string = (key) => i18n.t(key),
+): string {
+  const key =
+    reason && Object.hasOwn(OMISSION_REASON_KEYS, reason)
+      ? OMISSION_REASON_KEYS[reason]
+      : "arena.omissionDefault";
+  return translate(key);
+}
+
+export function hasSizeLimitOmissions(omissions: readonly ArenaCopyOmission[]): boolean {
+  return omissions.some(
+    (omission) =>
+      omission.omissionReason === "ignored_total_limit" ||
+      omission.omissionReason === "ignored_file_too_large",
+  );
 }
 
 export interface ReadinessPiece {

@@ -121,11 +121,62 @@ describe("copyGitState", () => {
     expect(git(b, "cat-file", "-t", head)).toBe("commit")
     const object = path.join("objects", head.slice(0, 2), head.slice(2))
     const original = readFileSync(path.join(b, object))
-    chmodSync(path.join(a, object), 0o644)
-    writeFileSync(path.join(a, object), "changed host object")
+    // Git replaces or repacks objects by unlinking, never writing through a read-only object file.
+    rmSync(path.join(a, object), { force: true })
+    writeFileSync(path.join(a, object), "replaced host object")
     expect(readFileSync(path.join(b, object))).toEqual(original)
     expect(git(b, "cat-file", "-t", head)).toBe("commit")
+    const onlyInA = execFileSync("git", ["hash-object", "-w", "--stdin"], {
+      cwd: a,
+      encoding: "utf8",
+      input: "contestant-a-secret-blob\n",
+    }).trim()
+    expect(() => git(b, "cat-file", "-t", onlyInA)).toThrow()
     expect(existsSync(path.join(b, "objects", "info", "alternates"))).toBe(false)
+  })
+
+  test("hardlinks loose and packed objects without sharing refs or config when copy-on-write is unavailable", async () => {
+    const { root, head } = checkout()
+    rmSync(path.join(root, ".git", "index.lock"))
+    writeFileSync(path.join(root, "packed.txt"), "packed content\n")
+    git(root, "add", "packed.txt")
+    git(root, "commit", "-m", "packed")
+    git(root, "repack", "-d", "-q")
+    writeFileSync(path.join(root, "loose.txt"), "loose content\n")
+    git(root, "add", "loose.txt")
+    git(root, "commit", "-m", "loose")
+    const looseCommit = git(root, "rev-parse", "HEAD")
+    writeFileSync(path.join(root, ".git", "index.lock"), "")
+    writeFileSync(path.join(root, ".git", "objects", "pack", "tmp_pack_partial"), "in-flight")
+
+    const target = path.join(root, ".agent-duel", "linked-host.git")
+    await copyGitState({
+      source: path.join(root, ".git"),
+      target,
+      clone: async () => undefined,
+    })
+
+    const looseRel = path.join("objects", looseCommit.slice(0, 2), looseCommit.slice(2))
+    expect(statSync(path.join(target, looseRel)).ino).toBe(statSync(path.join(root, ".git", looseRel)).ino)
+
+    const packDir = path.join(root, ".git", "objects", "pack")
+    const packName = execFileSync(
+      process.execPath,
+      [
+        "-e",
+        `const fs = require("fs"); console.log(fs.readdirSync(${JSON.stringify(packDir)}).find(n => n.endsWith(".pack")))`,
+      ],
+      { encoding: "utf8" },
+    ).trim()
+    expect(statSync(path.join(target, "objects", "pack", packName)).ino).toBe(
+      statSync(path.join(packDir, packName)).ino,
+    )
+    expect(existsSync(path.join(target, "objects", "pack", "tmp_pack_partial"))).toBe(false)
+    // Mutable metadata files never share inodes with the live checkout.
+    expect(statSync(path.join(target, "config")).ino).not.toBe(statSync(path.join(root, ".git", "config")).ino)
+    expect(statSync(path.join(target, "HEAD")).ino).not.toBe(statSync(path.join(root, ".git", "HEAD")).ino)
+    expect(git(target, "cat-file", "-t", head)).toBe("commit")
+    expect(git(target, "cat-file", "-t", looseCommit)).toBe("commit")
   })
 
   test("clones the whole git directory once and prunes what the filter would skip", async () => {
@@ -215,22 +266,25 @@ describe("copyGitState", () => {
     expect(existsSync(path.join(target, "objects", "clone-only"))).toBe(false)
   })
 
-  test.skipIf(process.platform === "win32")("discards special files introduced in a completed object clone", async () => {
-    const { root, head } = checkout()
-    const target = path.join(root, ".agent-duel", "special-objects.git")
-    await copyGitState({
-      source: path.join(root, ".git"),
-      target,
-      clone: async (source, destination) => {
-        await cp(source, destination, { recursive: true })
-        execFileSync("mkfifo", [path.join(destination, "pipe")])
-        return "clonefile"
-      },
-    })
+  test.skipIf(process.platform === "win32")(
+    "discards special files introduced in a completed object clone",
+    async () => {
+      const { root, head } = checkout()
+      const target = path.join(root, ".agent-duel", "special-objects.git")
+      await copyGitState({
+        source: path.join(root, ".git"),
+        target,
+        clone: async (source, destination) => {
+          await cp(source, destination, { recursive: true })
+          execFileSync("mkfifo", [path.join(destination, "pipe")])
+          return "clonefile"
+        },
+      })
 
-    expect(existsSync(path.join(target, "objects", "pipe"))).toBe(false)
-    expect(git(target, "cat-file", "-t", head)).toBe("commit")
-  })
+      expect(existsSync(path.join(target, "objects", "pipe"))).toBe(false)
+      expect(git(target, "cat-file", "-t", head)).toBe("commit")
+    },
+  )
 
   test("copies everything but the worktree registrations and lock files", async () => {
     const { root, head, tag } = checkout()

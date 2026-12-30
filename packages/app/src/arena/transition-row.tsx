@@ -6,10 +6,15 @@ import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { StatusBadge } from "@/components/ui/status-badge";
 import type { Theme } from "@/styles/theme";
 import {
+  copyOmissionReasonLabel,
+  effectiveArenaTransition,
   environmentTransitionCounts,
+  hasSizeLimitOmissions,
   transitionListenerLabels,
   transitionSummaryLabel,
+  type ArenaCopyOmission,
   type ArenaTransition,
+  type ArenaTransitionReport,
 } from "./environment";
 import { PressHighlight } from "@/components/ui/press-highlight";
 
@@ -20,12 +25,16 @@ const ThemedMonitor = withUnistyles(Monitor);
 const mutedColorMapping = (theme: Theme) => ({ color: theme.colors.foregroundMuted });
 const dangerColorMapping = (theme: Theme) => ({ color: theme.colors.statusDanger });
 
-/** Completed environment changes stay available as a report. */
-export function arenaTransitionRowVisible(transition: ArenaTransition | undefined): boolean {
-  return transition !== undefined && transitionSummaryLabel(transition) !== null;
+/** Completed environment changes and skipped copy paths stay available as a report. */
+export function arenaTransitionRowVisible(
+  transition: ArenaTransition | undefined,
+  copyOmissions?: readonly ArenaCopyOmission[],
+): boolean {
+  const report = effectiveArenaTransition(transition, copyOmissions);
+  return report !== undefined && transitionSummaryLabel(report) !== null;
 }
 
-function TransitionDetails({ transition }: { transition: ArenaTransition }) {
+function TransitionDetails({ transition }: { transition: ArenaTransitionReport }) {
   const { t } = useTranslation();
   const commands = transition.stoppedCommands;
   const omissions = transition.copyOmissions;
@@ -84,9 +93,12 @@ function TransitionDetails({ transition }: { transition: ArenaTransition }) {
               <Text style={styles.path} numberOfLines={2}>
                 {omission.relativePath}
               </Text>
-              <Text style={styles.meta}>{omission.omissionReason ?? "omitted"}</Text>
+              <Text style={styles.meta}>{copyOmissionReasonLabel(omission.omissionReason, t)}</Text>
             </View>
           ))}
+          {hasSizeLimitOmissions(omissions) ? (
+            <Text style={styles.meta}>{t("arena.omissionLimitHint")}</Text>
+          ) : null}
         </View>
       ) : null}
     </View>
@@ -94,17 +106,27 @@ function TransitionDetails({ transition }: { transition: ArenaTransition }) {
 }
 
 /**
- * What Arena did to the previous winner's environment before this turn started. One muted
- * line, only when something actually happened; the details stay behind a toggle.
+ * What Arena did to the previous winner's environment or skipped when copying before this turn
+ * started. One muted line, only when something actually happened; the details stay behind a toggle.
  */
-export function ArenaTransitionRow({ transition }: { transition?: ArenaTransition }) {
+export function ArenaTransitionRow({
+  transition,
+  copyOmissions,
+}: {
+  transition?: ArenaTransition;
+  copyOmissions?: readonly ArenaCopyOmission[];
+}) {
   const { t } = useTranslation();
   const [expanded, setExpanded] = useState(false);
   const handleToggle = useCallback(() => setExpanded((value) => !value), []);
   const accessibilityState = useMemo(() => ({ expanded }), [expanded]);
-  const label = transition ? transitionSummaryLabel(transition) : null;
-  if (!transition || !label) return null;
-  const failed = environmentTransitionCounts(transition).failures > 0;
+  const report = useMemo(
+    () => effectiveArenaTransition(transition, copyOmissions),
+    [transition, copyOmissions],
+  );
+  const label = report ? transitionSummaryLabel(report) : null;
+  if (!report || !label) return null;
+  const failed = environmentTransitionCounts(report).failures > 0;
   const Icon = failed ? ThemedAlertTriangle : ThemedMonitor;
   return (
     <View style={styles.root} testID="arena-environment-transition">
@@ -129,7 +151,7 @@ export function ArenaTransitionRow({ transition }: { transition?: ArenaTransitio
           )}
         </View>
       </PressHighlight>
-      {expanded ? <TransitionDetails transition={transition} /> : null}
+      {expanded ? <TransitionDetails transition={report} /> : null}
     </View>
   );
 }

@@ -68,11 +68,15 @@ export function battleWriteEstimate(input: {
   /** Worktrees this send creates or rewrites in full; 0 when a prepared pair is reused. */
   readonly worktrees: number
   readonly cloned: boolean
+  /** True when host `.git/objects` shares blocks or hardlinks rather than copying bytes. */
+  readonly objectsShared?: boolean
   readonly trackedBytes: number
   readonly objectBytes: number
   readonly copiedIgnoredBytes: number
 }) {
-  const perWorktree = input.trackedBytes + (input.cloned ? 0 : input.objectBytes + input.copiedIgnoredBytes)
+  const objects = input.cloned || input.objectsShared ? 0 : input.objectBytes
+  const ignored = input.cloned ? 0 : input.copiedIgnoredBytes
+  const perWorktree = input.trackedBytes + objects + ignored
   return input.worktrees * perWorktree
 }
 

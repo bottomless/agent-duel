@@ -131,6 +131,34 @@ describe("Arena labels", () => {
     expect(view.getByText("npm run dev")).toBeTruthy();
   });
 
+  it("renders first-turn copy omissions with translated reasons and paseo.json limit hint", async () => {
+    const view = render(
+      <ArenaTransitionRow
+        copyOmissions={[
+          { relativePath: "models/checkpoint.safetensors", omissionReason: "ignored_total_limit" },
+        ]}
+      />,
+    );
+    expect(view.getByText("1 path skipped when copying the environment")).toBeTruthy();
+    fireEvent.click(view.getByRole("button", { name: "Expand environment transition details" }));
+    expect(view.getByText("models/checkpoint.safetensors")).toBeTruthy();
+    expect(view.getByText("Too large to copy within the total size limit")).toBeTruthy();
+    expect(
+      view.getByText(
+        "Set worktree.arenaCopy in paseo.json to raise the copy limits or exclude folders.",
+      ),
+    ).toBeTruthy();
+
+    await act(() => i18n.changeLanguage("es"));
+    expect(view.getByText("Demasiado grande para copiarse dentro del límite total")).toBeTruthy();
+    expect(
+      view.getByText(
+        "Configura worktree.arenaCopy en paseo.json para aumentar los límites de copia o excluir carpetas.",
+      ),
+    ).toBeTruthy();
+    expect(view.getByText("models/checkpoint.safetensors")).toBeTruthy();
+  });
+
   it("recomputes memoized task status labels when language changes", async () => {
     const view = render(<ArenaTaskProgressCard tasks={cancelledTasks} state="snapshot" />);
     expect(view.getByText("1 cancelled")).toBeTruthy();

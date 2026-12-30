@@ -5,6 +5,7 @@ import {
   access,
   chmod,
   copyFile,
+  link as linkFile,
   lstat,
   lutimes,
   mkdir,
@@ -20,12 +21,20 @@ import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "pat
 import { promisify } from "util"
 import { safeDirectory } from "@opencode/core/util/git-safe-directory"
 import {
+  canCloneDirectory,
+  canHardlinkDirectory,
   cloneFile,
   cloneTree,
   copyDirectory,
+  isLinkableDependencyRoot,
+  isMutableDependencyFile,
+  isSkippedDependencyEntry,
+  linkDependencyTree,
+  retargetMovedWorkspaceLinks,
   type CloneMethod,
   type CloneOptions,
   type CopyMethod,
+  type LinkDependencyOptions,
 } from "@/util/copy-tree"
 import { discardTree, TRASH_DIRNAME } from "@/util/discard-tree"
 import { ignoreForFileProviderSync } from "@/util/file-provider-ignore"
@@ -97,12 +106,17 @@ export type CopyManifest = {
 /** A copy-on-write clone of a file or tree, or `undefined` where this filesystem has none. */
 export type Clone = (source: string, target: string, options?: CloneOptions) => Promise<CloneMethod | undefined>
 
+/** Hardlink clone of a package-manager dependency directory, or `false` where unsupported. */
+export type LinkDependency = (source: string, target: string, options?: LinkDependencyOptions) => Promise<boolean>
+
 export type IgnoredContentSnapshotInput = {
   readonly canonical: string
   readonly policy?: unknown
   readonly defaults?: ResolvedArenaCopyPolicy
   /** Override the clone, for tests that model a filesystem without one. */
   readonly clone?: Clone
+  /** Override dependency hardlinking in tests. */
+  readonly link?: LinkDependency
   /**
    * Digest each copied directory (`treeDigest`) so a resync can keep a root no watch covered.
    * For where no filesystem watch runs; a watch names what was written and costs no walk.
@@ -114,6 +128,7 @@ export type SeedCopyInput = {
   readonly targetRoot: string
   readonly manifest: CopyManifest
   readonly clone?: Clone
+  readonly link?: LinkDependency
   /** Where a leftover tree at a target path is moved. Defaults to the contestant trash. */
   readonly trash?: string
   /** Maximum ignored roots cloned at once. Roots in a manifest never overlap. */
@@ -152,6 +167,7 @@ export type IgnoredContentMatchInput = {
 export type SlotRootRecord = {
   readonly relativePath: string
   readonly type: CopyManifestEntry["type"]
+  readonly method?: CopyMethod
   readonly sourceIdentity: SourceIdentity
   readonly targetIdentity: SourceIdentity
   /** The `treeDigest` of the checkout's root and of the copy, for a manifest taken with `scan`. */
@@ -213,6 +229,7 @@ export type IgnoredResyncApplyInput = {
   readonly manifest: CopyManifest
   readonly plan: IgnoredResyncPlan
   readonly clone?: Clone
+  readonly link?: LinkDependency
   readonly copy?: typeof copyDirectory
   /** Where discarded trees go. Defaults to the contestant trash. */
   readonly trash?: string
@@ -269,7 +286,6 @@ function sameIdentity(left: SourceIdentity, right: SourceIdentity) {
     left.mode === right.mode
   )
 }
-
 
 /**
  * The same directory with its own mode, though entries in it may have changed: a child added,
@@ -475,14 +491,12 @@ function seedTrash(canonical: string) {
 /**
  * Whether the checkout's filesystem clones copy-on-write.
  *
- * Decided once per snapshot from a probe file under Arena's own excluded state directory,
- * because the probe has to sit on the checkout's volume and the temp directory may not.
- * With a clone available nothing is measured: the byte limits exist to bound a plain copy,
- * and a clone has no such cost.
+ * Decided from Arena's own excluded state directory, because the probe has to sit on the
+ * checkout's volume and the temp directory may not. With the default cloner the answer is cached
+ * per volume in `copy-tree.ts`; an injected `clone` is probed directly so tests remain exact.
  */
-async function probeClone(canonical: string, clone: Clone) {
+async function probeClone(canonical: string, customClone?: Clone) {
   const directory = localStatePath(canonical)
-  const stem = join(directory, `clone-probe-${process.pid}-${randomUUID()}`)
   try {
     await mkdir(directory, { recursive: true })
     // The staging and trash this snapshot fills sit under the same directory.
@@ -490,13 +504,37 @@ async function probeClone(canonical: string, clone: Clone) {
     if (unsynced.state === "failed") {
       console.warn("[arena] could not exclude local state from cloud sync", directory, unsynced.reason)
     }
-    await writeFile(stem, "")
-    return (await clone(stem, `${stem}.clone`)) !== undefined
+    if (!customClone) return await canCloneDirectory(directory)
+    const stem = join(directory, `clone-probe-${process.pid}-${randomUUID()}`)
+    try {
+      await writeFile(stem, "")
+      return (await customClone(stem, `${stem}.clone`)) !== undefined
+    } finally {
+      await rm(stem, { force: true }).catch(() => undefined)
+      await rm(`${stem}.clone`, { recursive: true, force: true }).catch(() => undefined)
+    }
   } catch {
     return false
-  } finally {
-    await rm(stem, { force: true }).catch(() => undefined)
-    await rm(`${stem}.clone`, { recursive: true, force: true }).catch(() => undefined)
+  }
+}
+
+async function probeHardlink(canonical: string, customLink?: LinkDependency) {
+  const directory = localStatePath(canonical)
+  try {
+    await mkdir(directory, { recursive: true })
+    if (!customLink) return await canHardlinkDirectory(directory)
+    const source = join(directory, `link-probe-src-${process.pid}-${randomUUID()}`)
+    const target = `${source}.link`
+    try {
+      await mkdir(source, { recursive: true })
+      await writeFile(join(source, "probe"), "")
+      return await customLink(source, target)
+    } finally {
+      await rm(target, { recursive: true, force: true }).catch(() => undefined)
+      await rm(source, { recursive: true, force: true }).catch(() => undefined)
+    }
+  } catch {
+    return false
   }
 }
 
@@ -508,8 +546,13 @@ async function probeClone(canonical: string, clone: Clone) {
  * file changes nothing here. One `lstat` per entry, all at once: about 0.1s for a 12,000-entry
  * `node_modules` on Windows, where copying it again takes seconds. `skip` names paths, relative to
  * `root` with `/` between names, that are left out together with everything under them.
+ *
+ * When `linked` is true (`method === "hardlink"`), transient bundler cache directories omitted by
+ * `linkDependencyTree` are skipped here too, and regular files omit `ctimeNs`: adding or removing
+ * a hardlink in another slot changes `st_nlink` and updates `st_ctime` on the shared inode without
+ * changing the file's bytes, mode, modification time, or inode identity.
  */
-export async function treeDigest(root: string, skip: ReadonlySet<string> = new Set()): Promise<string> {
+export async function treeDigest(root: string, skip: ReadonlySet<string> = new Set(), linked = false): Promise<string> {
   const lines: string[] = []
   const walk = async (directory: string, relativePath: string): Promise<void> => {
     const children = await readdir(directory)
@@ -518,8 +561,9 @@ export async function treeDigest(root: string, skip: ReadonlySet<string> = new S
         const path = join(directory, name)
         const child = relativePath ? `${relativePath}/${name}` : name
         if (skip.has(child)) return
+        if (linked && isSkippedDependencyEntry(child)) return
         const stats = await lstat(path, { bigint: true })
-        lines.push(digestLine(child, stats))
+        lines.push(digestLine(child, stats, linked))
         if (stats.isDirectory()) await walk(path, child)
       }),
     )
@@ -528,20 +572,28 @@ export async function treeDigest(root: string, skip: ReadonlySet<string> = new S
   return digestOf(lines)
 }
 
-/** Walks of a checkout's roots under way, by path: both sides of a send resync at once. */
+/** Digest a copied directory root according to the copy method that produced it. */
+export function copiedRootDigest(root: string, method?: CopyMethod): Promise<string> {
+  return treeDigest(root, new Set(), method === "hardlink")
+}
+
+/** Walks of a checkout's roots under way, by method and path: both sides of a send resync at once. */
 const digestsUnderWay = new Map<string, Promise<string>>()
 
-/** `treeDigest`, joining a walk of the same tree already under way rather than starting another. */
-function sharedTreeDigest(root: string) {
-  const underWay = digestsUnderWay.get(root)
+/** `copiedRootDigest`, joining a walk of the same tree already under way rather than starting another. */
+function sharedTreeDigest(root: string, method?: CopyMethod) {
+  const key = `${method === "hardlink" ? "hardlink:" : "plain:"}${root}`
+  const underWay = digestsUnderWay.get(key)
   if (underWay) return underWay
-  const walk = treeDigest(root).finally(() => digestsUnderWay.delete(root))
-  digestsUnderWay.set(root, walk)
+  const walk = copiedRootDigest(root, method).finally(() => digestsUnderWay.delete(key))
+  digestsUnderWay.set(key, walk)
   return walk
 }
 
-const digestLine = (relativePath: string, stats: BigIntStats) =>
-  [relativePath, stats.mode, stats.size, stats.mtimeNs, stats.ctimeNs, stats.ino].join("\0")
+const digestLine = (relativePath: string, stats: BigIntStats, linked = false) =>
+  [relativePath, stats.mode, stats.size, stats.mtimeNs, linked && stats.isFile() ? "" : stats.ctimeNs, stats.ino].join(
+    "\0",
+  )
 const digestOf = (lines: string[]) => createHash("sha256").update(lines.sort().join("\n")).digest("hex")
 
 /**
@@ -642,10 +694,11 @@ function copiedEntries(manifest: CopyManifest) {
 export async function createIgnoredContentSnapshot(input: IgnoredContentSnapshotInput): Promise<CopyManifest> {
   const canonical = await realpath(input.canonical)
   const policy = resolveArenaCopyPolicy(input.policy, input.defaults)
-  const clone = input.clone ?? cloneTree
   const roots = await listIgnoredRoots(canonical)
   const nested = await nestedWorktreeRoots(canonical, roots)
-  const cloneable = roots.length > 0 && (await probeClone(canonical, clone))
+  const cloneable = roots.length > 0 && (await probeClone(canonical, input.clone))
+  const hardlinkable =
+    !cloneable && roots.some(isLinkableDependencyRoot) && (await probeHardlink(canonical, input.link))
   const method = cloneable ? expectedCloneMethod() : "copy"
   const entries: CopyManifestEntry[] = []
   let copiedBytes = 0
@@ -704,6 +757,14 @@ export async function createIgnoredContentSnapshot(input: IgnoredContentSnapshot
     }
     if (cloneable) {
       entries.push(copied(relativePath, type, type === "file" ? sourceIdentity.size : 0, method, sourceIdentity))
+      continue
+    }
+    if (hardlinkable && type === "directory" && isLinkableDependencyRoot(relativePath)) {
+      const sourceTree = input.scan ? await copiedRootDigest(source, "hardlink").catch(unlessRefused) : undefined
+      entries.push({
+        ...copied(relativePath, "directory", 0, "hardlink", sourceIdentity),
+        ...(sourceTree ? { sourceTree } : {}),
+      })
       continue
     }
     // A plain copy is the one path where size costs something, so it is the one path that
@@ -885,6 +946,11 @@ async function seedEntry(
   trash: string,
   signal?: AbortSignal,
   copy = copyDirectory,
+  linkOptions?: {
+    readonly link: LinkDependency
+    readonly canonicalRoot: string
+    readonly targetRoot: string
+  },
 ): Promise<Seeded> {
   // Whatever is already at the target is not from the base tree: git only collapses a
   // directory it tracks nothing under, and the worktree was reset to the base tree before
@@ -904,7 +970,17 @@ async function seedEntry(
   }
   // Staged beside the trash: outside every worktree, so no watch sees the tree being built.
   const staging = join(dirname(trash), STAGING_DIRNAME)
-  if (await clone(source, target, { staging, signal })) return { kind: "cloned", omitted: [] }
+  if (entry.method === "hardlink") {
+    const linkTree = linkOptions?.link ?? linkDependencyTree
+    const linked = await linkTree(source, target, {
+      staging,
+      signal,
+      ...(linkOptions ? { canonicalRoot: linkOptions.canonicalRoot, targetRoot: linkOptions.targetRoot } : {}),
+    })
+    if (linked) return { kind: "cloned", omitted: [] }
+  } else if (entry.method !== "copy") {
+    if (await clone(source, target, { staging, signal })) return { kind: "cloned", omitted: [] }
+  }
   let vanished: string | undefined
   try {
     await copy(source, target, signal)
@@ -925,7 +1001,12 @@ async function seedEntry(
   // Something under the root cannot be read. The partial copy goes the way a leftover seed goes,
   // and the root is copied again without it, staged as a clone is.
   await discardExisting(target, trash)
-  const readable = { source, clone: entry.method === "copy" ? undefined : clone, whole: false, signal }
+  const readable = {
+    source,
+    clone: entry.method === "copy" || entry.method === "hardlink" ? undefined : clone,
+    whole: false,
+    signal,
+  }
   const staged = join(staging, `${basename(target)}-${randomUUID()}`)
   await mkdir(staging, { recursive: true })
   let unreadable = await copyReadable({ ...readable, target: staged }).catch((cause: unknown) => {
@@ -945,7 +1026,8 @@ async function seedEntry(
     const copied = await lstat(join(target, relative(source, vanished))).catch(unlessRefused)
     if (!copied) unreadable.push(vanished)
   }
-  if (unreadable.length) console.warn("[arena] left out ignored entries this process cannot read", source, unreadable.length)
+  if (unreadable.length)
+    console.warn("[arena] left out ignored entries this process cannot read", source, unreadable.length)
   // Nothing of the root was copied: it went away while it was read, as a build that empties its
   // output folder first takes it away, or it could not be read at all, as a database file another
   // program holds. The contestant goes without it, and the caller must know it did.
@@ -975,6 +1057,7 @@ export async function copyIgnoredSeed(input: SeedCopyInput): Promise<SeedCopyRes
   const canonical = input.manifest.canonicalRoot
   const targetRoot = resolve(input.targetRoot)
   const clone = input.clone ?? cloneTree
+  const link = input.link ?? linkDependencyTree
   const trash = input.trash ?? seedTrash(canonical)
   await mkdir(targetRoot, { recursive: true })
   const entries = copiedEntries(input.manifest)
@@ -982,7 +1065,13 @@ export async function copyIgnoredSeed(input: SeedCopyInput): Promise<SeedCopyRes
     const source = join(canonical, entry.relativePath)
     const target = join(targetRoot, entry.relativePath)
     if (!pathInside(canonical, source) || !pathInside(targetRoot, target) || target === targetRoot) return undefined
-    return (await seedEntry(source, target, entry, clone, trash)).kind
+    return (
+      await seedEntry(source, target, entry, clone, trash, undefined, copyDirectory, {
+        link,
+        canonicalRoot: canonical,
+        targetRoot,
+      })
+    ).kind
   })
   const cloned = results.filter((result) => result === "cloned").length
   const copiedCount = results.filter((result) => result === "copied").length
@@ -1068,7 +1157,7 @@ async function copiedContent(
     }
     const read = async () => {
       if (actualType === "file") return fileHash(target, signal)
-      return actualType === "symlink" ? readlink(target) : ""
+      return actualType === "symlink" ? normalizedLinkTarget(targetRoot, await readlink(target)) : ""
     }
     const held = await read().catch((cause: unknown) => {
       if (unread === undefined) throw cause
@@ -1149,7 +1238,17 @@ type Differing = { readonly path: string; readonly types: readonly [TreeEntry["t
  * cannot compare two copies: an inode and a change time belong to one copy only. What cannot be
  * read is listed as that, since the other copy may lack it.
  */
-async function treeEntries(root: string, signal?: AbortSignal) {
+function normalizedLinkTarget(worktreeRoot: string, rawTarget: string | undefined) {
+  if (rawTarget === undefined) return undefined
+  const clean = process.platform === "win32" && rawTarget.startsWith("\\\\?\\") ? rawTarget.slice(4) : rawTarget
+  if (!isAbsolute(clean)) return rawTarget
+  const resolved = resolve(clean)
+  const base = resolve(worktreeRoot)
+  if (!pathInside(base, resolved)) return clean
+  return `<worktree>/${relative(base, resolved).replaceAll("\\", "/")}`
+}
+
+async function treeEntries(root: string, worktreeRoot: string, signal?: AbortSignal) {
   const entries = new Map<string, TreeEntry>()
   const unlessGone = (cause: unknown) => {
     if ((cause as NodeJS.ErrnoException | null)?.code === "ENOENT") return undefined
@@ -1181,7 +1280,8 @@ async function treeEntries(root: string, signal?: AbortSignal) {
           return
         }
         if (type === "symlink") {
-          entries.set(child, { type, held: `symlink ${await readlink(path).catch(unlessRefused)}` })
+          const target = normalizedLinkTarget(worktreeRoot, await readlink(path).catch(unlessRefused))
+          entries.set(child, { type, held: `symlink ${target}` })
           return
         }
         entries.set(child, { type, held: `${type} ${mode}` })
@@ -1199,8 +1299,15 @@ async function treeEntries(root: string, signal?: AbortSignal) {
  * for two copies of 117,000 entries on macOS. Where only the time differs, the contents decide.
  * `omitted` are the paths only one copy went without, which a folder neither can list would hide.
  */
-async function differingInside(left: string, right: string, omitted: readonly string[], signal?: AbortSignal) {
-  const [a, b] = await Promise.all([treeEntries(left, signal), treeEntries(right, signal)])
+async function differingInside(
+  left: string,
+  right: string,
+  leftWorktree: string,
+  rightWorktree: string,
+  omitted: readonly string[],
+  signal?: AbortSignal,
+) {
+  const [a, b] = await Promise.all([treeEntries(left, leftWorktree, signal), treeEntries(right, rightWorktree, signal)])
   signal?.throwIfAborted()
   const differing = [...new Set([...a.keys(), ...b.keys()])].filter((path) => a.get(path)?.held !== b.get(path)?.held)
   const unlisted = [...a].flatMap(([path, { type }]) =>
@@ -1267,7 +1374,14 @@ export async function matchCopiedContent(input: MatchCopiedContentInput): Promis
     await mapConcurrent(among, 4, async ({ type, relativePath: root }) => {
       if (type !== "directory" || differing.has(root) || left!.get(root) === "absent") return
       const short = omitted.flatMap((path) => (path.startsWith(`${root}/`) ? [path.slice(root.length + 1)] : []))
-      const inside = await differingInside(join(roots[0]!, root), join(roots[1]!, root), short, signal)
+      const inside = await differingInside(
+        join(roots[0]!, root),
+        join(roots[1]!, root),
+        roots[0]!,
+        roots[1]!,
+        short,
+        signal,
+      )
       if (inside.length === 0) return
       differing.set(
         root,
@@ -1347,6 +1461,8 @@ export async function matchCopiedContent(input: MatchCopiedContentInput): Promis
           clone,
           trash,
           signal,
+          undefined,
+          { link: linkDependencyTree, canonicalRoot: roots[from]!, targetRoot: roots[to]! },
         )
         return seeded.omitted.length > 0 ? undefined : { ...move, staged }
       })
@@ -1564,11 +1680,12 @@ async function slotRootRecord(entry: CopyManifestEntry, stats: Stats, target: st
   const record: SlotRootRecord = {
     relativePath: entry.relativePath,
     type: entry.type,
+    ...(entry.method ? { method: entry.method } : {}),
     sourceIdentity: entry.sourceIdentity,
     targetIdentity: identity(stats),
   }
   if (sourceTree === undefined) return record
-  return { ...record, sourceTree, targetTree: await treeDigest(target) }
+  return { ...record, sourceTree, targetTree: await copiedRootDigest(target, entry.method) }
 }
 
 /**
@@ -1586,7 +1703,8 @@ export async function recordIgnoredSeed(input: {
       const target = join(targetRoot, entry.relativePath)
       const stats = await lstat(target).catch(() => undefined)
       if (!stats || entryType(stats) !== entry.type) return undefined
-      return await slotRootRecord(entry, stats, target)
+      const sourceTree = input.manifest.scan && entry.type === "directory" ? entry.sourceTree : undefined
+      return await slotRootRecord(entry, stats, target, sourceTree)
     }),
   )
   return new Map(
@@ -1703,12 +1821,13 @@ export async function planIgnoredResync(input: IgnoredResyncPlanInput): Promise<
       // With no watch to say what was written, a scan does: both trees as they were recorded. The
       // checkout's is read now, not taken from the manifest, which a warm pair reuses at a later
       // send; the two sides resyncing at once share that walk.
+      const method = record.method ?? entry.method
       const scanned =
         record.sourceTree !== undefined &&
         record.targetTree !== undefined &&
         (await Promise.all([
-          sharedTreeDigest(join(input.manifest.canonicalRoot, entry.relativePath)).catch(unlessRefused),
-          treeDigest(target),
+          sharedTreeDigest(join(input.manifest.canonicalRoot, entry.relativePath), method).catch(unlessRefused),
+          copiedRootDigest(target, method),
         ]).then(([source, worktree]) => source === record.sourceTree && worktree === record.targetTree))
       return scanned ? undefined : reclone(unseen)
     }
@@ -1825,10 +1944,15 @@ async function patchEntries(canonicalRoot: string, targetRoot: string, paths: re
  * the filesystem does would otherwise be written through, so it fails the patch instead.
  */
 async function patchEntry(input: {
+  readonly canonical: string
+  readonly worktreeRoot: string
   readonly canonicalRoot: string
   readonly targetRoot: string
   readonly under: string
+  readonly method?: CopyMethod
   readonly clone: Clone
+  readonly customClone: boolean
+  readonly link: LinkDependency
   readonly trash: string
   readonly listing: (directory: string) => Promise<ReadonlyMap<string, readonly string[]>>
 }) {
@@ -1839,6 +1963,8 @@ async function patchEntry(input: {
   const into = join(input.targetRoot, parent)
   for (const entry of stale) await discardExisting(join(into, entry), input.trash)
   for (const entry of current) {
+    const relativeEntry = (parent ? `${parent.replaceAll("\\", "/")}/${entry}` : entry).replace(/^\/+/, "")
+    if (input.method === "hardlink" && isSkippedDependencyEntry(relativeEntry)) continue
     const source = join(input.canonicalRoot, parent, entry)
     const target = join(into, entry)
     const stats = await lstat(source)
@@ -1852,13 +1978,30 @@ async function patchEntry(input: {
       continue
     }
     if (type === "file") {
-      if (await cloneFile(source, target)) continue
+      if (input.method === "hardlink" && !isMutableDependencyFile(relativeEntry)) {
+        const linked = await linkFile(source, target).then(
+          () => true,
+          () => false,
+        )
+        if (linked) continue
+      } else if (input.method !== "copy" && input.method !== "hardlink") {
+        const cloned = input.customClone ? await input.clone(source, target) : await cloneFile(source, target)
+        if (cloned) continue
+      }
       // A whole-root clone keeps each file's times, so a patched file does too.
       await copyFile(source, target, constants.COPYFILE_EXCL)
       await lutimes(target, stats.atime, stats.mtime)
       continue
     }
-    if (!(await input.clone(source, target))) await copyDirectory(source, target)
+    if (input.method === "hardlink") {
+      const linked = await input.link(source, target, {
+        canonicalRoot: input.canonical,
+        targetRoot: input.worktreeRoot,
+      })
+      if (!linked) await copyDirectory(source, target)
+      continue
+    }
+    if (input.method === "copy" || !(await input.clone(source, target))) await copyDirectory(source, target)
   }
 }
 
@@ -1873,7 +2016,10 @@ async function patchRoot(input: {
   readonly realRoot: string
   readonly relativePath: string
   readonly paths: readonly string[]
+  readonly method?: CopyMethod
   readonly clone: Clone
+  readonly customClone: boolean
+  readonly link: LinkDependency
   readonly trash: string
   readonly concurrency: number
 }) {
@@ -1902,7 +2048,19 @@ async function patchRoot(input: {
     return names
   }
   await mapConcurrent(entries, input.concurrency, (under) =>
-    patchEntry({ canonicalRoot, targetRoot, under, clone: input.clone, trash: input.trash, listing }),
+    patchEntry({
+      canonical: input.canonical,
+      worktreeRoot: input.targetRoot,
+      canonicalRoot,
+      targetRoot,
+      under,
+      method: input.method,
+      clone: input.clone,
+      customClone: input.customClone,
+      link: input.link,
+      trash: input.trash,
+      listing,
+    }),
   )
   return entries.length
 }
@@ -1921,6 +2079,8 @@ export async function applyIgnoredResync(input: IgnoredResyncApplyInput): Promis
   const targetRoot = resolve(input.targetRoot)
   const realRoot = await realpath(targetRoot)
   const clone = input.clone ?? cloneTree
+  const customClone = input.clone !== undefined
+  const link = input.link ?? linkDependencyTree
   const trash = input.trash ?? seedTrash(canonical)
   const concurrency = input.concurrency ?? 4
   const entries = new Map(copiedEntries(input.manifest).map((entry) => [entry.relativePath, entry] as const))
@@ -1956,9 +2116,25 @@ export async function applyIgnoredResync(input: IgnoredResyncApplyInput): Promis
     input.plan.keep.map(async (relativePath) => {
       const entry = entries.get(relativePath)
       const record = input.plan.records.get(relativePath)
-      const stats = await lstat(join(targetRoot, relativePath)).catch(() => undefined)
+      const target = join(targetRoot, relativePath)
+      const stats = await lstat(target).catch(() => undefined)
       if (!entry || entry.type === "symlink" || !record || !stats || entryType(stats) !== entry.type) return
-      if (sameIdentity(identity(stats), record.targetIdentity)) kept.set(relativePath, record)
+      if (!sameIdentity(identity(stats), record.targetIdentity)) return
+      if (entry.method === "hardlink" && entry.type === "directory") {
+        const retargeted = await retargetMovedWorkspaceLinks(target, canonical, targetRoot).catch(() => false)
+        if (retargeted) {
+          const updatedStats = await lstat(target).catch(() => undefined)
+          const updatedRecord =
+            updatedStats && entryType(updatedStats) === "directory"
+              ? await slotRootRecord(entry, updatedStats, target, record.sourceTree)
+              : undefined
+          if (updatedRecord) {
+            kept.set(relativePath, updatedRecord)
+            return
+          }
+        }
+      }
+      kept.set(relativePath, record)
     }),
   )
   const patched = new Map<string, SlotRootRecord>()
@@ -1982,7 +2158,10 @@ export async function applyIgnoredResync(input: IgnoredResyncApplyInput): Promis
       realRoot,
       relativePath,
       paths,
+      method: entry.method,
       clone,
+      customClone,
+      link,
       trash,
       concurrency,
     }).catch((cause: unknown) => {
@@ -1991,8 +2170,17 @@ export async function applyIgnoredResync(input: IgnoredResyncApplyInput): Promis
       return undefined
     })
     if (written === undefined) continue
+    if (entry.method === "hardlink") {
+      await retargetMovedWorkspaceLinks(target, canonical, targetRoot).catch(() => false)
+    }
     const stats = await lstat(target).catch(() => undefined)
-    const record = stats && entryType(stats) === "directory" ? await slotRootRecord(entry, stats, target) : undefined
+    const sourceTree =
+      input.manifest.scan && entry.type === "directory"
+        ? (entry.sourceTree ??
+          (await copiedRootDigest(join(canonical, relativePath), entry.method).catch(unlessRefused)))
+        : undefined
+    const record =
+      stats && entryType(stats) === "directory" ? await slotRootRecord(entry, stats, target, sourceTree) : undefined
     if (!record || stats?.ino !== before.ino) {
       unpatched[relativePath] = "replaced while it was patched"
       continue
@@ -2018,9 +2206,13 @@ export async function applyIgnoredResync(input: IgnoredResyncApplyInput): Promis
     // A tree with an entry this process cannot read has no digest, and is copied again each send.
     const sourceTree =
       input.manifest.scan && entry.type === "directory"
-        ? (entry.sourceTree ?? (await treeDigest(source).catch(unlessRefused)))
+        ? (entry.sourceTree ?? (await copiedRootDigest(source, entry.method).catch(unlessRefused)))
         : undefined
-    const seeded = await seedEntry(source, target, entry, clone, trash, input.signal, input.copy)
+    const seeded = await seedEntry(source, target, entry, clone, trash, input.signal, input.copy, {
+      link,
+      canonicalRoot: canonical,
+      targetRoot,
+    })
     leftOut.push(...seeded.omitted)
     if (seeded.kind === "left-out") return undefined
     const stats = await lstat(target).catch((cause: unknown) => {

@@ -15,7 +15,15 @@ import {
 } from "fs"
 import os from "os"
 import path from "path"
-import { cloneTree, copyDirectory, copyTree } from "@/util/copy-tree"
+import {
+  canHardlinkDirectory,
+  cloneTree,
+  copyDirectory,
+  copyTree,
+  isLinkableDependencyRoot,
+  isSkippedDependencyEntry,
+  linkDependencyTree,
+} from "@/util/copy-tree"
 
 const directories: string[] = []
 
@@ -186,5 +194,129 @@ describe("copyDirectory", () => {
     await expect(
       copyDirectory(path.join(root, "source"), path.join(root, "target"), controller.signal),
     ).rejects.toThrow()
+  })
+
+  test("stops an in-progress plain copy and removes the partial target", async () => {
+    const root = workspace()
+    for (let index = 0; index < 3000; index++) {
+      write(root, `source/pkg-${index}/index.js`, `export const v = ${index}\n`.repeat(32))
+    }
+    const controller = new AbortController()
+    const stopped = new Error("copy stopped")
+    const copying = copyDirectory(path.join(root, "source"), path.join(root, "target"), controller.signal)
+    setTimeout(() => controller.abort(stopped), 10)
+
+    await expect(copying).rejects.toThrow()
+    for (let attempt = 0; attempt < 50; attempt++) {
+      try {
+        lstatSync(path.join(root, "target"))
+        await Bun.sleep(20)
+      } catch {
+        break
+      }
+    }
+    expect(() => lstatSync(path.join(root, "target"))).toThrow()
+  })
+})
+
+describe("linkDependencyTree", () => {
+  test("recognizes package dependency roots and transient bundler cache folders", () => {
+    expect(isLinkableDependencyRoot("node_modules")).toBe(true)
+    expect(isLinkableDependencyRoot("packages/app/node_modules")).toBe(true)
+    expect(isLinkableDependencyRoot(".venv")).toBe(true)
+    expect(isLinkableDependencyRoot("services/api/venv")).toBe(true)
+    expect(isLinkableDependencyRoot("ios/Pods")).toBe(true)
+    expect(isLinkableDependencyRoot("dist")).toBe(false)
+    expect(isLinkableDependencyRoot("target")).toBe(false)
+    expect(isLinkableDependencyRoot(".next")).toBe(false)
+
+    expect(isSkippedDependencyEntry(".cache")).toBe(true)
+    expect(isSkippedDependencyEntry(".cache/babel/entry.json")).toBe(true)
+    expect(isSkippedDependencyEntry(".vite/deps/_metadata.json")).toBe(true)
+    expect(isSkippedDependencyEntry("pkg/.cache/keep.json")).toBe(false)
+  })
+
+  test("hardlinks package files while copying mutable root manifests and skipping bundler caches", async () => {
+    const root = workspace()
+    expect(await canHardlinkDirectory(root)).toBe(true)
+    const canonical = path.join(root, "canonical")
+    const source = path.join(canonical, "node_modules")
+    write(source, "lodash/index.js", "module.exports = 'lodash'")
+    write(source, "@scope/pkg/lib/main.js", "export const ok = true")
+    write(source, ".package-lock.json", '{"lockfileVersion":3}')
+    write(source, ".modules.yaml", "hoistPattern:\n  - '*'\n")
+    write(source, ".pnpm/lock.yaml", "lockfileVersion: '9.0'\n")
+    write(source, ".prisma/client/index.js", "exports.PrismaClient = class {}")
+    write(source, "lib/site-packages/easy-install.pth", "./editable\n")
+    write(source, "@scope/patched/index.js", "export const patched = 1")
+    write(canonical, "patches/@scope+patched+1.0.0.patch", "--- a\n+++ b\n")
+    write(source, ".cache/webpack/pack.gz", "cached")
+    write(source, ".vite/deps/_metadata.json", "{}")
+    mkdirSync(path.join(source, "empty-pkg"))
+    write(canonical, "packages/shared/index.js", "export const version = 'canonical'")
+    if (process.platform === "win32") {
+      symlinkSync(path.join(canonical, "packages/shared"), path.join(source, "@scope/shared"), "junction")
+    } else {
+      symlinkSync("../../../packages/shared", path.join(source, "@scope/shared"))
+    }
+
+    const worktree = path.join(root, "worktree-a")
+    write(worktree, "packages/shared/index.js", "export const version = 'worktree-a'")
+    const staging = path.join(root, "staging")
+    const target = path.join(worktree, "node_modules")
+
+    const linked = await linkDependencyTree(source, target, {
+      staging,
+      canonicalRoot: canonical,
+      targetRoot: worktree,
+    })
+
+    expect(linked).toBe(true)
+    expect(readdirSync(staging)).toEqual([])
+    // Package files share the source inode (0 extra disk blocks).
+    expect(statSync(path.join(target, "lodash/index.js")).ino).toBe(statSync(path.join(source, "lodash/index.js")).ino)
+    expect(statSync(path.join(target, "@scope/pkg/lib/main.js")).ino).toBe(
+      statSync(path.join(source, "@scope/pkg/lib/main.js")).ino,
+    )
+    // Mutable manifests, codegen outputs, .pth hooks, and patch-package targets are plain copies
+    // so in-place `install` / `postinstall` / `prisma generate` writes never touch canonical.
+    for (const mutablePath of [
+      ".package-lock.json",
+      ".pnpm/lock.yaml",
+      ".prisma/client/index.js",
+      "lib/site-packages/easy-install.pth",
+      "@scope/patched/index.js",
+    ]) {
+      expect(statSync(path.join(target, mutablePath)).ino).not.toBe(statSync(path.join(source, mutablePath)).ino)
+    }
+    writeFileSync(path.join(target, ".package-lock.json"), '{"changed":true}')
+    expect(readFileSync(path.join(source, ".package-lock.json"), "utf8")).toBe('{"lockfileVersion":3}')
+    // Bundler caches are omitted.
+    expect(() => lstatSync(path.join(target, ".cache"))).toThrow()
+    expect(() => lstatSync(path.join(target, ".vite"))).toThrow()
+    expect(readdirSync(path.join(target, "empty-pkg"))).toEqual([])
+    // Workspace package link resolves inside the contestant worktree, not back into canonical.
+    expect(lstatSync(path.join(target, "@scope/shared")).isSymbolicLink()).toBe(true)
+    expect(readFileSync(path.join(target, "@scope/shared/index.js"), "utf8")).toBe(
+      "export const version = 'worktree-a'",
+    )
+  })
+
+  test("stops a staged dependency link partway and cleans up staging", async () => {
+    const root = workspace()
+    for (let index = 0; index < 3000; index++) write(root, `source/pkg-${index}/index.js`, String(index))
+    const staging = path.join(root, "staging")
+    const controller = new AbortController()
+    const stopped = new Error("stopped")
+    const linking = linkDependencyTree(path.join(root, "source"), path.join(root, "target"), {
+      staging,
+      signal: controller.signal,
+    })
+    setTimeout(() => controller.abort(stopped), 5)
+
+    await expect(linking).rejects.toBe(stopped)
+    expect(() => lstatSync(path.join(root, "target"))).toThrow()
+    for (let attempt = 0; attempt < 100 && readdirSync(staging).length > 0; attempt++) await Bun.sleep(20)
+    expect(readdirSync(staging)).toEqual([])
   })
 })

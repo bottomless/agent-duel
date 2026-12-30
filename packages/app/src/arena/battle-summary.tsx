@@ -701,7 +701,10 @@ function ExpandedBattleSummary({
       ) : null}
       <ArenaStreamStatus error={turnQuery.error} retry={turnQuery.refetch} />
       <View style={styles.expandedNotices}>
-        <ArenaTransitionRow transition={snapshot?.turn?.transition ?? item.transition} />
+        <ArenaTransitionRow
+          transition={snapshot?.turn?.transition ?? item.transition}
+          copyOmissions={runA?.copyOmissions ?? runB?.copyOmissions}
+        />
         <GitApplicationCallout
           serverId={serverId}
           workspaceId={workspaceId}

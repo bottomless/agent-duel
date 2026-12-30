@@ -1,9 +1,10 @@
-import { chmod, cp, lstat, mkdir, readFile, readdir, rm, stat, writeFile } from "fs/promises"
+import { constants } from "fs"
+import { chmod, copyFile, cp, link, lstat, mkdir, readFile, readdir, rm, stat, writeFile } from "fs/promises"
 import path from "path"
 import { cloneTree } from "../util/copy-tree"
 import { renameRetrying, transientCopyError } from "../util/rename-retry"
 
-export type CopyGitStateInput = {
+export interface CopyGitStateInput {
   /** Canonical common git directory, absolute. */
   readonly source: string
   /** Host directory to create. Must not exist. */
@@ -23,6 +24,7 @@ export type CopyGitStateInput = {
 
 const COPY_ATTEMPTS = 5
 const COPY_RETRY_DELAY_MS = 200
+const LINK_FALLBACK_CODES = new Set(["EXDEV", "EMLINK", "EPERM", "EACCES", "ENOTSUP", "EOPNOTSUPP"])
 
 /**
  * True for a top-level git directory entry that must not reach a host copy: the
@@ -49,9 +51,9 @@ export function isExcludedGitEntry(name: string) {
 
 /**
  * Loose objects at which a checkout's objects are packed. Battle results reach the checkout
- * through small fetches, which git keeps loose, and a host copy copies every loose object as a file
- * of its own: 6,000 of them took 1.5 s a copy on Windows, the same objects in one pack 65 ms. The
- * auto maintenance that each of those fetches starts left all 6,000 loose.
+ * through small fetches, which git keeps loose, and a host copy links or copies every loose object
+ * as a file of its own: 6,000 of them took 1.5 s a copy on Windows, the same objects in one pack
+ * 65 ms. The auto maintenance that each of those fetches starts left all 6,000 loose.
  */
 export const LOOSE_OBJECT_LIMIT = 1024
 
@@ -118,10 +120,11 @@ export async function countLooseObjects(gitDir: string) {
  * hooks, config, remotes, objects, and refs. The copy lands in `<target>.partial` and is
  * renamed at the end, so a `HEAD` at the target means the copy is complete.
  *
- * The whole directory is cloned copy-on-write first: outside `objects` a checkout's git
- * directory still holds hundreds of refs and logs, and copying them file by file cost
- * 0.6-1.1 s a side on a 320 MB Next.js checkout against 0.2 s for the clone. Where that clone
- * is not a faithful copy, only `objects` is cloned and the rest copied through the filter.
+ * The whole directory is cloned copy-on-write first where the volume supports it. Where
+ * copy-on-write is unavailable (`ext4`, `NTFS`), immutable loose and packed objects under
+ * `objects/` are hardlinked like `git clone --local` while refs, config, hooks, logs and
+ * `objects/info` are copied separately so neither side shares mutable files or sees objects
+ * imported into the checkout while the battle runs.
  *
  * The source is a live git directory. A ref `git pack-refs` folds in, or a loose object a repack
  * removes, can go between the listing and the read, and on Windows an antivirus or an editor can
@@ -147,26 +150,36 @@ async function copyGitStateOnce(input: CopyGitStateInput) {
   const clone = input.clone ?? cloneTree
   await rm(partial, { recursive: true, force: true })
   const { mode } = await stat(input.source)
-  if (
-    !(await cloneGitDirectory(input.source, partial, clone)) &&
-    !(await robocopyGitDirectory(input.source, partial))
-  ) {
-    // cloneTree creates its parent first; preserve the mode cp would give a new git directory.
-    await mkdir(partial, { recursive: true, mode })
-    const clonedObjects = await cloneObjects(input.source, partial, clone)
-    await cp(input.source, partial, {
-      recursive: true,
-      filter: (entry) => {
-        const relative = path.relative(input.source, entry)
-        if (!relative) return true
-        const segments = relative.split(path.sep)
-        if (clonedObjects && segments[0] === "objects") return false
-        if (segments.length === 1) return !isExcludedGitEntry(segments[0]!)
-        // Below the top level only lock files are skipped: a directory named `worktrees` deep
-        // in `refs/heads/` is a branch, not the registration directory.
-        return !path.basename(entry).endsWith(".lock")
-      },
-    })
+  if (!(await cloneGitDirectory(input.source, partial, clone))) {
+    // On Windows robocopy copies metadata outside `objects/` first; if a ref is locked it cleans
+    // up and falls back to `cp` below so callers receive the underlying EBUSY error.
+    const robocopiedMetadata = await robocopyGitMetadata(input.source, partial)
+    if (!robocopiedMetadata) {
+      // cloneTree creates its parent first; preserve the mode cp would give a new git directory.
+      await mkdir(partial, { recursive: true, mode })
+    }
+    const clonedObjects = !robocopiedMetadata && (await cloneObjects(input.source, partial, clone))
+    const linkedObjectDirs = clonedObjects ? new Set<string>() : await linkGitObjects(input.source, partial)
+    if (robocopiedMetadata) {
+      await copyRemainingObjectsEntries(input.source, partial, linkedObjectDirs)
+    } else {
+      await cp(input.source, partial, {
+        recursive: true,
+        filter: (entry) => {
+          const relative = path.relative(input.source, entry)
+          if (!relative) return true
+          const segments = relative.split(path.sep)
+          if (clonedObjects && segments[0] === "objects") return false
+          if (segments[0] === "objects" && segments.length >= 2 && linkedObjectDirs.has(segments[1]!)) {
+            return false
+          }
+          if (segments.length === 1) return !isExcludedGitEntry(segments[0]!)
+          // Below the top level only lock files are skipped: a directory named `worktrees` deep
+          // in `refs/heads/` is a branch, not the registration directory.
+          return !path.basename(entry).endsWith(".lock")
+        },
+      })
+    }
   }
   await chmod(partial, mode)
   await absoluteAlternates(path.join(input.source, "objects"), path.join(partial, "objects", "info", "alternates"))
@@ -260,13 +273,11 @@ async function cloneGitDirectory(source: string, target: string, clone: typeof c
 }
 
 /**
- * Copy the git directory with robocopy, skipping what the filtered copy skips: the excluded
- * top-level entries, named by full path so that a branch directory called `worktrees` deeper down
- * is kept, and every lock file. Windows has no clone, and `cp` copies one file at a time while an
- * antivirus scans each new one, so the copy under the repository lock took up to a second for a
- * repository of a few files. A failed copy is removed and `false` returned.
+ * Copy git metadata outside `objects/` with robocopy, skipping what the filtered copy skips: the
+ * excluded top-level entries (named by full path so a branch directory called `worktrees` deeper
+ * down is kept), `objects/` (populated through hardlinks), and every lock file.
  */
-async function robocopyGitDirectory(source: string, target: string) {
+async function robocopyGitMetadata(source: string, target: string) {
   if (process.platform !== "win32") return false
   const child = Bun.spawn(
     [
@@ -274,7 +285,7 @@ async function robocopyGitDirectory(source: string, target: string) {
       source,
       target,
       ...["/E", "/COPY:DAT", "/DCOPY:T", "/MT:16", "/R:0", "/W:0"],
-      ...["/XD", path.join(source, "worktrees"), path.join(source, "fsmonitor--daemon")],
+      ...["/XD", path.join(source, "worktrees"), path.join(source, "fsmonitor--daemon"), path.join(source, "objects")],
       ...["/XF", path.join(source, "config.worktree"), path.join(source, "fsmonitor--daemon"), "*.lock"],
       ...["/NFL", "/NDL", "/NJH", "/NJS", "/NP"],
     ],
@@ -289,7 +300,7 @@ async function robocopyGitDirectory(source: string, target: string) {
 async function cloneObjects(source: string, target: string, clone: typeof cloneTree) {
   const objects = path.join(target, "objects")
   const method = await clone(path.join(source, "objects"), objects)
-  if (method && (await lstat(objects)).isDirectory()) {
+  if (method && (await lstat(objects).catch(() => undefined))?.isDirectory()) {
     // Validate the completed clone, not the changing source. The filtered copy excludes
     // locks and resolves symlinks; a raw clone must not bypass either behavior.
     const entries = await readdir(objects, { recursive: true, withFileTypes: true })
@@ -299,6 +310,76 @@ async function cloneObjects(source: string, target: string, clone: typeof cloneT
   }
   await rm(objects, { recursive: true, force: true })
   return false
+}
+
+function isObjectSubdirectory(name: string) {
+  return name === "pack" || /^[0-9a-f]{2}$/.test(name)
+}
+
+async function linkOrCopyObjectFile(sourceFile: string, targetFile: string) {
+  try {
+    await link(sourceFile, targetFile)
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException | null)?.code
+    if (code && LINK_FALLBACK_CODES.has(code)) {
+      await copyFile(sourceFile, targetFile, constants.COPYFILE_EXCL)
+      return
+    }
+    throw error
+  }
+}
+
+/**
+ * Hardlink immutable loose and packed objects into `targetGitDir/objects`, returning the top-level
+ * `objects/` directory names (`pack`, `00`..`ff`) that were populated. Lock files and in-flight
+ * temporary files (`tmp_*`) are skipped; `objects/info` is left to the filtered metadata copy so
+ * `alternates`, `commit-graph`, and any relative symlinks remain independent per host.
+ */
+async function linkGitObjects(sourceGitDir: string, targetGitDir: string): Promise<Set<string>> {
+  const sourceObjects = path.join(sourceGitDir, "objects")
+  const targetObjects = path.join(targetGitDir, "objects")
+  const stats = await lstat(sourceObjects).catch(() => undefined)
+  if (!stats?.isDirectory()) return new Set()
+
+  await mkdir(targetObjects, { recursive: true })
+  const linked = new Set<string>()
+  const entries = await readdir(sourceObjects, { withFileTypes: true })
+  const candidates = entries.filter((entry) => entry.isDirectory() && isObjectSubdirectory(entry.name))
+
+  await Promise.all(
+    candidates.map(async (directory) => {
+      const fromDir = path.join(sourceObjects, directory.name)
+      const toDir = path.join(targetObjects, directory.name)
+      const children = await readdir(fromDir, { withFileTypes: true })
+      const wanted = children.filter((child) => !child.name.endsWith(".lock") && !child.name.startsWith("tmp_"))
+      if (!wanted.every((child) => child.isFile())) return
+      await mkdir(toDir, { recursive: true })
+      for (const child of wanted) {
+        await linkOrCopyObjectFile(path.join(fromDir, child.name), path.join(toDir, child.name))
+      }
+      linked.add(directory.name)
+    }),
+  )
+
+  return linked
+}
+
+async function copyRemainingObjectsEntries(
+  sourceGitDir: string,
+  targetGitDir: string,
+  linkedObjectDirs: ReadonlySet<string>,
+) {
+  const sourceObjects = path.join(sourceGitDir, "objects")
+  const targetObjects = path.join(targetGitDir, "objects")
+  const entries = await readdir(sourceObjects).catch(() => [])
+  await mkdir(targetObjects, { recursive: true })
+  for (const name of entries) {
+    if (linkedObjectDirs.has(name) || name.endsWith(".lock")) continue
+    await cp(path.join(sourceObjects, name), path.join(targetObjects, name), {
+      recursive: true,
+      filter: (entry) => !path.basename(entry).endsWith(".lock"),
+    })
+  }
 }
 
 /** A relative alternates line is relative to the source objects directory, not the copy's. */
