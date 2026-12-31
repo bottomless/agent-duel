@@ -123,7 +123,14 @@ export function validateCatalog(pool: ModelPool, value: unknown): CatalogOutputs
       throw new Error(`Arena contestant is unavailable: ${profile.displayName}`)
     }
     const maximum = model.top_provider?.max_completion_tokens
-    if (positiveInteger(maximum)) outputsBySlug.set(profile.canonicalSlug, maximum)
+    // The catalog can report a wrong low cap: on 23 Dec 2026 it listed 4096 for a DeepSeek model whose
+    // endpoints allow 131072+, and its reasoning spent all of that twice, so Core failed the side.
+    // Below the default the profile's own limit or default applies; `limits.output` can still lower it.
+    if (positiveInteger(maximum) && maximum < DEFAULT_MODEL_OUTPUT_LIMIT) {
+      console.warn("[arena-service] Ignoring a catalog output limit below the default", profile.canonicalSlug, maximum)
+    } else if (positiveInteger(maximum)) {
+      outputsBySlug.set(profile.canonicalSlug, maximum)
+    }
     const parameters = strings(model.supported_parameters)
     const inputs = strings(model.architecture?.input_modalities)
     const outputs = strings(model.architecture?.output_modalities)
