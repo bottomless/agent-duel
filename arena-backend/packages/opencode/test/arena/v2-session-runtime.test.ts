@@ -3,7 +3,7 @@ import { afterEach, describe, expect, test } from "bun:test"
 import { mkdtempSync } from "node:fs"
 import { tmpdir } from "node:os"
 import path from "node:path"
-import { eq } from "drizzle-orm"
+import { eq, sql } from "drizzle-orm"
 import { Cause, DateTime, Effect, Exit, Layer, Schema } from "effect"
 import { AIError, HttpContext } from "@opencode/ai/effect"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
@@ -20,7 +20,10 @@ import {
   SessionInboxTable,
   SessionMessageTable,
   SessionPartTable,
+  SessionTable,
 } from "@opencode/core/session/sql"
+import { ProjectTable } from "@opencode/core/project/sql"
+import { WorktreeTable } from "@opencode/core/worktree/sql"
 import { Location } from "@opencode/core/location"
 import { AbsolutePath } from "@opencode/core/schema"
 import { Provider } from "@opencode/core/provider"
@@ -196,6 +199,60 @@ function writeBackToolOutput(sessionID: Session.ID, edit: (output: string) => st
     return stored.state.content.map((item) => (item.type === "text" ? item.text : item.type))
   })
 }
+
+// A path on a drive that doesn't answer must not come back, as the caller looks each one up on disk.
+it.effect("lists the folders of a repository that sessions are open in, without another checkout's paths", () =>
+  Effect.gen(function* () {
+    const { db } = yield* Database.Service
+    const id = Project.ID.make
+    const dir = AbsolutePath.make
+    for (const [project, directory] of [
+      ["now", "/repo"],
+      ["now", "/Volumes/nas/clone"],
+      ["before-a-remote", "/repo"],
+      ["once-its-own", "/repo/old"],
+      ["other", "/Volumes/nas/other"],
+    ]) {
+      const worktree = dir(directory)
+      yield* db
+        .insert(ProjectTable)
+        .values({ id: id(project), worktree, sandboxes: [] })
+        .onConflictDoNothing()
+        .run()
+      yield* db
+        .insert(WorktreeTable)
+        .values({ project_id: id(project), directory: worktree })
+        .run()
+    }
+    for (const [i, [project, directory, path]] of [
+      ["now", "/repo/web", "web"],
+      ["now", "/Volumes/nas/clone/api", "api"],
+      ["now", "/Volumes/nas/clone/app", null],
+      ["before-a-remote", "/link", "../link"],
+      ["once-its-own", "/repo/old", ""],
+      ["other", "/Volumes/nas/other/src", "src"],
+      ["other", "/repo2/src", "src"],
+    ].entries())
+      yield* db
+        .insert(SessionTable)
+        .values({
+          id: Session.ID.make(`ses_${i}`),
+          project_id: id(project),
+          slug: "s",
+          directory: dir(directory),
+          path,
+          title: "t",
+          version: "1",
+        })
+        .run()
+    const folders = yield* (yield* ArenaSession).foldersIn("/repo")
+    expect([...folders].sort()).toEqual(["/link", "/repo/api", "/repo/old", "/repo/web"])
+
+    // An older database still being imported has chats that are not in the list yet.
+    yield* db.run(sql`CREATE TABLE _arena_v1_session (id text)`)
+    expect(yield* (yield* ArenaSession).foldersIn("/repo")).toEqual([])
+  }),
+)
 
 describe("Arena V2 session projection", () => {
   test("projects canonical messages and keeps content identifiers stable", () => {
