@@ -63,6 +63,7 @@ import {
   DictationCancelButton,
   DictationComposerPanel,
   DictationDraft,
+  DictationTranscribingStatus,
   DictationWaveform,
 } from "@/components/dictation-controls";
 import { useReducedMotion } from "react-native-reanimated";
@@ -533,6 +534,10 @@ function handleDesktopKeyPressImpl(
   ctx.handleDefaultSendAction();
 }
 
+function containsFocus(view: View | null): boolean {
+  return isWeb && view instanceof HTMLElement && view.contains(document.activeElement);
+}
+
 function getTextInputNativeElement(current: ComposerTextInputHandle | null): HTMLElement | null {
   if (!current) return null;
   const native = typeof current.getNativeRef === "function" ? current.getNativeRef() : current;
@@ -746,6 +751,7 @@ function ComposerTextSurface(props: ComposerTextSurfaceProps): React.ReactElemen
 /**
  * What the toolbar's left side shows during a take: the X where the plus was, then the waveform.
  * A control that stays keeps its place, and the waveform shortens to a meter beside the mic.
+ * While the take is transcribed the row says so, which leaves the text its size.
  */
 function DictationToolbarControls({
   view,
@@ -781,12 +787,16 @@ function DictationToolbarControls({
       <ComposerReplyTargetLockedContext.Provider value={!view.canConfirm}>
         {children}
       </ComposerReplyTargetLockedContext.Provider>
-      <DictationWaveform
-        volume={volume}
-        live={view.phase === "recording"}
-        reducedMotion={reducedMotion}
-        compact={children != null}
-      />
+      {view.phase === "processing" ? (
+        <DictationTranscribingStatus />
+      ) : (
+        <DictationWaveform
+          volume={volume}
+          live={view.phase === "recording"}
+          reducedMotion={reducedMotion}
+          compact={children != null}
+        />
+      )}
     </>
   );
 }
@@ -1396,6 +1406,7 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
     const hasLiveTextRef = useRef(initialHasLiveText);
     const rootRef = useRef<View | null>(null);
     const inputWrapperRef = useRef<View | null>(null);
+    const leftControlsRef = useRef<View | null>(null);
     const textInputRef = useRef<ComposerTextInputHandle | null>(null);
     const isInputFocusedRef = useRef(false);
     const focusIntentRef = useRef(false);
@@ -1541,7 +1552,7 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
         runMessageInputKeyboardAction(action, {
           focusInput: () => textInputRef.current?.focus(),
           isDictationRecording: isDictationActive,
-          isDictationBusy: () => dictationViewRef.current !== null,
+          isDictationControlFocused: () => containsFocus(leftControlsRef.current),
           isSendBlocked: () => isSendBlockedRef.current,
           markTranscriptForSend: () => {
             sendAfterTranscriptRef.current = true;
@@ -2023,9 +2034,11 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
       [isConnected, disabled],
     );
 
-    // Processing and a failed take are handled in the composer panel, not by the mic.
-    const isDictationMicEnabled =
-      isDictationStartEnabled && (dictationView === null || dictationView.canConfirm);
+    // A running take can always be stopped, even once the composer no longer accepts a new one.
+    // Processing and a failed take are not handled by the mic.
+    const isDictationMicEnabled = dictationView
+      ? dictationView.canConfirm
+      : isDictationStartEnabled;
     const dictationButtonStyle = useCallback(
       ({ hovered, pressed }: { hovered?: boolean; pressed?: boolean }) => [
         styles.dictationButton,
@@ -2208,12 +2221,16 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
       () =>
         dictationView?.isInProgress ? (
           <DictationDraft
-            draft={valueRef.current}
+            draft={resolveComposerSurfaceText(
+              valueRef.current,
+              textReplacement,
+              appliedTextReplacementKeyRef.current,
+            )}
             view={dictationView}
             textStyle={dictationTextStyle}
           />
         ) : null,
-      [dictationView, dictationTextStyle],
+      [dictationView, dictationTextStyle, textReplacement],
     );
     const textSurface = useMemo(
       () => (
@@ -2312,7 +2329,7 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
       () => (
         <View style={buttonRowStyle} onLayout={measureToolbar}>
           {/* Toolbar left: attachment button + agent controls, or X + waveform while dictating */}
-          <View style={styles.leftButtonGroup}>
+          <View ref={leftControlsRef} style={styles.leftButtonGroup}>
             <CompactComposerToolbarContext.Provider value={compactToolbar}>
               {dictationView?.isInProgress ? (
                 <DictationToolbarControls

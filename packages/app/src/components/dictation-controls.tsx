@@ -9,7 +9,7 @@ import {
   type StyleProp,
   type TextStyle,
 } from "react-native";
-import { StyleSheet, useUnistyles } from "react-native-unistyles";
+import { StyleSheet, useUnistyles, withUnistyles } from "react-native-unistyles";
 import { X, RefreshCcw } from "lucide-react-native";
 import { useTranslation } from "react-i18next";
 import { isWeb } from "@/constants/platform";
@@ -21,6 +21,11 @@ import {
   type DictationComposerView,
 } from "@/composer/input/state";
 
+const MutedSpinner = withUnistyles(LoadingSpinner, (theme) => ({
+  color: theme.colors.foregroundMuted,
+  size: theme.iconSize.sm,
+}));
+
 const WAVEFORM_TICK_MS = 70;
 const WAVEFORM_DOT = 3;
 const WAVEFORM_MAX_BAR = 18;
@@ -29,7 +34,7 @@ const WAVEFORM_COMPACT_WIDTH = 112;
 /**
  * Dotted waveform shown in the toolbar while dictating. It takes the room the agent controls
  * leave, from the X to the mic. Each dot is a recent input level, newest on the right.
- * Without a level, while paused or processing, or with reduced motion, it rests as static dots.
+ * Without a level, while paused, or with reduced motion, it rests as static dots.
  *
  * `compact` is a short meter against the mic, for a toolbar that still holds a control. It is
  * small enough to follow the voice with reduced motion too, where it is the only sign that the
@@ -47,7 +52,6 @@ export function DictationWaveform({
   reducedMotion: boolean;
   compact?: boolean;
 }) {
-  const { theme } = useUnistyles();
   const [width, setWidth] = useState(0);
   const [levels, setLevels] = useState<number[]>([]);
   const volumeRef = useRef(volume);
@@ -95,15 +99,29 @@ export function DictationWaveform({
           testID="composer-dictation-waveform-dot"
           style={[
             waveformStyles.dot,
-            {
-              height: WAVEFORM_DOT + Math.round(dot.level * WAVEFORM_MAX_BAR),
-              backgroundColor:
-                dot.level > 0 ? theme.colors.foreground : theme.colors.foregroundMuted,
-              opacity: dot.level > 0 ? 1 : 0.5,
-            },
+            dot.level > 0 && waveformStyles.bar,
+            { height: WAVEFORM_DOT + Math.round(dot.level * WAVEFORM_MAX_BAR) },
           ]}
         />
       ))}
+    </View>
+  );
+}
+
+/** Takes the waveform's place once the microphone has stopped. */
+export function DictationTranscribingStatus() {
+  const { t } = useTranslation();
+  return (
+    <View style={waveformStyles.transcribing}>
+      <MutedSpinner />
+      <Text
+        style={waveformStyles.transcribingText}
+        numberOfLines={1}
+        accessibilityLiveRegion="polite"
+        testID="composer-dictation-status"
+      >
+        {t("message.dictation.processing")}
+      </Text>
     </View>
   );
 }
@@ -202,7 +220,6 @@ export function DictationComposerPanel({
 
   let statusText: string | null = null;
   if (phase === "paused") statusText = t("message.dictation.paused");
-  else if (phase === "processing") statusText = t("message.dictation.processing");
   else if (phase === "failed") {
     statusText = errorText
       ? t("message.dictation.failed", { error: errorText })
@@ -220,9 +237,6 @@ export function DictationComposerPanel({
         </Text>
       ) : null}
       <View style={panelStyles.statusRow}>
-        {phase === "processing" ? (
-          <LoadingSpinner size={theme.iconSize.sm} color={theme.colors.foregroundMuted} />
-        ) : null}
         <Text
           style={panelStyles.statusText}
           accessibilityRole={phase === "failed" ? "alert" : undefined}
@@ -281,6 +295,27 @@ const waveformStyles = StyleSheet.create((theme) => ({
   dot: {
     width: WAVEFORM_DOT,
     borderRadius: WAVEFORM_DOT,
+    backgroundColor: theme.colors.foregroundMuted,
+    opacity: 0.5,
+  },
+  bar: {
+    backgroundColor: theme.colors.foreground,
+    opacity: 1,
+  },
+  transcribing: {
+    flexDirection: "row",
+    alignItems: "center",
+    flexShrink: 1,
+    minWidth: 0,
+    gap: theme.spacing[2],
+    marginLeft: "auto",
+    marginRight: theme.spacing[2],
+  },
+  transcribingText: {
+    flexShrink: 1,
+    color: theme.colors.foregroundMuted,
+    fontSize: theme.fontSize.sm,
+    fontWeight: theme.fontWeight.normal,
   },
 }));
 

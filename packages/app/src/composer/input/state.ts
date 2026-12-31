@@ -65,8 +65,8 @@ export function applyDictationTranscript(text: string, ctx: DictationTranscriptC
 interface MessageInputKeyboardActions {
   focusInput: () => void;
   isDictationRecording: () => boolean;
-  /** A take is being transcribed or has failed: the send keys must not send around it. */
-  isDictationBusy: () => boolean;
+  /** The focus is on one of the take's own controls, such as a reply target, which Enter presses. */
+  isDictationControlFocused: () => boolean;
   /** The composer cannot send right now, such as while attachments upload. */
   isSendBlocked: () => boolean;
   markTranscriptForSend: () => void;
@@ -154,13 +154,13 @@ export function runMessageInputKeyboardAction(
     return true;
   }
   if (action === "send" || action === "dictation-confirm") {
-    if (actions.isDictationRecording()) {
-      if (actions.isSendBlocked()) return true;
-      actions.markTranscriptForSend();
-      void actions.confirmDictation();
-      return true;
-    }
-    return actions.isDictationBusy();
+    // Enter reaches this from anywhere in the app, so it is only taken while a take can use it.
+    // The input itself holds Enter back while the take is transcribed or has failed.
+    if (!actions.isDictationRecording() || actions.isDictationControlFocused()) return false;
+    if (actions.isSendBlocked()) return true;
+    actions.markTranscriptForSend();
+    void actions.confirmDictation();
+    return true;
   }
   if (action === "dictation-cancel") {
     if (actions.isDictationRecording()) {

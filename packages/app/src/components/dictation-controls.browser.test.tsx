@@ -121,7 +121,7 @@ it("keeps the words of a failed take in the panel, and leaves them to the draft 
   const failed = renderPanel({ phase: "failed", transcript: "so far" });
   expect(within(failed).getByTestId("composer-dictation-transcript").textContent).toBe("so far");
   const processing = renderPanel({ phase: "processing", transcript: "so far" });
-  expect(within(processing).queryByTestId("composer-dictation-transcript")).toBeNull();
+  expect(processing.childElementCount).toBe(0);
 });
 
 it("offers no retry while recording or processing", () => {

@@ -33,7 +33,7 @@ function createDictationKeyboard({ startsRecording }: { startsRecording: boolean
       runMessageInputKeyboardAction("dictation-toggle", {
         focusInput: () => undefined,
         isDictationRecording: () => isRecording,
-        isDictationBusy: () => isRecording,
+        isDictationControlFocused: () => false,
         isSendBlocked: () => false,
         markTranscriptForSend: () => actions.push("send transcript"),
         startDictation: () => {
@@ -653,7 +653,7 @@ describe("dictation in the composer", () => {
     const actions = (isRecording: boolean) => ({
       focusInput: () => undefined,
       isDictationRecording: () => isRecording,
-      isDictationBusy: () => isRecording,
+      isDictationControlFocused: () => false,
       isSendBlocked: () => false,
       markTranscriptForSend: () => void calls.push("send transcript"),
       confirmDictation: () => void calls.push("confirm"),
@@ -730,7 +730,7 @@ describe("dictation in the composer", () => {
     const keyboard = (blocked: boolean) => ({
       focusInput: () => undefined,
       isDictationRecording: () => true,
-      isDictationBusy: () => true,
+      isDictationControlFocused: () => false,
       isSendBlocked: () => blocked,
       markTranscriptForSend: () => void calls.push("send transcript"),
       confirmDictation: () => void calls.push("confirm"),
@@ -751,19 +751,23 @@ describe("dictation in the composer", () => {
     }
   });
 
-  it("swallows the send keys while a take is transcribing instead of sending the draft", () => {
-    const actions = (busy: boolean) => ({
+  it("leaves Enter to the rest of the app unless a take can use it", () => {
+    const calls: string[] = [];
+    const actions = (isRecording: boolean, controlFocused: boolean) => ({
       focusInput: () => undefined,
-      isDictationRecording: () => false,
-      isDictationBusy: () => busy,
+      isDictationRecording: () => isRecording,
+      isDictationControlFocused: () => controlFocused,
       isSendBlocked: () => false,
-      markTranscriptForSend: () => undefined,
-      confirmDictation: () => undefined,
+      markTranscriptForSend: () => void calls.push("send transcript"),
+      confirmDictation: () => void calls.push("confirm"),
       cancelDictation: () => undefined,
       startDictation: () => undefined,
     });
-    expect(runMessageInputKeyboardAction("send", actions(true))).toBe(true);
-    expect(runMessageInputKeyboardAction("send", actions(false))).toBe(false);
+    expect(runMessageInputKeyboardAction("dictation-confirm", actions(false, false))).toBe(false);
+    expect(runMessageInputKeyboardAction("dictation-confirm", actions(true, true))).toBe(false);
+    expect(calls).toEqual([]);
+    expect(runMessageInputKeyboardAction("dictation-confirm", actions(true, false))).toBe(true);
+    expect(calls).toEqual(["send transcript", "confirm"]);
   });
 
   it("keeps the waveform to the dots that fit and the newest levels", () => {
