@@ -173,22 +173,58 @@ permissions: [{ action: edit, resource: "*", effect: deny }]`,
       expect(permissions).toContainEqual({ action: "shell", resource: "$HOME/private/**", effect: "deny" })
       expect(permissions).not.toContainEqual({ action: "shell", resource: "/home/test/private/**", effect: "deny" })
       expect(Permission.evaluate("shell", "$HOME/private/key", permissions).effect).toBe("deny")
+      // A POSIX home leaves `~\` literal so it is not treated as a directory separator.
+      expect(permissions).toContainEqual({ action: "external_directory", resource: "~\\private\\*", effect: "deny" })
+      expect(Permission.evaluate("read", "/home/test/secret/a.txt", permissions).effect).toBe("allow")
     }),
   )
 
   it.effect("matches Windows paths against home-relative permissions", () =>
     Effect.gen(function* () {
       const permissions = yield* loadHomePermissions("C:\\Users\\test")
+      // Agent Duel vendor patch: every agent asks for directories outside the project by default (`schema/src/agent.ts`),
+      // so the allow replaces that ask instead of going before it.
+      const withAllowExternal: Permission.Ruleset = permissions.map((rule) =>
+        rule.action === "external_directory" && rule.resource === "*" ? { ...rule, effect: "allow" } : rule,
+      )
       expect(permissions).toContainEqual({
         action: "external_directory",
         resource: "C:\\Users\\test\\p\\**",
         effect: "allow",
+      })
+      expect(permissions).toContainEqual({
+        action: "external_directory",
+        resource: "C:\\Users\\test\\private\\*",
+        effect: "deny",
+      })
+      expect(permissions).toContainEqual({
+        action: "external_directory",
+        resource: "~other\\*",
+        effect: "deny",
       })
       expect(
         Permission.evaluate("external_directory", "C:\\Users\\test\\p\\opencode\\src\\*", permissions).effect,
       ).toBe("allow")
       expect(Permission.evaluate("external_directory", "C:\\Users\\test\\cache\\files\\*", permissions).effect).toBe(
         "deny",
+      )
+      expect(Permission.evaluate("external_directory", "C:\\Users\\test\\envback\\a.txt", withAllowExternal).effect).toBe(
+        "deny",
+      )
+      for (const target of ["C:\\Users\\test\\private\\a.txt", "C:/Users/test/private/a.txt"]) {
+        expect(Permission.evaluate("external_directory", target, withAllowExternal).effect).toBe("deny")
+      }
+      for (const target of ["C:\\Users\\test\\secret\\a.txt", "C:/Users/test/secret/a.txt"]) {
+        expect(Permission.evaluate("read", target, permissions).effect).toBe("deny")
+      }
+      for (const target of ["C:\\Users\\test\\locked\\a.txt", "C:/Users/test/locked/a.txt"]) {
+        expect(Permission.evaluate("edit", target, permissions).effect).toBe("deny")
+      }
+      expect(Permission.evaluate("external_directory", "C:\\Users\\test\\other\\a.txt", withAllowExternal).effect).toBe(
+        "allow",
+      )
+      expect(Permission.evaluate("external_directory", "C:\\Users\\other\\a.txt", withAllowExternal).effect).toBe(
+        "allow",
       )
     }),
   )
@@ -879,8 +915,18 @@ function loadHomePermissions(home: string) {
             permission: {
               external_directory: {
                 "~/p/**": "allow",
+                "~\\private\\*": "deny",
+                "~other\\*": "deny",
                 "/some/~/path": "deny",
                 "$HOMELESS/**": "deny",
+              },
+              read: {
+                "*": "allow",
+                "~\\secret\\*": "deny",
+              },
+              edit: {
+                "*": "allow",
+                "~\\locked\\*": "deny",
               },
               bash: {
                 "$HOME/private/**": "deny",
@@ -891,6 +937,7 @@ function loadHomePermissions(home: string) {
                 permission: {
                   external_directory: {
                     "$HOME/cache/**": "deny",
+                    "$HOME\\envback\\*": "deny",
                   },
                 },
               },

@@ -1978,7 +1978,10 @@ background command its contestant started, as it waits for background child agen
 command's result reaches the contestant, so a build or test that outlives its call is part of the
 answer the user votes on. A command listening on a port is a server: it does not hold the side and
 stays available for Preview under the
-[contestant environment lifetime](#the-canonical-spine-and-contestant-environments). The side stops
+[contestant environment lifetime](#the-canonical-spine-and-contestant-environments). A command the
+contestant started with `persistent: true`, such as a watcher or a desktop app, does not hold it
+either: the contestant says it outlives the answer. The same rules cover a child agent's commands, so a child reports when its turn ends instead of holding its report
+until they do (`childReportsWithoutCommands`). The side stops
 waiting for a command still running an hour after it started, which may never end, and for a finished
 command whose result has not arrived a minute after it exited. That minute counts from the exit, so a
 command that ran past the foreground limit still holds the side while its result is delivered. The model is told it will be resumed

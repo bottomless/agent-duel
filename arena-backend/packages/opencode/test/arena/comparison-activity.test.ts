@@ -351,6 +351,16 @@ describe("Arena comparison activity", () => {
               metadata: { toolCalls: [{ tool: "docs_search", status: "completed" }] },
             },
           },
+          {
+            type: "tool",
+            tool: "execute",
+            state: {
+              status: "completed",
+              input: { code: "const page = await fetch('https://example.com/retry')\nreturn (await page.text()).slice(0, 500)" },
+              output: "Retry policy",
+              metadata: { toolCalls: [] },
+            },
+          },
         ]),
         message(310, "user", [
           {
@@ -367,6 +377,7 @@ describe("Arena comparison activity", () => {
       [
         "- delegated to a subagent: Find the retry code",
         "- ran a script calling docs_search",
+        "- ran a script that looked up https://example.com/retry",
         "- subagent finished (completed): Find the retry code — It is in src/retry.ts.",
         "- background image finished (completed)",
       ].join("\n"),

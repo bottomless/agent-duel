@@ -34,7 +34,7 @@ const childResult = /<background-result kind=\\"subagent\\" sessionID/
 /** A background command's result in JSON-encoded messages. */
 const shellResult = /<background-result kind=\\"shell\\" id=/
 
-const shellCall = (command: string, background = true) =>
+const shellCall = (command: string, background = true, persistent = false) =>
   stream(
     {
       role: "assistant",
@@ -43,7 +43,7 @@ const shellCall = (command: string, background = true) =>
           index: 0,
           id: "call_shell",
           type: "function",
-          function: { name: "shell", arguments: JSON.stringify({ command, background }) },
+          function: { name: "shell", arguments: JSON.stringify({ command, background, ...(persistent ? { persistent } : {}) }) },
         },
       ],
     },
@@ -407,6 +407,66 @@ describe("Arena background child agents", () => {
     // Each parent ran once more for its child's result, and only once.
     expect(completions.filter((completion) => completion.role === "parent-woken").length).toBe(2)
   }, 60_000)
+
+  // Core would hold a child's report until the child's own background commands end. A server never does, and neither
+  // does a watcher or an app started with `persistent: true`. Both outlive the engine here, so they end themselves
+  // after the test gave up waiting.
+  for (const [name, command, persistent] of [
+    [
+      "a server",
+      `python3 -c 'import http.server, os, threading
+threading.Timer(30, os._exit, [0]).start()
+http.server.test(port=0, bind="127.0.0.1")'`,
+      false,
+    ],
+    ["a persistent process", "sleep 30", true],
+  ] as const) {
+    test.skipIf(process.platform === "win32")(
+      `a child that leaves ${name} running does not hold its side`,
+      async () => {
+        const { completions, until } = await battle({
+          answer: async ({ kind, child, messages }) => {
+            if (kind !== "step" || !child) return undefined
+            if (messages.includes("call_shell")) return text("it is running")
+            return shellCall(command, true, persistent)
+          },
+        })
+        const done = await until((current) => current.turn?.state === "awaiting_vote", "the vote", 20_000)
+        expect(done.runs?.map((run) => [run.runState, run.error])).toEqual([
+          ["complete", undefined],
+          ["complete", undefined],
+        ])
+        // Each parent still got its child's answer.
+        const woken = completions.filter((completion) => completion.role === "parent-woken")
+        expect(woken.map((completion) => completion.messages.includes("it is running"))).toEqual([true, true])
+      },
+      45_000,
+    )
+  }
+
+  test.skipIf(process.platform === "win32")(
+    "a child's background command that ends after its report wakes it, and its side waits for the second report",
+    async () => {
+      const { exportedMessages, until } = await battle({
+        answer: async ({ kind, child, messages }) => {
+          if (kind !== "step") return undefined
+          if (child && shellResult.test(messages)) return text("the build passed")
+          if (child) return messages.includes("call_shell") ? text("the build is running") : shellCall("sleep 2")
+          if (messages.includes("the build passed")) return text("final answer after the build")
+          return messages.includes("the build is running") ? text("waiting for the build") : undefined
+        },
+      })
+      const done = await until((current) => current.turn?.state === "awaiting_vote", "the vote", 20_000)
+      for (const run of done.runs ?? []) {
+        expect([run.runState, run.error]).toEqual(["complete", undefined])
+        const messages = await exportedMessages(run.sessionID)
+        expect(occurrences(messages, "the build is running")).toBe(1)
+        expect(occurrences(messages, "the build passed")).toBe(1)
+        expect(messages).toContain("final answer after the build")
+      }
+    },
+    45_000,
+  )
 
   /**
    * Both sides lose the summary their main agent needs, with their first child's result already in
