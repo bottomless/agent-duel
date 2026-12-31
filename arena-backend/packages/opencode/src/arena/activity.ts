@@ -10,6 +10,8 @@ export const Run = Schema.Struct({
   startedAt: Schema.optional(Schema.String),
   completedAt: Schema.optional(Schema.String),
   needsInput: Schema.Boolean,
+  /** The open questions and permission requests, so a second one is told apart from the first. */
+  inputRequestIDs: Schema.Array(Schema.String),
   diff: Schema.optional(Schema.Struct({ files: Schema.Int, additions: Schema.Int, deletions: Schema.Int })),
   previewRoutes: Schema.optional(Schema.Array(Schema.Struct({ hostname: Schema.String, port: Schema.Int }))),
 })
@@ -63,7 +65,7 @@ function previewRoutes(run: RunRecord) {
 
 export function project(
   record: Record,
-  inputRunIDs: ReadonlySet<string>,
+  inputRequests: ReadonlyMap<string, readonly string[]>,
   chatDiff?: { files: number; additions: number; deletions: number },
 ): typeof Session.Type {
   const turn = record.turn
@@ -85,7 +87,8 @@ export function project(
       runState: run.runState,
       startedAt: run.startedAt?.toISOString(),
       completedAt: run.completedAt?.toISOString(),
-      needsInput: inputRunIDs.has(run._id),
+      needsInput: inputRequests.has(run._id),
+      inputRequestIDs: inputRequests.get(run._id) ?? [],
       ...(run.diff ? { diff: run.diff } : {}),
       ...previewRoutes(run),
     })),

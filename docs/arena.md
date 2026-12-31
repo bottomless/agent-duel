@@ -953,9 +953,10 @@ Product decisions that are settled, so they do not get relitigated per feature:
   Keep the exchange outside folded activity and between the work before and after it, including
   in archived battles and the applied winner's conversation. Interrupted questions remain visible
   as unanswered.
-- Completion notifications are for a voter who is elsewhere. Announce each completed agent and
-  the pair once its summary settles. Desktop notification settings let the voter disable either
-  category independently; sound has its own setting. Sidebar and Dock readiness do not wait for
+- Battle notifications are for a voter who is elsewhere. Announce each completed agent, the pair
+  once its summary settles, and an agent each time it stops for a question or permission, since it
+  does nothing until answered. Requests open at the same time are one stop. Desktop notification
+  settings let the voter disable each category independently; sound has its own setting. Sidebar and Dock readiness do not wait for
   the summary or depend on these preferences. Watching that chat suppresses the alerts.
 - Focusing an app window clears Dock attention. Keep the sidebar's pending decision until the
   vote, and show the last known decision when disconnected rather than treating it as complete.

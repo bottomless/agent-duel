@@ -69,6 +69,7 @@ describe("battle indicators", () => {
         startedAt: "start",
         completedAt: "done",
         needsInput: false,
+        inputRequestIDs: [],
       },
       {
         id: "b",
@@ -77,6 +78,7 @@ describe("battle indicators", () => {
         startedAt: "start",
         completedAt: null,
         needsInput: false,
+        inputRequestIDs: [],
       },
     ];
     const current = activity({ state: "running", requiresDecision: false, runs });
@@ -191,6 +193,7 @@ it("keeps summary updates stable but identifies a new battle at the same badge c
       startedAt: "first",
       completedAt: "done",
       needsInput: false,
+      inputRequestIDs: [],
     },
   ];
   expect(entries({ ...original, runs })).not.toEqual(

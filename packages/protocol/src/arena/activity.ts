@@ -8,6 +8,8 @@ export const ArenaRunActivitySchema = z.object({
   startedAt: z.string().nullable().default(null),
   completedAt: z.string().nullable().default(null),
   needsInput: z.boolean(),
+  /** The open questions and permission requests, so a second one is told apart from the first. */
+  inputRequestIDs: z.array(z.string()),
   diff: z.object({ files: z.number(), additions: z.number(), deletions: z.number() }).optional(),
   /** For the daemon's proxy: where a working side's preview names lead, listener or not. */
   previewRoutes: z.array(z.object({ hostname: z.string(), port: z.number() })).optional(),
