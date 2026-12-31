@@ -1,6 +1,6 @@
 import { originTarget } from "./winner-push"
 import type { ComparisonFileFact } from "./comparison-evidence"
-import { Effect, Exit, Semaphore, Stream } from "effect"
+import { Cause, Effect, Exit, Semaphore, Stream } from "effect"
 import { randomUUID } from "crypto"
 import { spawn } from "child_process"
 import {
@@ -6510,17 +6510,16 @@ const holdsApplied = Effect.fn("ArenaGit.holdsApplied")(function* (
 const tidyApplied = Effect.fn("ArenaGit.tidyApplied")(function* (
   git: Git.Interface,
   root: string,
-  safetyRef: string,
-  chatFolders: Effect.Effect<readonly string[]>,
+  safety: string,
+  applied: string,
+  chatFolders: Effect.Effect<readonly string[], unknown>,
 ) {
-  const applied = appliedRef(safetyRef)
-  if ((yield* git.run(["rev-parse", "--verify", "--quiet", applied], { cwd: root })).exitCode !== 0) return
   const delta = yield* run(git, root, "read_applied_names", [
     "diff-tree",
     "-r",
     "-z",
     "--no-renames",
-    safetyRef,
+    safety,
     applied,
   ])
   const fields = delta.text().split("\0")
@@ -6543,14 +6542,25 @@ const tidyApplied = Effect.fn("ArenaGit.tidyApplied")(function* (
     .map(({ path }) => path)
   const links = new Set([...submodules, ...staged].map(foldName))
   // Read last, so a chat opened a moment ago counts.
-  const chats = emptied.size > 0 ? yield* chatFolders : []
+  const chats =
+    emptied.size > 0
+      ? yield* chatFolders.pipe(
+          // A read that dies too: the names still have to change.
+          Effect.catchCause((cause) =>
+            Cause.hasInterrupts(cause)
+              ? Effect.interrupt
+              : Effect.logWarning("Arena could not read the folders chats are open in", { cause }).pipe(Effect.as([])),
+          ),
+        )
+      : []
   yield* Effect.promise(async () => {
     if (!chats.length) return
     // Not through a link the winner put in place of a folder.
     const real = new Set(["."])
     for (const folder of folders.sort((a, b) => a.length - b.length)) {
+      if (!real.has(dirname(folder))) continue
       const entry = await lstat(join(root, folder)).catch(() => undefined)
-      if (real.has(dirname(folder)) && entry?.isDirectory()) real.add(folder)
+      if (entry?.isDirectory()) real.add(folder)
     }
     // Deepest first. `rmdir` refuses a folder that holds anything, ignored files and repositories included.
     // A submodule's, in any capitals, stays though it is empty. So does one a program runs in, as Git keeps
@@ -6561,9 +6571,13 @@ const tidyApplied = Effect.fn("ArenaGit.tidyApplied")(function* (
     if (!programs) return
     // These are real paths already, and one can be on a drive that doesn't answer.
     for (const { directory } of programs) open.add(directory)
+    const spelled = new Map([...kept.keys()].map((folder) => [foldName(folder), folder]))
     for (const folder of [...real].reverse()) {
       if (!emptied.has(folder)) continue
       const path = join(root, folder)
+      // The result has it under other capitals, so this is also one the developer emptied.
+      const twin = spelled.get(foldName(folder))
+      if (twin !== undefined && (await sameEntry(path, join(root, twin)).catch(() => true))) continue
       if (!links.has(foldName(folder)) && !open.has(await place(path))) await rmdir(path).catch(() => undefined)
     }
   })
@@ -6632,7 +6646,7 @@ const tidyApplied = Effect.fn("ArenaGit.tidyApplied")(function* (
     .filter(respelled)
     .filter(({ path, folder }) => folder === isFolder(path))
   if (findings.length === 0) return
-  const before = nameKeys([...(yield* treeFiles(git, root, safetyRef)), ...result])
+  const before = nameKeys([...(yield* treeFiles(git, root, safety)), ...result])
   const after = nameKeys(result.map(respell))
   const isOld = (name: string) => before.has(name) && !after.has(name)
   yield* Effect.forEach(
@@ -6660,8 +6674,11 @@ export const finishWinnerPromotion = Effect.fn("ArenaGit.finishWinnerPromotion")
    * The folders of this repository that chats are open in. They stay when the winner empties them. The chat
    * that runs the battle is always one, so an empty list means they aren't known, and then every folder stays.
    */
-  readonly chatFolders?: Effect.Effect<readonly string[]>
-  /** Copies the winner's ignored files, before the emptied folders go: such a file can be all that is left in one. */
+  readonly chatFolders?: Effect.Effect<readonly string[], unknown>
+  /**
+   * Copies the winner's ignored files. It runs once nothing can fail the vote any more, and before the
+   * emptied folders go, as such a file can be all that is left in one.
+   */
   readonly copyIgnored?: Effect.Effect<unknown>
 }) {
   const git = yield* Git.Service
@@ -6670,29 +6687,30 @@ export const finishWinnerPromotion = Effect.fn("ArenaGit.finishWinnerPromotion")
   if (conflicts.length > 0) {
     return yield* Effect.fail(new OperationError("verify_winner_conflicts", `Unresolved files: ${conflicts.join(", ")}`))
   }
-  yield* input.copyIgnored ?? Effect.void
-  // The winner's content is in place, so a name or folder that can't be changed doesn't fail the vote.
-  yield* tidyApplied(trackingStat(git), root, input.safetyRef, input.chatFolders ?? Effect.succeed([])).pipe(
-    Effect.catch((cause) => Effect.logWarning("Arena could not finish the winner's names", { cause })),
-  )
-  if (input.retainSafetyRef) {
-    yield* deleteRefs(git, root, "delete_winner_branch_marker", [
-      promotionBranchMarkerRef(input.safetyRef),
-      appliedRef(input.safetyRef),
-      appliedIndexRef(input.safetyRef),
-    ])
-    return
-  }
+  const commit = (ref: string) =>
+    git.run(["rev-parse", "--verify", "--quiet", ref], { cwd: root }).pipe(Effect.map((result) => result.text().trim()))
+  const safety = yield* commit(input.safetyRef)
+  const applied = yield* commit(appliedRef(input.safetyRef))
   yield* deleteRefs(git, root, "delete_winner_safety_refs", [
-    input.safetyRef,
-    safetyIndexRef(input.safetyRef),
+    ...(input.retainSafetyRef
+      ? []
+      : [
+          input.safetyRef,
+          safetyIndexRef(input.safetyRef),
+          targetTipRef(input.safetyRef),
+          targetExistingRef(input.safetyRef),
+          targetWrittenRef(input.safetyRef),
+        ]),
     promotionBranchMarkerRef(input.safetyRef),
-    targetTipRef(input.safetyRef),
-    targetExistingRef(input.safetyRef),
-    targetWrittenRef(input.safetyRef),
     appliedRef(input.safetyRef),
     appliedIndexRef(input.safetyRef),
   ])
+  // Nothing fails the vote from here on. After a restart in between the refs are gone, but the copy still runs.
+  yield* input.copyIgnored ?? Effect.void
+  if (!safety || !applied) return
+  yield* tidyApplied(trackingStat(git), root, safety, applied, input.chatFolders ?? Effect.succeed([])).pipe(
+    Effect.catch((cause) => Effect.logWarning("Arena could not finish the winner's names", { cause })),
+  )
 })
 
 /** Restore the exact pre-promotion state from the private safety refs. */

@@ -14514,13 +14514,7 @@ export const layer: Layer.Layer<
               canonical: chat.repository.root,
               safetyRef,
               copyIgnored,
-              chatFolders: sessions
-                .foldersIn(chat.repository.root)
-                .pipe(
-                  Effect.catch((cause) =>
-                    Effect.logWarning("Arena could not read the folders chats are open in", { cause }).pipe(Effect.as([])),
-                  ),
-                ),
+              chatFolders: sessions.foldersIn(chat.repository.root),
               ...(setAside ? { retainSafetyRef: true } : {}),
             }),
           ),

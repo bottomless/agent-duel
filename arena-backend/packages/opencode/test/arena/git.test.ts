@@ -1,6 +1,7 @@
 import { $ } from "bun"
 import { describe, expect, spyOn } from "bun:test"
 import fs from "fs/promises"
+import * as nodeFs from "fs/promises"
 import path from "path"
 import { pathToFileURL } from "node:url"
 import { Cause, Effect, Exit, Layer, Logger } from "effect"
@@ -7939,6 +7940,14 @@ describe("ArenaGit capitals and emptied folders of an applied winner", () => {
       expected: [...without("lib/l.ts"), "src/m.ts"],
       onlyDisk: true,
     },
+    {
+      name: "renames a folder by its capitals that the developer empties while the vote waits",
+      winner: "git mv lib tmp && git mv tmp Lib && git commit -q -m winner",
+      parked: "mv lib/l.ts src/l.ts",
+      expected: [...without("lib", "lib/l.ts"), "Lib", "src/l.ts"],
+      onlyIgnoringCase: true,
+      onlyDisk: true,
+    },
   ])
     it.live(`finishes a winner that ${scenario.name}`, () =>
       Effect.gen(function* () {
@@ -7994,6 +8003,38 @@ describe("ArenaGit capitals and emptied folders of an applied winner", () => {
     }),
   )
 
+  it.live("keeps the emptied folders and finishes the names when reading the folders chats are open in dies", () =>
+    Effect.gen(function* () {
+      const { root, promote } = yield* battle("mv src/Card.tsx src/card.tsx && rm -rf src/old")
+      yield* promote()
+      yield* finishWinnerPromotion({ canonical: root, safetyRef, chatFolders: Effect.die(new Error("disk I/O error")) })
+      expect(yield* listing(root)).toEqual([...without("src/Card.tsx", "src/old/deep/o.ts"), "src/card.tsx"].sort())
+
+      const again = yield* battle("rm -rf src/old")
+      yield* again.promote()
+      const stopped = yield* Effect.exit(
+        finishWinnerPromotion({ canonical: again.root, safetyRef, chatFolders: Effect.interrupt }),
+      )
+      expect(Exit.hasInterrupts(stopped)).toBe(true)
+    }),
+  )
+
+  it.live("looks up nothing behind a link the winner put in place of a folder", () =>
+    Effect.gen(function* () {
+      const { root, promote, finish } = yield* battle("rm -rf src/old && ln -s ../lib src/old")
+      yield* promote()
+      const looked = spyOn(nodeFs, "lstat")
+      const paths: string[] = []
+      const collect = Effect.sync(() => {
+        paths.push(...looked.mock.calls.map(([file]) => String(file)))
+        looked.mockRestore()
+      })
+      yield* finish.pipe(Effect.ensuring(collect))
+      expect(paths.filter((file) => file.endsWith("/src/old"))).toHaveLength(1)
+      expect(paths.filter((file) => file.endsWith("/src/old/deep"))).toEqual([])
+    }),
+  )
+
   it.live("keeps the folder a program runs in, and every folder when the programs are unknown", () =>
     Effect.gen(function* () {
       const { root, promote, finish } = yield* battle("rm -rf src/old lib")
@@ -8010,7 +8051,7 @@ describe("ArenaGit capitals and emptied folders of an applied winner", () => {
     }),
   )
 
-  it.live("copies ignored files after the check for conflicts and before the emptied folders go", () =>
+  it.live("copies ignored files once the vote can't fail any more and before the emptied folders go", () =>
     Effect.gen(function* () {
       const { root, promote } = yield* battle("rm -rf src/old")
       yield* promote()
@@ -8024,8 +8065,19 @@ describe("ArenaGit capitals and emptied folders of an applied winner", () => {
       expect(Exit.isFailure(yield* Effect.exit(finish))).toBe(true)
       expect(yield* listing(root)).toEqual(without("src/old/deep/o.ts").sort())
       yield* sh(root, "git reset -q")
+      // Another Git command holds one of the refs.
+      const lock = `.git/${safetyRef}-applied.lock`
+      yield* sh(root, `: > ${lock}`)
+      expect(Exit.isFailure(yield* Effect.exit(finish))).toBe(true)
+      expect(yield* listing(root)).toEqual(without("src/old/deep/o.ts").sort())
+      yield* sh(root, `rm ${lock}`)
       yield* finish
-      expect(yield* listing(root)).toEqual([...without("src/old/deep", "src/old/deep/o.ts"), "src/old/.env"].sort())
+      const copied = [...without("src/old/deep", "src/old/deep/o.ts"), "src/old/.env"].sort()
+      expect(yield* listing(root)).toEqual(copied)
+      // The app quit before the copy and finishes the vote again.
+      yield* sh(root, "rm src/old/.env")
+      yield* finish
+      expect(yield* listing(root)).toEqual(copied)
     }),
   )
 
