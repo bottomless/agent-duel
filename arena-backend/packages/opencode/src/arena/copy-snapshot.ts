@@ -1020,7 +1020,7 @@ async function mapConcurrent<Input, Output>(
   return results
 }
 
-async function fileHash(path: string, signal?: AbortSignal) {
+export async function fileHash(path: string, signal?: AbortSignal) {
   const hash = createHash("sha256")
   for await (const chunk of createReadStream(path)) {
     signal?.throwIfAborted()
