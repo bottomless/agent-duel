@@ -316,28 +316,40 @@ describe("Arena ignored-content snapshot", () => {
 
     const a = join(await mkdtemp(join(tmpdir(), "arena-hardlink-a-")), "slot-a")
     const b = join(await mkdtemp(join(tmpdir(), "arena-hardlink-b-")), "slot-b")
+    const a2 = join(await mkdtemp(join(tmpdir(), "arena-hardlink-a2-")), "generation-2-a")
     await $`git clone -q ${root} ${a}`
     await $`git clone -q ${root} ${b}`
+    await $`git clone -q ${root} ${a2}`
 
     const seededA = await copyIgnoredSeed({ targetRoot: a, manifest, clone: noCowClone })
     const recordsA = await recordIgnoredSeed({ targetRoot: a, manifest })
     const seededB = await copyIgnoredSeed({ targetRoot: b, manifest, clone: noCowClone })
+    const seededA2 = await copyIgnoredSeed({ targetRoot: a2, manifest, clone: noCowClone })
     // Neither seed retried `clone` after the snapshot recorded `hardlink` and `copy`.
     expect(cloneCalls).toBe(1)
     expect(seededA).toEqual({ entries: 3, cloned: 2, copied: 1 })
     expect(seededB).toEqual({ entries: 3, cloned: 2, copied: 1 })
+    expect(seededA2).toEqual({ entries: 3, cloned: 2, copied: 1 })
 
-    expect((await lstat(join(a, "node_modules", "pkg", "index.js"))).ino).toBe(
-      (await lstat(join(root, "node_modules", "pkg", "index.js"))).ino,
-    )
+    // Contestants never share an inode with the user's checkout or with their opponent side,
+    // while same-lane slots share the Arena store lane's inode.
+    const canonicalPkgIno = (await lstat(join(root, "node_modules", "pkg", "index.js"))).ino
+    const sideAPkgIno = (await lstat(join(a, "node_modules", "pkg", "index.js"))).ino
+    const sideBPkgIno = (await lstat(join(b, "node_modules", "pkg", "index.js"))).ino
+    const sideA2PkgIno = (await lstat(join(a2, "node_modules", "pkg", "index.js"))).ino
+    expect(sideAPkgIno).not.toBe(canonicalPkgIno)
+    expect(sideBPkgIno).not.toBe(canonicalPkgIno)
+    expect(sideAPkgIno).not.toBe(sideBPkgIno)
+    expect(sideAPkgIno).toBe(sideA2PkgIno)
     expect((await lstat(join(a, "node_modules", ".package-lock.json"))).ino).not.toBe(
-      (await lstat(join(root, "node_modules", ".package-lock.json"))).ino,
+      (await lstat(join(a2, "node_modules", ".package-lock.json"))).ino,
     )
     expect(await exists(join(a, "node_modules", ".cache"))).toBe(false)
 
-    // Removing side B decrements st_nlink (updating ctime on shared inodes), yet side A's scanned
-    // resync keeps both hardlinked dependency trees without re-linking them.
+    // Removing other slots decrements st_nlink (updating ctime on shared lane inodes), yet side A's
+    // scanned resync keeps both hardlinked dependency trees without re-linking them.
     await rm(b, { recursive: true, force: true })
+    await rm(a2, { recursive: true, force: true })
     const unwatched: RootObservation = { complete: false, changed: new Set(), reason: "no watcher" }
     const resyncPlan = await planIgnoredResync({
       targetRoot: a,
@@ -350,7 +362,8 @@ describe("Arena ignored-content snapshot", () => {
     expect(resyncPlan.keep.sort()).toEqual([".venv", "config.secret", "node_modules"])
     expect(resyncPlan.reclone).toEqual([])
 
-    // Patching a changed package file under a hardlinked root also skips `clone` and links the new file.
+    // Patching a changed package file under a hardlinked root syncs it through the isolated lane,
+    // never linking directly to the user's checkout.
     await writeFile(join(root, "node_modules", "pkg", "added.js"), "added\n")
     const updatedManifest = await createIgnoredContentSnapshot({ canonical: root, policy, clone: noCowClone })
     cloneCalls = 0
@@ -375,8 +388,106 @@ describe("Arena ignored-content snapshot", () => {
     })
     expect(cloneCalls).toBe(0)
     expect(patched.patched).toBe(1)
-    expect((await lstat(join(a, "node_modules", "pkg", "added.js"))).ino).toBe(
+    expect(await readFile(join(a, "node_modules", "pkg", "added.js"), "utf8")).toBe("added\n")
+    expect((await lstat(join(a, "node_modules", "pkg", "added.js"))).ino).not.toBe(
       (await lstat(join(root, "node_modules", "pkg", "added.js"))).ino,
+    )
+  })
+
+  test("isolates in-place mutations from the checkout and opponent, and self-heals lanes and kept spares", async () => {
+    const root = await repository("node_modules/\n.agent-duel/\n")
+    await mkdir(join(root, "node_modules", "lodash"), { recursive: true })
+    await mkdir(join(root, "node_modules", "better-sqlite3", "build", "Release"), { recursive: true })
+    await writeFile(join(root, "node_modules", "lodash", "lodash.js"), "export const v = 'clean'\n")
+    await writeFile(
+      join(root, "node_modules", "better-sqlite3", "build", "Release", "better_sqlite3.node"),
+      "abi-128\n",
+    )
+
+    const noCowClone = async () => undefined
+    const manifest = await createIgnoredContentSnapshot({ canonical: root, clone: noCowClone })
+
+    // Build two anonymous spares concurrently in `_spares/`: they must take separate lanes.
+    const sparesDir = join(root, ".agent-duel", "worktrees", "_spares")
+    const spare0 = join(sparesDir, "spare-aaaa1111")
+    const spare1 = join(sparesDir, "spare-bbbb2222")
+    await mkdir(sparesDir, { recursive: true })
+    await Promise.all([$`git clone -q ${root} ${spare0}`, $`git clone -q ${root} ${spare1}`])
+    await Promise.all([
+      copyIgnoredSeed({ targetRoot: spare0, manifest, clone: noCowClone }),
+      copyIgnoredSeed({ targetRoot: spare1, manifest, clone: noCowClone }),
+    ])
+    expect((await lstat(join(spare0, "node_modules", "lodash", "lodash.js"))).ino).not.toBe(
+      (await lstat(join(spare1, "node_modules", "lodash", "lodash.js"))).ino,
+    )
+    const spare0Records = await recordIgnoredSeed({ targetRoot: spare0, manifest })
+
+    // Seed an active battle pair (`chat-1/a` and `chat-1/b`).
+    const chat1 = join(root, ".agent-duel", "worktrees", "chat-1")
+    const sideA = join(chat1, "a")
+    const sideB = join(chat1, "b")
+    await mkdir(chat1, { recursive: true })
+    await Promise.all([$`git clone -q ${root} ${sideA}`, $`git clone -q ${root} ${sideB}`])
+    await copyIgnoredSeed({ targetRoot: sideA, manifest, clone: noCowClone })
+    await copyIgnoredSeed({ targetRoot: sideB, manifest, clone: noCowClone })
+
+    // Simulate in-place postinstall / shell overwrite inside Side A (O_TRUNC without unlink).
+    await writeFile(join(sideA, "node_modules", "lodash", "lodash.js"), "export const v = 'mutated-in-place'\n")
+    await writeFile(
+      join(sideA, "node_modules", "better-sqlite3", "build", "Release", "better_sqlite3.node"),
+      "abi-130\n",
+    )
+
+    // Neither the user's checkout nor Opponent Side B sees either write.
+    expect(await readFile(join(root, "node_modules", "lodash", "lodash.js"), "utf8")).toBe("export const v = 'clean'\n")
+    expect(
+      await readFile(join(root, "node_modules", "better-sqlite3", "build", "Release", "better_sqlite3.node"), "utf8"),
+    ).toBe("abi-128\n")
+    expect(await readFile(join(sideB, "node_modules", "lodash", "lodash.js"), "utf8")).toBe(
+      "export const v = 'clean'\n",
+    )
+    expect(
+      await readFile(join(sideB, "node_modules", "better-sqlite3", "build", "Release", "better_sqlite3.node"), "utf8"),
+    ).toBe("abi-128\n")
+
+    // Pre-warmed `spare0` (even when its own slot watcher saw no write!) self-heals on resync keep,
+    // without overwriting retained Side A's mutated file.
+    const quietObs: RootObservation = { complete: true, changed: new Set() }
+    const keepPlan = await planIgnoredResync({
+      targetRoot: spare0,
+      manifest,
+      slotRoots: await listIgnoredRoots(spare0),
+      records: spare0Records,
+      canonical: quietObs,
+      slot: quietObs,
+    })
+    await applyIgnoredResync({ targetRoot: spare0, manifest, plan: keepPlan, clone: noCowClone })
+    expect(await readFile(join(spare0, "node_modules", "lodash", "lodash.js"), "utf8")).toBe(
+      "export const v = 'clean'\n",
+    )
+    expect(await readFile(join(sideA, "node_modules", "lodash", "lodash.js"), "utf8")).toBe(
+      "export const v = 'mutated-in-place'\n",
+    )
+
+    // A brand-new battle pair also receives pristine files, and reverse-direction in-place rebuilds
+    // in the user's checkout do not mutate existing sides until a new snapshot refreshes the store.
+    const nextSideA = join(chat1, "generation-2-a")
+    await $`git clone -q ${root} ${nextSideA}`
+    await copyIgnoredSeed({ targetRoot: nextSideA, manifest, clone: noCowClone })
+    expect(await readFile(join(nextSideA, "node_modules", "lodash", "lodash.js"), "utf8")).toBe(
+      "export const v = 'clean'\n",
+    )
+
+    await writeFile(join(root, "node_modules", "lodash", "lodash.js"), "export const v = 'user-rebuilt'\n")
+    expect(await readFile(join(nextSideA, "node_modules", "lodash", "lodash.js"), "utf8")).toBe(
+      "export const v = 'clean'\n",
+    )
+    const refreshed = await createIgnoredContentSnapshot({ canonical: root, clone: noCowClone })
+    const sideAfterUserRebuild = join(chat1, "generation-3-a")
+    await $`git clone -q ${root} ${sideAfterUserRebuild}`
+    await copyIgnoredSeed({ targetRoot: sideAfterUserRebuild, manifest: refreshed, clone: noCowClone })
+    expect(await readFile(join(sideAfterUserRebuild, "node_modules", "lodash", "lodash.js"), "utf8")).toBe(
+      "export const v = 'user-rebuilt'\n",
     )
   })
 

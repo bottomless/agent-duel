@@ -22,8 +22,8 @@ export type ResolvedArenaCopyPolicy = {
  * chosen to avoid touching.
  */
 export const ARENA_COPY_DEFAULTS: ResolvedArenaCopyPolicy = {
-  ignoredFileMaxBytes: 256 * 1024 * 1024,
-  ignoredTotalMaxBytes: 2 * 1024 * 1024 * 1024,
+  ignoredFileMaxBytes: 64 * 1024 * 1024,
+  ignoredTotalMaxBytes: 256 * 1024 * 1024,
   exclude: [],
 }
 

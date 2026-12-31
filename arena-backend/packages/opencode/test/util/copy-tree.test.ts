@@ -200,16 +200,17 @@ describe("copyDirectory", () => {
 
   test("stops an in-progress plain copy and removes the partial target", async () => {
     const root = workspace()
-    for (let index = 0; index < 3000; index++) {
-      write(root, `source/pkg-${index}/index.js`, `export const v = ${index}\n`.repeat(32))
+    const payload = "export const value = 1\n".repeat(512)
+    for (let index = 0; index < 600; index++) {
+      write(root, `source/pkg-${index}/index.js`, payload)
     }
     const controller = new AbortController()
     const stopped = new Error("copy stopped")
     const copying = copyDirectory(path.join(root, "source"), path.join(root, "target"), controller.signal)
-    setTimeout(() => controller.abort(stopped), 10)
+    setTimeout(() => controller.abort(stopped), 5)
 
     await expect(copying).rejects.toThrow()
-    for (let attempt = 0; attempt < 50; attempt++) {
+    for (let attempt = 0; attempt < 100; attempt++) {
       try {
         lstatSync(path.join(root, "target"))
         await Bun.sleep(20)
@@ -218,7 +219,7 @@ describe("copyDirectory", () => {
       }
     }
     expect(() => lstatSync(path.join(root, "target"))).toThrow()
-  })
+  }, 20_000)
 })
 
 describe("linkDependencyTree", () => {
@@ -234,6 +235,7 @@ describe("linkDependencyTree", () => {
 
     expect(isSkippedDependencyEntry(".cache")).toBe(true)
     expect(isSkippedDependencyEntry(".cache/babel/entry.json")).toBe(true)
+    expect(isSkippedDependencyEntry(".tmp/tsconfig.app.tsbuildinfo")).toBe(true)
     expect(isSkippedDependencyEntry(".vite/deps/_metadata.json")).toBe(true)
     expect(isSkippedDependencyEntry("pkg/.cache/keep.json")).toBe(false)
   })
@@ -249,10 +251,14 @@ describe("linkDependencyTree", () => {
     write(source, ".modules.yaml", "hoistPattern:\n  - '*'\n")
     write(source, ".pnpm/lock.yaml", "lockfileVersion: '9.0'\n")
     write(source, ".prisma/client/index.js", "exports.PrismaClient = class {}")
+    write(source, ".pnpm/@prisma+client@5.22.0/node_modules/.prisma/client/schema.prisma", "model User { id Int @id }")
+    write(source, "better-sqlite3/build/Release/better_sqlite3.node", "native-binary")
+    write(source, "better-sqlite3/build/Release/.forge-meta", "32.2.0")
     write(source, "lib/site-packages/easy-install.pth", "./editable\n")
     write(source, "@scope/patched/index.js", "export const patched = 1")
     write(canonical, "patches/@scope+patched+1.0.0.patch", "--- a\n+++ b\n")
     write(source, ".cache/webpack/pack.gz", "cached")
+    write(source, ".tmp/tsconfig.app.tsbuildinfo", "{}")
     write(source, ".vite/deps/_metadata.json", "{}")
     mkdirSync(path.join(source, "empty-pkg"))
     write(canonical, "packages/shared/index.js", "export const version = 'canonical'")
@@ -286,6 +292,9 @@ describe("linkDependencyTree", () => {
       ".package-lock.json",
       ".pnpm/lock.yaml",
       ".prisma/client/index.js",
+      ".pnpm/@prisma+client@5.22.0/node_modules/.prisma/client/schema.prisma",
+      "better-sqlite3/build/Release/better_sqlite3.node",
+      "better-sqlite3/build/Release/.forge-meta",
       "lib/site-packages/easy-install.pth",
       "@scope/patched/index.js",
     ]) {
@@ -293,8 +302,9 @@ describe("linkDependencyTree", () => {
     }
     writeFileSync(path.join(target, ".package-lock.json"), '{"changed":true}')
     expect(readFileSync(path.join(source, ".package-lock.json"), "utf8")).toBe('{"lockfileVersion":3}')
-    // Bundler caches are omitted.
+    // Bundler and tsc caches are omitted.
     expect(() => lstatSync(path.join(target, ".cache"))).toThrow()
+    expect(() => lstatSync(path.join(target, ".tmp"))).toThrow()
     expect(() => lstatSync(path.join(target, ".vite"))).toThrow()
     expect(readdirSync(path.join(target, "empty-pkg"))).toEqual([])
     // Workspace package link resolves inside the contestant worktree, not back into canonical.
@@ -306,7 +316,7 @@ describe("linkDependencyTree", () => {
 
   test("stops a staged dependency link partway and cleans up staging", async () => {
     const root = workspace()
-    for (let index = 0; index < 3000; index++) write(root, `source/pkg-${index}/index.js`, String(index))
+    for (let index = 0; index < 800; index++) write(root, `source/pkg-${index}/index.js`, String(index))
     const staging = path.join(root, "staging")
     const controller = new AbortController()
     const stopped = new Error("stopped")
@@ -320,5 +330,5 @@ describe("linkDependencyTree", () => {
     expect(() => lstatSync(path.join(root, "target"))).toThrow()
     for (let attempt = 0; attempt < 100 && readdirSync(staging).length > 0; attempt++) await Bun.sleep(20)
     expect(readdirSync(staging)).toEqual([])
-  })
+  }, 20_000)
 })

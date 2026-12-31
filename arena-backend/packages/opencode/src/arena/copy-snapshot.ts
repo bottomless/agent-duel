@@ -25,17 +25,26 @@ import {
   canHardlinkDirectory,
   cloneFile,
   cloneTree,
+  copyDependencyLink,
   copyDirectory,
   isLinkableDependencyRoot,
   isMutableDependencyFile,
+  isPatchedPackageEntry,
   isSkippedDependencyEntry,
   linkDependencyTree,
+  patchedPackageNames,
   retargetMovedWorkspaceLinks,
   type CloneMethod,
   type CloneOptions,
   type CopyMethod,
   type LinkDependencyOptions,
 } from "@/util/copy-tree"
+import {
+  healKeptDependencyTarget,
+  prepareDependencyLane,
+  recordPatchedDependencyTarget,
+  seedDependencyFromStore,
+} from "./dependency-store"
 import { discardTree, TRASH_DIRNAME } from "@/util/discard-tree"
 import { ignoreForFileProviderSync } from "@/util/file-provider-ignore"
 import { isolatedRoot, LOCAL_STATE_DIRNAME, localStatePath } from "@/worktree/layout"
@@ -951,6 +960,7 @@ async function seedEntry(
   copy = copyDirectory,
   linkOptions?: {
     readonly link: LinkDependency
+    readonly customLink?: boolean
     readonly canonicalRoot: string
     readonly targetRoot: string
     readonly overrideClone?: boolean
@@ -975,13 +985,25 @@ async function seedEntry(
   // Staged beside the trash: outside every worktree, so no watch sees the tree being built.
   const staging = join(dirname(trash), STAGING_DIRNAME)
   if (entry.method === "hardlink") {
-    const linkTree = linkOptions?.link ?? linkDependencyTree
-    const linked = await linkTree(source, target, {
-      staging,
-      signal,
-      ...(linkOptions ? { canonicalRoot: linkOptions.canonicalRoot, targetRoot: linkOptions.targetRoot } : {}),
-    })
-    if (linked) return { kind: "cloned", omitted: [] }
+    if (linkOptions && !linkOptions.customLink) {
+      const seededFromStore = await seedDependencyFromStore({
+        canonicalRoot: linkOptions.canonicalRoot,
+        relativePath: entry.relativePath,
+        targetRoot: linkOptions.targetRoot,
+        target,
+        staging,
+        ...(signal ? { signal } : {}),
+      })
+      if (seededFromStore) return { kind: "cloned", omitted: [] }
+    } else {
+      const linkTree = linkOptions?.link ?? linkDependencyTree
+      const linked = await linkTree(source, target, {
+        staging,
+        signal,
+        ...(linkOptions ? { canonicalRoot: linkOptions.canonicalRoot, targetRoot: linkOptions.targetRoot } : {}),
+      })
+      if (linked) return { kind: "cloned", omitted: [] }
+    }
   } else if (linkOptions?.overrideClone || entry.method !== "copy") {
     if (await clone(source, target, { staging, signal })) return { kind: "cloned", omitted: [] }
   }
@@ -1066,6 +1088,7 @@ export async function copyIgnoredSeed(input: SeedCopyInput): Promise<SeedCopyRes
   await mkdir(targetRoot, { recursive: true })
   const entries = copiedEntries(input.manifest)
   const overrideClone = (snapshotCloneFn.get(input.manifest) ?? cloneTree) !== clone
+  const customLink = input.link !== undefined
   const results = await mapConcurrent(entries, input.concurrency ?? 4, async (entry) => {
     const source = join(canonical, entry.relativePath)
     const target = join(targetRoot, entry.relativePath)
@@ -1073,6 +1096,7 @@ export async function copyIgnoredSeed(input: SeedCopyInput): Promise<SeedCopyRes
     return (
       await seedEntry(source, target, entry, clone, trash, undefined, copyDirectory, {
         link,
+        customLink,
         canonicalRoot: canonical,
         targetRoot,
         overrideClone,
@@ -1460,16 +1484,14 @@ export async function matchCopiedContent(input: MatchCopiedContentInput): Promis
         if (type === undefined) return move
         if (type === "special" || type === "unreadable") return undefined
         const staged = join(work, String(index))
-        const seeded = await seedEntry(
-          join(roots[from]!, path),
-          staged,
-          { ...entry, relativePath: path, type },
-          clone,
-          trash,
-          signal,
-          undefined,
-          { link: linkDependencyTree, canonicalRoot: roots[from]!, targetRoot: roots[to]! },
-        )
+        const repairEntry =
+          entry.method === "hardlink"
+            ? { ...entry, method: "copy" as const, relativePath: path, type }
+            : { ...entry, relativePath: path, type }
+        const seeded = await seedEntry(join(roots[from]!, path), staged, repairEntry, clone, trash, signal)
+        if (entry.method === "hardlink" && type === "directory" && seeded.omitted.length === 0) {
+          await retargetMovedWorkspaceLinks(staged, roots[from]!, roots[to]!).catch(() => false)
+        }
         return seeded.omitted.length > 0 ? undefined : { ...move, staged }
       })
       const ready = moves.filter((move) => move !== undefined)
@@ -1952,26 +1974,27 @@ async function patchEntries(canonicalRoot: string, targetRoot: string, paths: re
 async function patchEntry(input: {
   readonly canonical: string
   readonly worktreeRoot: string
-  readonly canonicalRoot: string
+  readonly sourceRoot: string
   readonly targetRoot: string
   readonly under: string
   readonly method?: CopyMethod
   readonly clone: Clone
   readonly customClone: boolean
   readonly link: LinkDependency
+  readonly patchedPackages: ReadonlySet<string>
   readonly trash: string
   readonly listing: (directory: string) => Promise<ReadonlyMap<string, readonly string[]>>
 }) {
   const parent = dirname(input.under) === "." ? "" : dirname(input.under)
   const name = folded(input.under.slice(input.under.lastIndexOf("/") + 1))
   const matching = async (root: string) => (await input.listing(join(root, parent))).get(name) ?? []
-  const [stale, current] = await Promise.all([matching(input.targetRoot), matching(input.canonicalRoot)])
+  const [stale, current] = await Promise.all([matching(input.targetRoot), matching(input.sourceRoot)])
   const into = join(input.targetRoot, parent)
   for (const entry of stale) await discardExisting(join(into, entry), input.trash)
   for (const entry of current) {
     const relativeEntry = (parent ? `${parent.replaceAll("\\", "/")}/${entry}` : entry).replace(/^\/+/, "")
     if (input.method === "hardlink" && isSkippedDependencyEntry(relativeEntry)) continue
-    const source = join(input.canonicalRoot, parent, entry)
+    const source = join(input.sourceRoot, parent, entry)
     const target = join(into, entry)
     const stats = await lstat(source)
     const type = entryType(stats)
@@ -1980,11 +2003,24 @@ async function patchEntry(input: {
       throw new Error(`Patched path is still taken in the worktree: ${JSON.stringify(input.under)}`)
     }
     if (type === "symlink") {
-      await symlink(await readlink(source), target)
+      if (input.method === "hardlink") {
+        await copyDependencyLink(source, target, {
+          sourceRoot: input.sourceRoot,
+          finalTargetRoot: input.targetRoot,
+          canonicalRoot: input.canonical,
+          targetRoot: input.worktreeRoot,
+        })
+      } else {
+        await symlink(await readlink(source), target)
+      }
       continue
     }
     if (type === "file") {
-      if (input.method === "hardlink" && !isMutableDependencyFile(relativeEntry)) {
+      const linkableFile =
+        input.method === "hardlink" &&
+        !isMutableDependencyFile(relativeEntry) &&
+        !isPatchedPackageEntry(relativeEntry, input.patchedPackages)
+      if (linkableFile) {
         const linked = await linkFile(source, target).then(
           () => true,
           () => false,
@@ -2026,8 +2062,10 @@ async function patchRoot(input: {
   readonly clone: Clone
   readonly customClone: boolean
   readonly link: LinkDependency
+  readonly customLink: boolean
   readonly trash: string
   readonly concurrency: number
+  readonly signal?: AbortSignal
 }) {
   const canonicalRoot = join(input.canonical, input.relativePath)
   const targetRoot = join(input.targetRoot, input.relativePath)
@@ -2036,7 +2074,29 @@ async function patchRoot(input: {
   if (!pathInside(input.realRoot, resolvedRoot) || resolvedRoot === input.realRoot) {
     throw new Error(`Patched root resolves outside the worktree: ${input.relativePath}`)
   }
-  const entries = await patchEntries(canonicalRoot, targetRoot, input.paths)
+  const useStore = input.method === "hardlink" && !input.customLink
+  if (useStore) {
+    await healKeptDependencyTarget({
+      canonicalRoot: input.canonical,
+      relativePath: input.relativePath,
+      targetRoot: input.targetRoot,
+      target: targetRoot,
+      ...(input.signal ? { signal: input.signal } : {}),
+    })
+  }
+  const prepared = useStore
+    ? await prepareDependencyLane({
+        canonicalRoot: input.canonical,
+        relativePath: input.relativePath,
+        targetRoot: input.targetRoot,
+        ...(input.signal ? { signal: input.signal } : {}),
+      })
+    : undefined
+  const sourceRoot = prepared ? prepared.laneTree : canonicalRoot
+  const isNodeModules = basename(targetRoot) === "node_modules"
+  const patchedPackages =
+    input.method === "hardlink" && isNodeModules ? await patchedPackageNames(input.canonical) : new Set<string>()
+  const entries = await patchEntries(sourceRoot, targetRoot, input.paths)
   const listings = new Map<string, Promise<ReadonlyMap<string, readonly string[]>>>()
   // Only what `patchEntries` proved a plain directory on both sides is listed, and each entry
   // changes names under its own folded spelling only, so one listing per directory serves all.
@@ -2044,11 +2104,14 @@ async function patchRoot(input: {
   const listing = (directory: string) => {
     let names = listings.get(directory)
     if (!names) {
-      names = readdir(directory).then((entries) => {
-        const byName = new Map<string, string[]>()
-        for (const entry of entries) byName.set(folded(entry), [...(byName.get(folded(entry)) ?? []), entry])
-        return byName
-      })
+      names = readdir(directory).then(
+        (entries) => {
+          const byName = new Map<string, string[]>()
+          for (const entry of entries) byName.set(folded(entry), [...(byName.get(folded(entry)) ?? []), entry])
+          return byName
+        },
+        () => new Map<string, readonly string[]>(),
+      )
       listings.set(directory, names)
     }
     return names
@@ -2057,17 +2120,28 @@ async function patchRoot(input: {
     patchEntry({
       canonical: input.canonical,
       worktreeRoot: input.targetRoot,
-      canonicalRoot,
+      sourceRoot,
       targetRoot,
       under,
       method: input.method,
       clone: input.clone,
       customClone: input.customClone,
       link: input.link,
+      patchedPackages,
       trash: input.trash,
       listing,
     }),
   )
+  if (prepared) {
+    await recordPatchedDependencyTarget(
+      targetRoot,
+      input.targetRoot,
+      input.canonical,
+      input.relativePath,
+      prepared.lane,
+      prepared.generation,
+    )
+  }
   return entries.length
 }
 
@@ -2087,6 +2161,7 @@ export async function applyIgnoredResync(input: IgnoredResyncApplyInput): Promis
   const clone = input.clone ?? cloneTree
   const customClone = input.clone !== undefined
   const link = input.link ?? linkDependencyTree
+  const customLink = input.link !== undefined
   const trash = input.trash ?? seedTrash(canonical)
   const concurrency = input.concurrency ?? 4
   const entries = new Map(copiedEntries(input.manifest).map((entry) => [entry.relativePath, entry] as const))
@@ -2127,8 +2202,17 @@ export async function applyIgnoredResync(input: IgnoredResyncApplyInput): Promis
       if (!entry || entry.type === "symlink" || !record || !stats || entryType(stats) !== entry.type) return
       if (!sameIdentity(identity(stats), record.targetIdentity)) return
       if (entry.method === "hardlink" && entry.type === "directory") {
+        const healed = customLink
+          ? false
+          : await healKeptDependencyTarget({
+              canonicalRoot: canonical,
+              relativePath,
+              targetRoot,
+              target,
+              ...(input.signal ? { signal: input.signal } : {}),
+            })
         const retargeted = await retargetMovedWorkspaceLinks(target, canonical, targetRoot).catch(() => false)
-        if (retargeted) {
+        if (healed || retargeted) {
           const updatedStats = await lstat(target).catch(() => undefined)
           const updatedRecord =
             updatedStats && entryType(updatedStats) === "directory"
@@ -2168,8 +2252,10 @@ export async function applyIgnoredResync(input: IgnoredResyncApplyInput): Promis
       clone,
       customClone,
       link,
+      customLink,
       trash,
       concurrency,
+      ...(input.signal ? { signal: input.signal } : {}),
     }).catch((cause: unknown) => {
       input.signal?.throwIfAborted()
       unpatched[relativePath] = `patch failed: ${cause instanceof Error ? cause.message : String(cause)}`
@@ -2216,6 +2302,7 @@ export async function applyIgnoredResync(input: IgnoredResyncApplyInput): Promis
         : undefined
     const seeded = await seedEntry(source, target, entry, clone, trash, input.signal, input.copy, {
       link,
+      customLink,
       canonicalRoot: canonical,
       targetRoot,
       overrideClone: (snapshotCloneFn.get(input.manifest) ?? cloneTree) !== clone,

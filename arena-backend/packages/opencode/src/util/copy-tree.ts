@@ -61,7 +61,7 @@ const CLONE_NOFOLLOW = 0x0001
 const FILE_CONCURRENCY = 32
 
 const LINKABLE_DEPENDENCY_ROOTS = new Set(["node_modules", ".venv", "venv", "__pypackages__", ".pixi", "Pods"])
-const DEPENDENCY_CACHE_ROOTS = new Set([".cache", ".vite", ".vite-temp", ".parcel-cache", ".turbo"])
+export const DEPENDENCY_CACHE_ROOTS = new Set([".cache", ".tmp", ".vite", ".vite-temp", ".parcel-cache", ".turbo"])
 const DEPENDENCY_MUTABLE_ROOT_FILES = new Set([
   ".package-lock.json",
   ".modules.yaml",
@@ -93,22 +93,24 @@ export function isSkippedDependencyEntry(relativeInsideRoot: string): boolean {
 }
 
 /**
- * Metadata and generated files inside a dependency root that package managers or codegen tools
- * rewrite in place (`O_TRUNC`) instead of unlinking first: root lock manifests, pnpm's virtual-store
- * lockfile, Prisma's generated `.prisma` client, and Python `.pth` path hooks.
+ * Metadata, native addons and generated files inside a dependency root that package managers,
+ * native rebuilders (`electron-rebuild`, `node-gyp`) or codegen tools rewrite in place (`O_TRUNC`)
+ * instead of unlinking first: root lock manifests, pnpm's virtual-store lockfile, Prisma's
+ * generated `.prisma` client (both hoisted and inside `.pnpm`), compiled `.node` addons and
+ * `.forge-meta` stamps, and Python `.pth` path hooks.
  */
 export function isMutableDependencyFile(relativeInsideRoot: string): boolean {
   const normalized = relativeInsideRoot.replaceAll("\\", "/").replace(/^\/+/, "")
   if (!normalized) return false
   if (normalized === ".pnpm/lock.yaml") return true
-  const first = normalized.split("/", 1)[0]!
-  if (first === ".prisma") return true
-  if (normalized.endsWith(".pth")) return true
+  if (normalized.startsWith(".prisma/") || normalized.includes("/.prisma/")) return true
+  if (normalized.endsWith(".pth") || normalized.endsWith(".node")) return true
+  if (path.posix.basename(normalized) === ".forge-meta") return true
   if (normalized.includes("/")) return false
   return DEPENDENCY_MUTABLE_ROOT_FILES.has(normalized) || normalized.startsWith(".pnpm-workspace-state")
 }
 
-async function patchedPackageNames(projectRoot: string): Promise<Set<string>> {
+export async function patchedPackageNames(projectRoot: string): Promise<Set<string>> {
   const result = new Set<string>()
   const files = await readdir(path.join(projectRoot, "patches")).catch(() => [])
   for (const file of files) {
@@ -123,7 +125,7 @@ async function patchedPackageNames(projectRoot: string): Promise<Set<string>> {
   return result
 }
 
-function isPatchedPackageEntry(relativeInsideRoot: string, patchedPackages: ReadonlySet<string>): boolean {
+export function isPatchedPackageEntry(relativeInsideRoot: string, patchedPackages: ReadonlySet<string>): boolean {
   if (patchedPackages.size === 0) return false
   const normalized = relativeInsideRoot.replaceAll("\\", "/")
   for (const pkg of patchedPackages) {
@@ -431,10 +433,10 @@ export async function linkDependencyTree(
   if (!parentStats || sourceStats.dev !== parentStats.dev) return false
   if (!(await canHardlinkDirectory(targetParent))) return false
 
-  const patchedPackages =
-    path.basename(source) === "node_modules"
-      ? await patchedPackageNames(options.canonicalRoot ?? path.dirname(source))
-      : new Set<string>()
+  const isNodeModules = path.basename(source) === "node_modules" || path.basename(target) === "node_modules"
+  const patchedPackages = isNodeModules
+    ? await patchedPackageNames(options.canonicalRoot ?? path.dirname(source))
+    : new Set<string>()
 
   const build = async (destination: string) => {
     const run = createLimiter(FILE_CONCURRENCY, options.signal)
@@ -685,16 +687,18 @@ async function createPlatformLink(destination: string, targetPath: string) {
   }
 }
 
-async function copyLink(
-  sourcePath: string,
-  targetPath: string,
-  roots: {
-    readonly sourceRoot: string
-    readonly finalTargetRoot: string
-    readonly canonicalRoot?: string
-    readonly targetRoot?: string
-  },
-) {
+export interface CopyDependencyLinkRoots {
+  readonly sourceRoot: string
+  readonly finalTargetRoot: string
+  readonly canonicalRoot?: string
+  readonly targetRoot?: string
+}
+
+export async function copyDependencyLink(sourcePath: string, targetPath: string, roots: CopyDependencyLinkRoots) {
+  return await copyLink(sourcePath, targetPath, roots)
+}
+
+async function copyLink(sourcePath: string, targetPath: string, roots: CopyDependencyLinkRoots) {
   const raw = await readlink(sourcePath)
   const clean = stripVerbatimPrefix(raw)
   let destination = raw

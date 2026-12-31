@@ -1151,16 +1151,19 @@ the worktree still holds; if one answers (a name APFS matches but no fold here d
 and the root is cloned. Everything else is re-cloned whole too: a write a watch could not name (the
 root moved or deleted, an ancestor moved, an event on the root itself), too many paths, a failed
 patch. Ignored paths the checkout does not have go to trash. Where the volume cannot clone, package
-dependency roots (`node_modules`, `.venv`, `venv`, `__pypackages__`, `.pixi`, `Pods`) are staged by
-hardlinking regular files into real directories, retargeting workspace symlinks and Windows junctions
-into the slot, copying mutable root lock manifests, and leaving transient bundler caches (`.cache`,
-`.vite`, `.turbo`, `.parcel-cache`) out (`linkDependencyTree` in `util/copy-tree.ts`). Core's file
-write and append tools replace a file whose link count exceeds one (`core/src/environment/local.ts`),
-so a contestant tool write never mutates a shared file in place. Hardlinked roots count zero bytes
-toward the plain-copy limits (`ARENA_COPY_DEFAULTS` in `arena/copy-policy.ts`: 256 MiB per file,
-2 GiB total, configurable under `worktree.arenaCopy` in `paseo.json`), and their scan digests omit
-regular files' `ctimeNs` so link-count updates from seeding or trashing sibling slots do not mark an
-untouched root stale.
+dependency roots (`node_modules`, `.venv`, `venv`, `__pypackages__`, `.pixi`, `Pods`) are staged
+from a two-lane store in `.agent-duel/dependency-store/` (`arena/dependency-store.ts`) rather than
+linked to the checkout itself: the two sides of a battle take separate lanes (`lane-0` and
+`lane-1`), each lane refreshes from the checkout and heals any file a previous contestant rewrote
+in place before reuse, workspace symlinks and Windows junctions are retargeted into the slot,
+mutable lock manifests and native `.node` addons are plain-copied, and transient bundler caches
+(`.cache`, `.tmp`, `.vite`, `.turbo`, `.parcel-cache`) stay out (`linkDependencyTree` in
+`util/copy-tree.ts`). Core's file write and append tools replace a file whose link count exceeds
+one (`core/src/environment/local.ts`), so a contestant tool write never mutates a shared file in
+place. Hardlinked roots count zero bytes toward the plain-copy limits (`ARENA_COPY_DEFAULTS` in
+`arena/copy-policy.ts`: 64 MiB per file, 256 MiB total, configurable under `worktree.arenaCopy` in
+`paseo.json`), and their scan digests omit regular files' `ctimeNs` so link-count updates from
+seeding or trashing sibling slots do not mark an untouched root stale.
 
 The per-slot records, journal marks and tracked-file keys live only in the engine process. After an
 engine restart the first sync of each kept slot re-clones every copied root, file roots included,
