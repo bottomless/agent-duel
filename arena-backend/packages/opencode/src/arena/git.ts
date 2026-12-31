@@ -3407,6 +3407,9 @@ interface SnapshotIndexInput extends WorkingTreeSnapshotOptions {
  * it, so the copy costs no more subprocesses than the `read-tree` it replaces. Verification
  * overlays its planned tree with `read-tree -i -m`. Checking the working tree here would reject
  * expected unstaged edits and drop the copied index's flags on fallback.
+ *
+ * `seed` says what the entries are from: the checkout's own `index`, that with `trackedTree` over it as an
+ * `overlay`, or only a `tree`.
  */
 const seedSnapshotIndex = Effect.fnUntraced(function* (input: SnapshotIndexInput) {
   const { git, root, index, trackedTree } = input
@@ -3435,7 +3438,7 @@ const seedSnapshotIndex = Effect.fnUntraced(function* (input: SnapshotIndexInput
     Effect.map((listed) => indexListing(listed.text())),
     Effect.catch(() => Effect.succeed(undefined)),
   )
-  if (copied) return copied
+  if (copied) return { ...copied, seed: trackedTree ? ("overlay" as const) : ("index" as const) }
   const canonical = indexListing(
     (yield* run(git, root, "read_canonical_gitlinks", ["ls-files", "--stage", "-z"])).text(),
   )
@@ -3443,11 +3446,10 @@ const seedSnapshotIndex = Effect.fnUntraced(function* (input: SnapshotIndexInput
   yield* Effect.promise(() => unlink(index).catch(() => undefined))
   yield* run(git, root, "initialize_snapshot_index", ["read-tree", trackedTree ?? "HEAD"], { env })
   if (trackedTree) {
-    return indexListing(
-      (yield* run(git, root, "read_verification_gitlinks", ["ls-files", "--stage", "-z"], { env })).text(),
-    )
+    const tracked = yield* run(git, root, "read_verification_gitlinks", ["ls-files", "--stage", "-z"], { env })
+    return { ...indexListing(tracked.text()), seed: "tree" as const }
   }
-  return canonical
+  return { ...canonical, seed: "tree" as const }
 })
 
 /**
@@ -3489,7 +3491,7 @@ const excludeSyncConflictCopies = Effect.fnUntraced(function* (
     git,
     root,
     "exclude_sync_conflict_copies",
-    ["--literal-pathspecs", "rm", "--cached", "--force", "--ignore-unmatch", "--quiet", "--", ...copies],
+    ["--literal-pathspecs", "rm", "--sparse", "--cached", "--force", "--ignore-unmatch", "--quiet", "--", ...copies],
     { env },
   )
   yield* Effect.logWarning("Arena left sync conflict copies of ignored files out of a snapshot", {
@@ -3680,6 +3682,7 @@ const stageMissingFiles = Effect.fnUntraced(function* (
   root: string,
   tree: string,
   env: Record<string, string>,
+  gitlinks: ReadonlySet<string>,
   unreadable?: { readonly refused: boolean; readonly indexTree?: string; readonly head?: string },
 ) {
   const listed = yield* run(
@@ -3748,24 +3751,34 @@ const stageMissingFiles = Effect.fnUntraced(function* (
     ),
   )).filter((path): path is string => path !== undefined)
   if (hidden.length === 0) return kept
-  const checked = yield* git.run(["check-ignore", "--no-index", "--stdin", "-z"], {
-    cwd: root,
-    env: { ...env, ...MESSAGES_UNTRANSLATED },
-    stdin: Stream.make(new TextEncoder().encode(`${hidden.join("\0")}\0`)),
-  })
-  if (unreadable) yield* requireIgnoreRules(git, root, root, checked.stderr.toString("utf8"))
-  // 1 is "none of them is ignored": what `add -A` left out is a nested repository, not an ignored file.
-  if (checked.exitCode === 1 && !checked.unfinished) return kept
-  if (checked.exitCode !== 0) {
-    yield* Effect.fail(gitFailure("check_snapshot_ignored_files", ["check-ignore"], checked))
+  // Without the index Git can't see a `.gitignore` that a sparse checkout leaves off the disk. With it a name such
+  // as `a[1]` counts as tracked if `a1` is, and a path in a submodule stops the command. So the index is only
+  // asked about what is left outside those, and a failure is a no.
+  const ignored = new Set<string>()
+  for (const flags of [["--no-index"], []]) {
+    const rest = hidden.filter(
+      (path) => !ignored.has(path) && (flags.length > 0 || ![...gitlinks].some((link) => path.startsWith(`${link}/`))),
+    )
+    if (rest.length === 0) break
+    const checked = yield* git.run(["check-ignore", ...flags, "--stdin", "-z"], {
+      cwd: root,
+      env: { ...env, ...MESSAGES_UNTRANSLATED },
+      stdin: Stream.make(new TextEncoder().encode(`${rest.join("\0")}\0`)),
+    })
+    if (unreadable) yield* requireIgnoreRules(git, root, root, checked.stderr.toString("utf8"))
+    // 1 is "none of them is ignored": what `add -A` left out is a nested repository, not an ignored file.
+    if (checked.unfinished || (flags.length > 0 && checked.exitCode !== 0 && checked.exitCode !== 1)) {
+      return yield* Effect.fail(gitFailure("check_snapshot_ignored_files", ["check-ignore"], checked))
+    }
+    for (const path of checked.text().split("\0")) if (path) ignored.add(path)
   }
-  const ignored = checked.text().split("\0").filter(Boolean)
+  if (ignored.size === 0) return kept
   yield* run(
     git,
     root,
     "stage_newly_ignored_files",
-    ["--literal-pathspecs", "add", "--force", "--pathspec-from-file=-", "--pathspec-file-nul"],
-    { env, stdin: Stream.make(new TextEncoder().encode(`${ignored.join("\0")}\0`)) },
+    ["--literal-pathspecs", "add", "--sparse", "--force", "--pathspec-from-file=-", "--pathspec-file-nul"],
+    { env, stdin: Stream.make(new TextEncoder().encode(`${[...ignored].join("\0")}\0`)) },
   )
   return kept
 })
@@ -3989,6 +4002,13 @@ const retrySnapshot = <A, E, R>(attempt: Effect.Effect<A, E, R>) =>
  * Stage the whole working tree but `excluded` into the scratch index. With `leave_out`, a file the
  * system refuses to read is left out too, and returned: Git stops at the first one and stages
  * nothing. One the index already holds keeps the version there, so it never reads as deleted.
+ *
+ * In a sparse checkout Git refuses a new file outside the chosen folders, and passes over an edited one
+ * without an error, unless it gets `--sparse`. That needs the marks the checkout's own index has on the files
+ * left off the disk: without them those read as deleted, and a `.gitignore` among them hides nothing. An
+ * `overlay` lacks the mark of a file the index does not have, or that Git found on the disk, so there
+ * `--sparse` stages no deletion, and a second `add` without it stages the ones inside the folders. A `tree`
+ * has none, and gets no `--sparse`.
  */
 const stageWorkingTree = Effect.fnUntraced(function* (
   git: Git.Interface,
@@ -3997,13 +4017,17 @@ const stageWorkingTree = Effect.fnUntraced(function* (
   excluded: readonly string[],
   unreadable: WorkingTreeSnapshotOptions["unreadable"],
   closed: { folder: boolean },
+  seed: "index" | "overlay" | "tree",
 ) {
   const options = { env: { ...env, ...MESSAGES_UNTRANSLATED } }
   // Git for Windows looks files up in a cache of folder listings. A folder it could not list has none, so
   // it stages the tracked files in there as deleted. Without the cache it asks for each file, as elsewhere.
-  const add = [...(closed.folder ? ["-c", "core.fscache=false"] : []), "add", "-A"]
+  const command = [...(closed.folder ? ["-c", "core.fscache=false"] : []), "add"]
+  const add = [...command, "-A", ...(seed === "index" ? ["--sparse"] : [])]
   const pathspecs = [".", ...excluded.map((path) => `:(exclude,literal)${path}`)]
-  const stage = run(git, root, "stage_snapshot", [...add, "--", ...pathspecs], options)
+  const all = run(git, root, "stage_snapshot", [...add, "--", ...pathspecs], options)
+  const present = [...command, "--sparse", "--ignore-removal", "--", ...pathspecs]
+  const stage = seed === "overlay" ? run(git, root, "stage_snapshot", present, options).pipe(Effect.andThen(all)) : all
   if (unreadable !== "leave_out") {
     const printed = (yield* stage).stderr.toString("utf8").trim()
     if (unreadable !== "refuse") return []
@@ -4101,6 +4125,7 @@ const readWorkingTreeState = Effect.fn("ArenaGit.readWorkingTreeState")(function
       [...embedded, ...unreadable],
       options?.unreadable,
       closed,
+      seeded.seed,
     )
     if (unreadable.length > 0) yield* Effect.logWarning(UNREADABLE_WARNING, { paths: unreadable })
     refusedFiles.push(...(yield* stageEmbeddedRepositories(git, root, embedded, env, options?.unreadable)))
@@ -4110,6 +4135,7 @@ const readWorkingTreeState = Effect.fn("ArenaGit.readWorkingTreeState")(function
           root,
           options.keepFilesOf,
           env,
+          seeded.gitlinks,
           leaveOut
             ? { refused: refusedFiles.length > 0, indexTree: options.baseIndexTree, head: options.baseHead }
             : undefined,
@@ -4138,9 +4164,13 @@ const readWorkingTreeState = Effect.fn("ArenaGit.readWorkingTreeState")(function
     yield* Effect.forEach(
       gitlinks,
       (path) =>
-        run(git, root, "exclude_untracked_gitlink", ["rm", "--cached", "--force", "--ignore-unmatch", "--", path], {
-          env,
-        }),
+        run(
+          git,
+          root,
+          "exclude_untracked_gitlink",
+          ["--literal-pathspecs", "rm", "--sparse", "--cached", "--force", "--ignore-unmatch", "--", path],
+          { env },
+        ),
       { discard: true },
     )
     const tree = yield* read(git, root, "write_snapshot_tree", ["write-tree"], { env })
