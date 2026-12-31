@@ -75,7 +75,6 @@ export interface AppUpdateService {
     currentVersion: string;
     releaseChannel: AppReleaseChannel;
     signal: AbortSignal;
-    onBeforeQuit?: () => Promise<void>;
   }): Promise<boolean>;
   /**
    * Installs a newer release and reopens on it. Resolves when the running version should open
@@ -494,12 +493,10 @@ export function createAppUpdateService(deps: AppUpdateServiceDeps): AppUpdateSer
     currentVersion,
     releaseChannel,
     signal,
-    onBeforeQuit,
   }: {
     currentVersion: string;
     releaseChannel: AppReleaseChannel;
     signal: AbortSignal;
-    onBeforeQuit?: () => Promise<void>;
   }): Promise<boolean> {
     if (!deps.isPackaged() || !downloadedUpdateVersion) {
       return false;
@@ -514,11 +511,7 @@ export function createAppUpdateService(deps: AppUpdateServiceDeps): AppUpdateSer
       return false;
     }
 
-    const result = await installCachedUpdate(currentVersion, {
-      onBeforeQuit,
-      signal,
-      restart: false,
-    });
+    const result = await installCachedUpdate(currentVersion, { signal, restart: false });
     return result.installed;
   }
 

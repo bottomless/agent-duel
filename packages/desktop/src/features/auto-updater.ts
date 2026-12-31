@@ -153,12 +153,18 @@ export function getStagingUserId(): Promise<string> {
 }
 
 /** Whether an update may install without a click, when the app quits or opens. */
-export function installsAppUpdatesUnasked(platform: NodeJS.Platform): boolean {
+export function installsAppUpdatesUnasked(
+  platform: NodeJS.Platform,
+  when: "quit" | "launch",
+): boolean {
   // Linux installs only from Install & restart. AppImage's no-relaunch install path blocks while
   // launching the replacement binary, which can hang after the running file has already been
   // replaced. The deb and rpm install through pkexec (or sudo), so a root prompt would appear on
   // quit or launch and hold it until someone answers.
-  return platform !== "linux";
+  if (platform === "linux") return false;
+  // The Windows installer takes about 20 seconds after a quit. If the user opens the app in that
+  // time, the installer closes it and does not open it again, so Windows installs at launch only.
+  return platform !== "win32" || when === "launch";
 }
 
 /**
@@ -401,14 +407,12 @@ export async function installAppUpdateOnQuit({
   currentVersion,
   releaseChannel,
   signal,
-  onBeforeQuit,
 }: {
   currentVersion: string;
   releaseChannel: AppReleaseChannel;
   signal: AbortSignal;
-  onBeforeQuit?: () => Promise<void>;
 }): Promise<boolean> {
-  if (!installsAppUpdatesUnasked(process.platform)) {
+  if (!installsAppUpdatesUnasked(process.platform, "quit")) {
     return false;
   }
 
@@ -416,7 +420,6 @@ export async function installAppUpdateOnQuit({
     currentVersion,
     releaseChannel,
     signal,
-    onBeforeQuit,
   });
 }
 
@@ -427,6 +430,6 @@ export async function installAppUpdateOnLaunch(input: {
   shouldInstall: (version: string) => Promise<boolean>;
   onBeforeQuit: () => Promise<void>;
 }): Promise<void> {
-  if (!installsAppUpdatesUnasked(process.platform)) return;
+  if (!installsAppUpdatesUnasked(process.platform, "launch")) return;
   return appUpdateService.installUpdateOnLaunch(input);
 }

@@ -180,9 +180,18 @@ describe("checkForAppUpdate", () => {
 
 describe("installsAppUpdatesUnasked", () => {
   it("keeps every Linux package on the manual install path", () => {
-    expect(installsAppUpdatesUnasked("linux")).toBe(false);
-    expect(installsAppUpdatesUnasked("darwin")).toBe(true);
-    expect(installsAppUpdatesUnasked("win32")).toBe(true);
+    expect(installsAppUpdatesUnasked("linux", "quit")).toBe(false);
+    expect(installsAppUpdatesUnasked("linux", "launch")).toBe(false);
+  });
+
+  it("installs on macOS when the app quits or opens", () => {
+    expect(installsAppUpdatesUnasked("darwin", "quit")).toBe(true);
+    expect(installsAppUpdatesUnasked("darwin", "launch")).toBe(true);
+  });
+
+  it("installs on Windows only when the app opens, so its installer cannot close a reopened app", () => {
+    expect(installsAppUpdatesUnasked("win32", "quit")).toBe(false);
+    expect(installsAppUpdatesUnasked("win32", "launch")).toBe(true);
   });
 });
 

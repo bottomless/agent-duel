@@ -5,7 +5,7 @@ import { readFile, writeFile } from "node:fs/promises";
 const CHECK_LIMIT_MS = 5_000;
 // A full update is about 220 MB, which 30 seconds covers at 60 Mbit/s; most are much smaller, since
 // only the changed blocks are downloaded. A slower download goes on in the background and installs
-// on quit or at the next launch.
+// at the next launch, or on macOS when the app quits.
 const DOWNLOAD_LIMIT_MS = 30_000;
 // Stopping an idle daemon can take 20 seconds, then macOS unpacks the update and checks its
 // signature before the app quits.

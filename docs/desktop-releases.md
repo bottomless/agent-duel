@@ -76,8 +76,8 @@ documents when to change the tag.
 
 Release builds check the published GitHub release when they start and every 30
 minutes, download a newer version in the background and offer Install in the
-sidebar. An update the user does not install is applied when the app quits or
-the next time it opens, except on Linux, which installs only from Install. The
+sidebar. An update the user does not install is applied the next time the app
+opens, and on macOS also when it quits. Linux installs only from Install. The
 Mac reads `latest-mac.yml` and the ZIP from the release; Windows reads
 `latest.yml`, the Setup exe and its blockmap; Linux reads `latest-linux.yml`
 and the AppImage or deb.
