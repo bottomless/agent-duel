@@ -7729,6 +7729,11 @@ describe("ArenaGit capitals and emptied folders of an applied winner", () => {
       expected: [...without("src/Card.tsx"), "src/card.tsx"],
     },
     {
+      name: "renames a file by its capitals and leaves another one unreadable",
+      winner: "mv src/Card.tsx src/card.tsx && echo ./card > src/app.ts && chmod 000 lib/l.ts",
+      expected: [...without("src/Card.tsx"), "src/card.tsx"],
+    },
+    {
       name: "commits its work and renames a file by its capitals",
       winner: "mv src/Card.tsx src/card.tsx && echo ./card > src/app.ts && git add -A && git commit -q -m winner",
       expected: [...without("src/Card.tsx"), "src/card.tsx"],

@@ -1812,10 +1812,12 @@ test.each([
 
 // The winner of a chat opened in `web` deletes that folder. The chat couldn't load after a restart once
 // the apply removed the empty folder. `late` gets its chat while the vote finishes. `old` has none and goes.
+// `db` has none either, but the winner left an ignored `.env.local` there, which the vote brings along.
 test("a chat takes the next message after a restart when its winner deleted the folder it is open in", async () => {
   const root = await repository()
   const folder = path.join(root, "web")
-  for (const name of ["web", "late", "old"]) {
+  await writeFile(path.join(root, ".gitignore"), ".env*\n")
+  for (const name of ["web", "late", "old", "db"]) {
     await mkdir(path.join(root, name))
     await writeFile(path.join(root, name, "file.txt"), "text\n")
   }
@@ -1823,7 +1825,8 @@ test("a chat takes the next message after a restart when its winner deleted the 
   const dataDir = await mkdtemp(path.join(os.tmpdir(), "arena-apply-restart-data-"))
   let store = await connectLocalStore({ directory: dataDir })
   const router = installOpenRouterStub({
-    promptCommands: () => 'cd "$(git rev-parse --show-toplevel)" && rm -rf web late old',
+    promptCommands: () =>
+      'cd "$(git rev-parse --show-toplevel)" && rm -rf web late old db/file.txt && echo KEY=1 > db/.env.local',
   })
   process.env.OPENCODE_ARENA = "1"
   setStoreForTest(store)
@@ -1864,6 +1867,7 @@ test("a chat takes the next message after a restart when its winner deleted the 
     await waitForTurn(store, turnID, "complete")
     expect(await exists(path.join(folder, "file.txt"))).toBe(false)
     expect(await exists(path.join(root, "late"))).toBe(true)
+    expect(await readFile(path.join(root, "db", ".env.local"), "utf8")).toBe("KEY=1\n")
     expect(await exists(path.join(root, "old"))).toBe(false)
 
     await engine.stop(true)
