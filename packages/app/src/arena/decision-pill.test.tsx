@@ -53,7 +53,7 @@ import {
   ArenaPastDecision,
   STUCK_STOPPING_DISCARD_DELAY_MS,
 } from "./decision-bar";
-import { ArenaDecisionPill } from "./decision-pill";
+import { ArenaDecisionPill, runningSideMaxWidth } from "./decision-pill";
 import { subscribeArenaJumpToPane } from "./jump-to-pane";
 import { PaneFocusProvider, createPaneFocusContextValue } from "@/panels/pane-context";
 
@@ -309,6 +309,12 @@ describe("ArenaDecisionPill", () => {
     fireEvent.click(view.getByTestId("arena-working-b"));
     expect(jumped).toHaveBeenCalledTimes(1);
     unsubscribe();
+  });
+
+  it("gives a running side half the chat beside Stop, and never less than its button needs", () => {
+    expect(runningSideMaxWidth(880)).toBe(360);
+    expect(runningSideMaxWidth(600)).toBe(220);
+    expect(runningSideMaxWidth(300)).toBe(160);
   });
 
   it("names no failure while running when the failed side cannot be retried", () => {

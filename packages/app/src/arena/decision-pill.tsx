@@ -6,6 +6,7 @@ import { Text, View, type LayoutChangeEvent } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
 import type { ArenaRun, ArenaSide, ArenaSnapshot } from "@getpaseo/protocol/arena/rpc-schemas";
 import { PressHighlight } from "@/components/ui/press-highlight";
+import { readMeasuredWidth } from "@/hooks/use-container-width";
 import { announceArenaJumpToPane } from "./jump-to-pane";
 import { arenaRunWaitingReason } from "./run-stats";
 import {
@@ -485,6 +486,20 @@ function WorkingStatus({
   );
 }
 
+/** Stop between the two sides, with the row's frame, gaps and the pill's padding. */
+const RUNNING_MIDDLE_ROOM = 160;
+/** Room for a side's Choose early. */
+const RUNNING_SIDE_MIN_WIDTH = 160;
+
+/**
+ * How wide a side's place may get while the battle runs: half of what the chat leaves beside Stop,
+ * so a waiting side's longer status stays on one line where there is room and wraps where not.
+ */
+export function runningSideMaxWidth(pillWidth: number | null): number {
+  if (pillWidth === null) return Number.MAX_SAFE_INTEGER;
+  return Math.max(RUNNING_SIDE_MIN_WIDTH, Math.floor((pillWidth - RUNNING_MIDDLE_ROOM) / 2));
+}
+
 /**
  * Once one side has finished, the row is one control, built like the vote's (`ArenaChoiceGroup`):
  * each side's place holds what applies to it, its Choose early once it has finished, its status
@@ -496,10 +511,12 @@ function RunningSides({
   phase,
   actions,
   turnId,
+  pillWidth,
 }: {
   phase: Extract<ArenaDecisionPhase, { kind: "running" }>;
   actions: ArenaBattleActions;
   turnId: string | undefined;
+  pillWidth: number | null;
 }) {
   const waiting = arenaRunningWaitingSide(phase);
   const slot = (side: ArenaSide) => {
@@ -510,7 +527,10 @@ function RunningSides({
   };
   // The sides share a width, so Stop sits at the exact centre, where Tie will be at the vote.
   return (
-    <ArenaBalancedChoiceGroup testID="arena-battle-choice-row">
+    <ArenaBalancedChoiceGroup
+      testID="arena-battle-choice-row"
+      sideMaxWidth={runningSideMaxWidth(pillWidth)}
+    >
       {slot("a")}
       <BattleStopDecision phase={phase} actions={actions} />
       {slot("b")}
@@ -523,13 +543,15 @@ function DecisionRow({
   phase,
   actions,
   turnId,
+  pillWidth,
 }: {
   phase: ArenaDecisionPhase;
   actions: ArenaBattleActions;
   turnId: string | undefined;
+  pillWidth: number | null;
 }) {
   if (phase.kind === "running" && (phase.canPickA || phase.canPickB)) {
-    return <RunningSides phase={phase} actions={actions} turnId={turnId} />;
+    return <RunningSides phase={phase} actions={actions} turnId={turnId} pillWidth={pillWidth} />;
   }
   if (!pillHasChoice(phase)) return null;
   return <DecisionChoices phase={phase} actions={actions} />;
@@ -566,8 +588,14 @@ export function ArenaDecisionPill({
   const hostedScope = arenaHostedButtonScope(snapshot);
   const hostedPage = useHostedButtonPage(serverId, "battle", hostedScope);
   const hostedFrames = useHostedButtonFrames(hostedScope, hostedPage, BATTLE_CHOICES);
+  const [pillWidth, setPillWidth] = useState<number | null>(null);
   const handleLayout = useCallback(
-    (event: LayoutChangeEvent) => onHeightChange(event.nativeEvent.layout.height),
+    (event: LayoutChangeEvent) => {
+      onHeightChange(event.nativeEvent.layout.height);
+      // A hidden chat measures 0, which is not its width.
+      const width = readMeasuredWidth(event);
+      if (width !== null) setPillWidth(width);
+    },
     [onHeightChange],
   );
   useEffect(() => {
@@ -602,6 +630,7 @@ export function ArenaDecisionPill({
           phase={phase}
           actions={actions}
           turnId={snapshot.turn?.id}
+          pillWidth={pillWidth}
         />
       </HostedButtonFrames>
     );

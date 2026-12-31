@@ -136,6 +136,9 @@ export function ArenaChoiceGroup({ testID, children }: { testID: string; childre
   );
 }
 
+/** No wider than a long model name needs, which then ends in an ellipsis. */
+const SIDE_MAX_WIDTH = 240;
+
 /**
  * The choice group with its two sides one width, the wider side's, so the middle choice sits at the
  * group's exact centre whatever the sides say. Tie then stays in one place from the vote to the
@@ -146,9 +149,11 @@ export function ArenaChoiceGroup({ testID, children }: { testID: string; childre
  */
 export function ArenaBalancedChoiceGroup({
   testID,
+  sideMaxWidth = SIDE_MAX_WIDTH,
   children,
 }: {
   testID: string;
+  sideMaxWidth?: number;
   /** The start side, the middle choice and the end side, in that order. */
   children: [ReactNode, ReactNode, ReactNode];
 }) {
@@ -175,8 +180,12 @@ export function ArenaBalancedChoiceGroup({
   );
   const width = startWidth !== null && endWidth !== null ? Math.max(startWidth, endWidth) : null;
   const sideStyle = useMemo(
-    () => [styles.balancedSide, inlineUnistylesStyle({ minWidth: width ?? 0 })],
-    [width],
+    () =>
+      inlineUnistylesStyle({
+        minWidth: Math.min(width ?? 0, sideMaxWidth),
+        maxWidth: sideMaxWidth,
+      }),
+    [sideMaxWidth, width],
   );
   return (
     <View style={[styles.choiceGroup, width === null && styles.measuring]} testID={testID}>
@@ -934,11 +943,6 @@ const styles = StyleSheet.create((theme) => ({
     borderColor: theme.colors.border,
     borderRadius: theme.borderRadius.lg + theme.spacing[1],
     backgroundColor: theme.colors.surface2,
-  },
-  // A side's place in a balanced group, its button stretched to the wider side's width and no
-  // wider than a long model name needs, which then ends in an ellipsis.
-  balancedSide: {
-    maxWidth: 240,
   },
   measuring: {
     opacity: 0,
