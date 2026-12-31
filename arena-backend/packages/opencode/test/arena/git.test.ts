@@ -7342,7 +7342,7 @@ describe("ArenaGit apply of a winner that stops ignoring files", () => {
       const root = (yield* scopedTmpdir({ git: true })).path
       const candidate = (yield* scopedTmpdir()).path
       // A global excludes file commonly lists .DS_Store.
-      yield* sh(root, "git config core.excludesFile /dev/null")
+      yield* Effect.promise(() => $`git config core.excludesFile /dev/null`.cwd(root).quiet())
       yield* sh(
         root,
         `mkdir web && echo a > web/a.ts && printf 'dist/\n.env.local\n' > web/.gitignore && printf 'out/\n*.log\n' > .gitignore && echo base > shared.txt && git add -A && git commit -q -m base`,
@@ -7683,7 +7683,8 @@ describe("ArenaGit capitals and emptied folders of an applied winner", () => {
     Effect.gen(function* () {
       const root = (yield* scopedTmpdir({ git: true })).path
       const candidate = (yield* scopedTmpdir()).path
-      yield* sh(root, "git config core.excludesFile /dev/null")
+      // Not through `sh`. On Windows Git then gets `nul`, which it refuses as an exclude file.
+      yield* Effect.promise(() => $`git config core.excludesFile /dev/null`.cwd(root).quiet())
       yield* sh(
         root,
         "mkdir -p src/old/deep lib && printf '1\\n2\\n3\\n4\\n5\\n' > src/Card.tsx && echo ./Card > src/app.ts && echo o > src/old/deep/o.ts && echo l > lib/l.ts && echo '*.log' > .gitignore && git add -A && git commit -q -m base",
@@ -8407,7 +8408,7 @@ describe("ArenaGit apply where the checkout holds ignored files the winner has t
     Effect.gen(function* () {
       const root = (yield* scopedTmpdir({ git: true })).path
       const candidate = (yield* scopedTmpdir()).path
-      yield* sh(root, "git config core.excludesFile /dev/null")
+      yield* Effect.promise(() => $`git config core.excludesFile /dev/null`.cwd(root).quiet())
       yield* sh(
         root,
         "printf '.env\\ndist/\\ncache\\n' > .gitignore && echo a > app.ts && mkdir web && echo a > web/a.ts",
