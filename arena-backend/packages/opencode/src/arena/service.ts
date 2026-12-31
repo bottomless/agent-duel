@@ -110,6 +110,7 @@ import { ignoreForFileProviderSync } from "@/util/file-provider-ignore"
 import { isRecord } from "@/util/record"
 import { generate as generateComparison, skip as skipComparison } from "./comparison"
 import { expireCopiedReasoning } from "./reasoning"
+import { copyRewindTrees } from "./rewind-trees"
 import { canonicalizeTranscriptPaths } from "./canonical-path"
 import { captureLoadedSetup, turnInstructions, withTurnInstructions } from "./loaded-setup"
 import { LocationServiceMap } from "@opencode/core/location-service-map"
@@ -326,6 +327,7 @@ import {
   type RootObservation,
   type SlotRootRecord,
 } from "./copy-snapshot"
+import { carryWinnerDotenvFiles } from "./dotenv-carry"
 import {
   assignProxyRoutes,
   captureOwnedServices,
@@ -5554,6 +5556,7 @@ export const layer: Layer.Layer<
                   frozenHead: turn.baseSnapshot?.canonicalHead ?? turn.frozenBaseSHA,
                   canonical: chat.repository.root,
                   ...(turn.baseSnapshot?.permanentRef ? { baseRef: turn.baseSnapshot.permanentRef } : {}),
+                  baseIndexTree: turn.baseSnapshot?.indexTree ?? turn.frozenBaseSHA,
                   permanentRef,
                   ...(previous.commit ? { expectedPermanentCommit: previous.commit } : {}),
                   ...(previous.indexTree ? { expectedFinalIndexTree: previous.indexTree } : {}),
@@ -5592,6 +5595,7 @@ export const layer: Layer.Layer<
             yield* withGit(
               importResultRefs({
                 canonical: chat.repository.root,
+                ...(turn.frozenBaseSHA !== frozenHead ? { base: turn.frozenBaseSHA } : {}),
                 refs: [
                   {
                     kind: "result",
@@ -5681,6 +5685,9 @@ export const layer: Layer.Layer<
             finalCommit: result.finalCommit,
             finalTree: result.finalTree,
             finalIndexTree: result.finalIndexTree,
+            unmergedPaths: result.unmergedPaths,
+            openOperation: result.openOperation ?? null,
+            leftOutPaths: result.leftOutPaths,
             fullyCommitted: result.fullyCommitted,
             baseIsAncestor: result.baseIsAncestor,
             changesFrom: result.changesFrom,
@@ -7892,10 +7899,12 @@ export const layer: Layer.Layer<
       // Research snapshots: side A's staged worktree is what both sides start with. Its ignored
       // roots and its repository's refs are copied out before the side's tools open, so nothing can
       // write under the copy. The freeze is bounded, never fails the battle, and is a no-op for a
-      // turn that is not collected.
+      // turn that is not collected. Both sides reach the same Docker services, so side B waits for
+      // it too: one that was ready first could write to a database while it is being copied.
+      const startingStateFrozen = yield* Deferred.make<void>()
       const freezeStaged = (run: SideRuntime) =>
         run.side !== "a"
-          ? Effect.void
+          ? Deferred.await(startingStateFrozen)
           : Effect.promise(async () => {
               await snapshotInputs()
                 ?.freeze({
@@ -7905,7 +7914,7 @@ export const layer: Layer.Layer<
                   head: turn.baseSnapshot?.canonicalHead,
                 })
                 .catch(() => undefined)
-            })
+            }).pipe(Effect.ensuring(Deferred.succeed(startingStateFrozen, undefined)))
       const finishEnvironmentsWork = Effect.gen(function* () {
         const results = yield* Effect.forEach(
           [runA, runB],
@@ -7945,6 +7954,8 @@ export const layer: Layer.Layer<
               const outcome = yield* Effect.exit(trackOperation(store, turn._id, "copying_environment", complete))
               // Never left unset, should the copy not have run at all: the other side may wait on it.
               yield* Deferred.succeed(sideLeftOut[run.side], undefined)
+              // Nothing is frozen after a failed copy; the other side stops on its own.
+              if (Exit.isFailure(outcome) && run.side === "a") yield* Deferred.succeed(startingStateFrozen, undefined)
               // A refreshed pair is frozen below: evening it out can still change side A.
               if (!refreshing) {
                 if (Exit.isSuccess(outcome)) yield* freezeStaged(run)
@@ -8032,8 +8043,8 @@ export const layer: Layer.Layer<
       const finishEnvironments = yield* Effect.cached(finishEnvironmentsWork)
       const settlePreparedSide = Effect.fnUntraced(function* (side: typeof preparedA) {
         const run = side.run
-        // A side that needs no staging this turn has no gate to hold its tools, so its worktree is
-        // frozen here, before its prompt is sent.
+        // A side that needs no staging this turn has no gate to hold its tools, so the starting state
+        // is frozen here, or waited for, before its prompt is sent.
         if (!environmentSetups.get(run.side)) yield* freezeStaged(run)
         const settled = Deferred.await(environmentSettled[run.side])
         const settle = settleSide(store, turn, run, prompt, agent, false, settled, () => stoppedBySibling.has(run.side))
@@ -9794,7 +9805,12 @@ export const layer: Layer.Layer<
       // Released while its battle waited for the vote: nothing in it is newer than its result.
       if (run.filesReleasedAt) return true
       const current = yield* Effect.exit(
-        withGit(snapshotBase({ canonical: run.worktree })).pipe(Effect.mapError(error)),
+        withGit(
+          snapshotBase({
+            canonical: run.worktree,
+            sideResult: { tree: run.finalTree, unmergedPaths: run.unmergedPaths },
+          }),
+        ).pipe(Effect.mapError(error)),
       )
       return (
         Exit.isSuccess(current) &&
@@ -13386,6 +13402,16 @@ export const layer: Layer.Layer<
       // history keeps the summary but loses the verbatim tail, which is the whole compacted turn.
       const unanswered = winner.spendingEnded ? unansweredLimitedReply(source, turn._id, boundary) : undefined
       const messages = messagesToGraft(source, boundary)
+      // The vote stands without them: only rewinding this turn's files would fail.
+      const rewindTrees = yield* withGit(
+        copyRewindTrees({ locations, worktree: winner.worktree, canonical: chat.repository.root, messages }),
+      ).pipe(
+        Effect.timeout(Duration.millis(gitTimeoutMs())),
+        Effect.catchCause((cause) =>
+          Effect.logWarning("Arena could not copy the trees a rewind restores from", { turnID: turn._id, cause }),
+        ),
+        Effect.forkChild,
+      )
       const last = yield* copyKeepingReferences({
         sessions,
         sourceSessionID: winnerRoot,
@@ -13430,6 +13456,7 @@ export const layer: Layer.Layer<
             ),
         })
       }
+      yield* Fiber.join(rewindTrees)
       yield* promise(() =>
         store.updateTurn(turn._id, {
           canonicalGraftedAt: new Date(),
@@ -13510,7 +13537,7 @@ export const layer: Layer.Layer<
       const frozenHead = turn.baseSnapshot?.canonicalHead ?? turn.frozenBaseSHA
       const permanentRef = winner.permanentRef ?? `${refRoot(turn)}/${winner.side}`
       const refChangesPrefix = winner.refChangesPrefix ?? `${permanentRef}-refs`
-      const canonical = yield* withGit(inspectCanonical(root)).pipe(Effect.mapError(error))
+      const canonical = yield* withGit(inspectCanonical(root, { newFiles: false })).pipe(Effect.mapError(error))
       // A run finalized before the real HEAD was imported may have no commit to move a branch to.
       // Its files alone are measured against the chat branch, which loses what the winner moved
       // between branches, so a switch without the commit stops for the developer instead.
@@ -14140,7 +14167,10 @@ export const layer: Layer.Layer<
         turn.gitApplication?.state === "applied" && turn.resultingCanonicalSHA !== undefined
       const resumeResolvedConflict = turn.gitApplication?.state === "conflicted"
       const parkedConflicts = resumeResolvedConflict ? [...(turn.gitApplication?.conflicts ?? [])] : []
-      const currentCanonical = yield* withGit(inspectCanonical(chat.repository.root)).pipe(Effect.mapError(error))
+      // A retry can settle the last attempt's conflicts before anything takes a snapshot, so it gets the full look.
+      const currentCanonical = yield* withGit(
+        inspectCanonical(chat.repository.root, { newFiles: turn.gitApplication !== undefined }),
+      ).pipe(Effect.mapError(error))
       // A winner that switched branches leaves the trunk on another branch once applied, so a retry
       // may find it there; the branch the promotion starts from is the chat's own.
       const switching = winner.branchChanged === true
@@ -14481,6 +14511,24 @@ export const layer: Layer.Layer<
           promise(() => store.transitionTurn(turn._id, "canonicalization_failed")).pipe(Effect.ignore),
         ),
       )
+      // The checkout now holds the winner's tracked files; carry its ignored `.env` files too, so the
+      // next turn reaches the services it wired up. Best effort: the vote has already landed.
+      if (winner.worktree) {
+        const manifest = yield* copyManifestForTurn(store, turn).pipe(Effect.option)
+        const carried = yield* Effect.tryPromise(() =>
+          carryWinnerDotenvFiles({
+            worktree: winner.worktree!,
+            checkout: chat.repository.root,
+            ...(Option.isSome(manifest) ? { manifest: manifest.value } : {}),
+          }),
+        ).pipe(Effect.option)
+        if (Option.isSome(carried) && (carried.value.written.length || carried.value.kept.length))
+          yield* Effect.logInfo("Arena carried the winner's ignored .env files into the checkout", {
+            turnID: turn._id,
+            written: carried.value.written,
+            kept: carried.value.kept,
+          })
+      }
       const rootID = SessionID.make(winner.rootSessionID)
       const canonicalID = SessionID.make(chat.canonicalSessionID)
       yield* Fiber.join(grafting)
@@ -14510,7 +14558,9 @@ export const layer: Layer.Layer<
       yield* promise(() => store.transitionTurn(turn._id, "cleanup_pending"))
       const loser = yield* Fiber.join(retaining)
       yield* recordCanonicalTranscript(store, chat._id, messages)
-      const completedCanonical = yield* withGit(inspectCanonical(chat.repository.root)).pipe(Effect.mapError(error))
+      const completedCanonical = yield* withGit(inspectCanonical(chat.repository.root, { newFiles: false })).pipe(
+        Effect.mapError(error),
+      )
       yield* promise(() => store.transitionTurn(turn._id, "complete"))
       yield* promise(() =>
         store.completeTurn({

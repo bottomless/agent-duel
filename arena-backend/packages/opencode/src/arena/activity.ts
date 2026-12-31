@@ -1,6 +1,7 @@
 import { Schema } from "effect"
 import type { ChatDocument, RunDocument, TurnDocument } from "./records"
 import { BattleState } from "./domain"
+import { hostnameForAlias, PORT_ALIASES, route } from "./preview"
 
 export const Run = Schema.Struct({
   id: Schema.String,
@@ -10,6 +11,7 @@ export const Run = Schema.Struct({
   completedAt: Schema.optional(Schema.String),
   needsInput: Schema.Boolean,
   diff: Schema.optional(Schema.Struct({ files: Schema.Int, additions: Schema.Int, deletions: Schema.Int })),
+  previewRoutes: Schema.optional(Schema.Array(Schema.Struct({ hostname: Schema.String, port: Schema.Int }))),
 })
 export const Session = Schema.Struct({
   sessionID: Schema.String,
@@ -43,6 +45,22 @@ export interface Record {
   runs: RunRecord[]
 }
 
+/**
+ * Where a working side's preview names lead, whether or not anything listens there yet. No socket
+ * holds these ports, so once the side ended another program may listen there, and its names may only
+ * lead to a listener found to be its own (`run.services`).
+ */
+function previewRoutes(run: RunRecord) {
+  const preview = run.runState === "pending" ? route(run.worktree) : undefined
+  if (preview?.state !== "active") return {}
+  return {
+    previewRoutes: PORT_ALIASES.map((alias) => ({
+      hostname: hostnameForAlias(preview.hostname, alias),
+      port: preview.portAliases[alias],
+    })),
+  }
+}
+
 export function project(
   record: Record,
   inputRunIDs: ReadonlySet<string>,
@@ -69,6 +87,7 @@ export function project(
       completedAt: run.completedAt?.toISOString(),
       needsInput: inputRunIDs.has(run._id),
       ...(run.diff ? { diff: run.diff } : {}),
+      ...previewRoutes(run),
     })),
   }
 }

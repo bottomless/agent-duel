@@ -38,11 +38,9 @@ export function ComposerInputPresentation({
   onExit,
   inputWrapperRef,
   inputWrapperStyle,
-  inputPointerEvents,
   attachmentSlot,
   showFullscreenButton,
   onEnter,
-  overlay,
 }: {
   fullscreen: boolean;
   /** The sizing the toolbar's stylesheet resolves to; see `resolveControlSizing`. */
@@ -55,11 +53,9 @@ export function ComposerInputPresentation({
   onExit: () => void;
   inputWrapperRef: Ref<View>;
   inputWrapperStyle: ViewProps["style"];
-  inputPointerEvents: ViewProps["pointerEvents"];
   attachmentSlot: ReactNode;
   showFullscreenButton: boolean;
   onEnter: () => void;
-  overlay: ReactNode;
 }) {
   const { t } = useTranslation();
   // A retained tab keeps its fullscreen editor mounted while hidden; the global exit
@@ -109,7 +105,6 @@ export function ComposerInputPresentation({
         <View
           ref={inputWrapperRef}
           style={fullscreen ? styles.fullscreenInputWrapper : inputWrapperStyle}
-          pointerEvents={inputPointerEvents}
         >
           {fullscreen ? null : attachmentSlot}
           <View style={fullscreen ? styles.fullscreenTextSurface : styles.inlineTextSurface}>
@@ -138,7 +133,6 @@ export function ComposerInputPresentation({
           <View style={styles.sendRow}>{send}</View>
         </ComposerFullscreenFooter>
       ) : null}
-      {overlay}
     </View>
   );
 }

@@ -878,6 +878,13 @@ export class VoiceAssistantWebSocketServer {
       openSource: (cwd) => this.agentManager.openArenaActivitySource(cwd),
       logger: this.logger,
       onChange: (activities, removedAgentIds, workspaceIds) => {
+        // A contestant checks its own preview link even while no window shows its chat. These reads
+        // need no window, unlike the snapshots a session registers observed listeners from.
+        this.serviceProxy?.setReservedArenaRoutes(
+          this.arenaActivity
+            .snapshot()
+            .flatMap((activity) => activity.runs.flatMap((run) => run.previewRoutes ?? [])),
+        );
         for (const session of this.listSessions()) {
           session.publishArenaActivity(activities, removedAgentIds, workspaceIds);
         }
@@ -3095,6 +3102,14 @@ export class VoiceAssistantWebSocketServer {
       focusedTerminalId: activity.focusedTerminalId,
       lastActivityAtMs: activity.lastActivityAt.getTime(),
     };
+  }
+
+  /** Whether stopping the daemon now would cut off an agent or a battle. */
+  hasRunningWork(): boolean {
+    const agentWorking = this.agentManager
+      .listAgents()
+      .some((agent) => agent.lifecycle === "running" || agent.lifecycle === "initializing");
+    return agentWorking || this.arenaActivity.hasRunningBattle();
   }
 
   private async listArenaActivityOwners(): Promise<ArenaActivityOwner[]> {

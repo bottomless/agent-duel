@@ -48,7 +48,8 @@ export function waitingSince(
 /**
  * Whether every side's result is recorded whole, so deleting its files loses nothing a vote, a
  * reply or a retry reads. A side stopped before it finalized, or one whose result could not be
- * saved, keeps its files.
+ * saved, keeps its files. So does one whose worktree has what the result does not: a merge a reply
+ * would finish, or files the system refused to read.
  */
 export function resultsRecorded(
   runs: readonly {
@@ -60,6 +61,9 @@ export function resultsRecorded(
     readonly finalCommit?: string
     readonly finalTree?: string
     readonly finalIndexTree?: string
+    readonly unmergedPaths?: readonly string[]
+    readonly openOperation?: string | null
+    readonly leftOutPaths?: readonly string[]
     readonly permanentRef?: string
   }[],
 ) {
@@ -75,6 +79,9 @@ export function resultsRecorded(
         !!run.rawHead &&
         !!run.finalTree &&
         !!run.finalIndexTree &&
+        !run.unmergedPaths?.length &&
+        !run.openOperation &&
+        !run.leftOutPaths?.length &&
         !!run.permanentRef,
     )
   )

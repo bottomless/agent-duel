@@ -15,6 +15,7 @@ import {
   TextInputKeyPressEventData,
   TextInputSelectionChangeEventData,
   type LayoutChangeEvent,
+  type ViewStyle,
 } from "react-native";
 import {
   useState,
@@ -53,9 +54,19 @@ import { ArrowUp, Mic, CornerDownLeft, Plus, Square } from "lucide-react-native"
 import * as Haptics from "expo-haptics";
 import { useDictation } from "@/hooks/use-dictation";
 import { useContainerWidthBelow } from "@/hooks/use-container-width";
-import { CompactComposerToolbarContext } from "@/composer/toolbar-layout";
+import {
+  CompactComposerToolbarContext,
+  ComposerReplyTargetLockedContext,
+} from "@/composer/toolbar-layout";
 import { hasFinePointer } from "@/hooks/pointer-capabilities";
-import { DictationOverlay } from "@/components/dictation-controls";
+import {
+  DictationCancelButton,
+  DictationComposerPanel,
+  DictationDraft,
+  DictationTranscribingStatus,
+  DictationWaveform,
+} from "@/components/dictation-controls";
+import { useReducedMotion } from "react-native-reanimated";
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import { useSessionStore } from "@/stores/session-store";
 import { useToast } from "@/contexts/toast-context";
@@ -108,13 +119,17 @@ import {
 import {
   applyDictationTranscript,
   computeCanStartDictation,
+  isDictationTakeInProgress,
   resolveAlternateSendAction,
-  resolveComposerSurfacePresentation,
   resolveComposerSurfaceText,
+  resolveDictationComposerView,
+  type DictationComposerView,
   resolveMessageInputEnterAction,
   resolveRetainedSelection,
   runAlternateSendAction,
   runDefaultSendAction,
+  runDictationAwareSend,
+  runDictationButtonPress,
   runMessageInputKeyboardAction,
 } from "./state";
 
@@ -182,6 +197,8 @@ export interface MessageInputProps {
   disabled?: boolean;
   /** Content to render on the left side of the composer toolbar (e.g., AgentControls) */
   leftContent?: React.ReactNode;
+  /** The part of the left side that stays while dictating, between the X and the waveform. */
+  dictationLeftContent?: React.ReactNode;
   /** Content to render on the right side before the voice button (e.g., context window meter) */
   beforeVoiceContent?: React.ReactNode;
   /** Primary action to render when the agent is active and the composer has no sendable content. */
@@ -204,6 +221,8 @@ export interface MessageInputProps {
   onSelectionChange?: (selection: { start: number; end: number }) => void;
   onFocusChange?: (focused: boolean) => void;
   onHeightChange?: (height: number) => void;
+  /** True from the start of a take until its transcript lands or it fails. */
+  onDictationInProgressChange?: (inProgress: boolean) => void;
   /** Extra styles merged onto the input wrapper (e.g. elevated background). */
   inputWrapperStyle?: import("react-native").ViewStyle;
   /** Content rendered inside the bordered input surface, above the text input (e.g. attachment pills). */
@@ -464,6 +483,8 @@ interface DesktopKeyPressContext {
   onQueue: ((payload: MessagePayload) => void) | undefined;
   isSubmitDisabled: boolean;
   isSubmitLoading: boolean;
+  /** Null unless dictating: a take in progress owns every key, a failed one only Enter. */
+  dictationView: DictationComposerView | null;
   disabled: boolean;
   handleAlternateSendAction: () => void;
   handleDefaultSendAction: () => void;
@@ -477,7 +498,7 @@ function handleDesktopKeyPressImpl(
 
   const { shiftKey, metaKey, ctrlKey, altKey } = event.nativeEvent;
 
-  if (ctx.onKeyPressCallback) {
+  if (ctx.onKeyPressCallback && !ctx.dictationView?.isInProgress) {
     const handled = ctx.onKeyPressCallback({
       key: event.nativeEvent.key,
       hasModifier: Boolean(shiftKey || metaKey || ctrlKey || altKey),
@@ -500,6 +521,10 @@ function handleDesktopKeyPressImpl(
   });
   if (action === null) return;
 
+  if (ctx.dictationView) {
+    event.preventDefault();
+    return;
+  }
   if (ctx.isSubmitDisabled || ctx.isSubmitLoading || ctx.disabled) return;
   event.preventDefault();
   if (action === "alternate-send") {
@@ -507,6 +532,10 @@ function handleDesktopKeyPressImpl(
     return;
   }
   ctx.handleDefaultSendAction();
+}
+
+function containsFocus(view: View | null): boolean {
+  return isWeb && view instanceof HTMLElement && view.contains(document.activeElement);
 }
 
 function getTextInputNativeElement(current: ComposerTextInputHandle | null): HTMLElement | null {
@@ -519,12 +548,11 @@ interface PasteEffectArgs {
   textarea: HTMLElement | null;
   isConnected: boolean;
   disabled: boolean;
-  isDictating: boolean;
   onPasteFiles: ((files: ClipboardFiles) => void) | undefined;
 }
 
 function usePasteEffect(args: PasteEffectArgs): void {
-  const { textarea, isConnected, disabled, isDictating, onPasteFiles } = args;
+  const { textarea, isConnected, disabled, onPasteFiles } = args;
 
   useEffect(() => {
     if (!isWeb) return;
@@ -532,7 +560,7 @@ function usePasteEffect(args: PasteEffectArgs): void {
     if (!textarea) return;
 
     const handlePaste = (event: ClipboardEvent) => {
-      if (disabled || isDictating) return;
+      if (disabled) return;
 
       const files = collectFilesFromClipboardData(event.clipboardData);
       if (files.images.length === 0 && files.others.length === 0) {
@@ -549,7 +577,7 @@ function usePasteEffect(args: PasteEffectArgs): void {
     return () => {
       textarea.removeEventListener?.("paste", handlePaste);
     };
-  }, [disabled, textarea, isConnected, isDictating, onPasteFiles]);
+  }, [disabled, textarea, isConnected, onPasteFiles]);
 }
 
 function useAutoFocusOnWebEffect(
@@ -583,53 +611,6 @@ function MessageInputAutoFocus({
 }) {
   const { isPaneFocused } = useComposerKeyboardScope();
   useAutoFocusOnWebEffect(textInputRef, enabled && isPaneFocused, autoFocusKey);
-  return null;
-}
-
-function MessageInputOverlay({
-  showDictationOverlay,
-  dictationVolume,
-  dictationDuration,
-  isDictating,
-  isDictationProcessing,
-  dictationStatus,
-  dictationError,
-  onCancelRecording,
-  onAcceptRecording,
-  onAcceptAndSendRecording,
-  onRetryFailedRecording,
-  onDiscardFailedRecording,
-}: {
-  showDictationOverlay: boolean;
-  dictationVolume: number;
-  dictationDuration: number;
-  isDictating: boolean;
-  isDictationProcessing: boolean;
-  dictationStatus: React.ComponentProps<typeof DictationOverlay>["status"];
-  dictationError: string | null;
-  onCancelRecording: () => Promise<void>;
-  onAcceptRecording: () => Promise<void>;
-  onAcceptAndSendRecording: () => Promise<void>;
-  onRetryFailedRecording: () => void;
-  onDiscardFailedRecording: () => void;
-}) {
-  if (showDictationOverlay) {
-    return (
-      <DictationOverlay
-        volume={dictationVolume}
-        duration={dictationDuration}
-        isRecording={isDictating}
-        isProcessing={isDictationProcessing}
-        status={dictationStatus}
-        errorText={dictationStatus === "failed" ? (dictationError ?? undefined) : undefined}
-        onCancel={onCancelRecording}
-        onAccept={onAcceptRecording}
-        onAcceptAndSend={onAcceptAndSendRecording}
-        onRetry={dictationStatus === "failed" ? onRetryFailedRecording : undefined}
-        onDiscard={dictationStatus === "failed" ? onDiscardFailedRecording : undefined}
-      />
-    );
-  }
   return null;
 }
 
@@ -676,6 +657,11 @@ interface ComposerTextSurfaceProps {
   focusHintVisible: boolean;
   focusInputKeys: ShortcutChord | null | undefined;
   focusHintLabel: string;
+  /** Stands in for the input during a take. The input stays mounted under it, with the focus. */
+  dictationDraft: React.ReactNode;
+  /** The input's own height limits, for the dictation draft that stands in for it. */
+  dictationHeightStyle: ViewStyle | undefined;
+  dictationPanel: React.ReactNode;
 }
 
 /**
@@ -711,7 +697,13 @@ function ComposerTextSurface(props: ComposerTextSurfaceProps): React.ReactElemen
     );
   }
   return (
-    <View style={[styles.textInputScrollWrapper, props.fullscreen && styles.fullscreenTextSurface]}>
+    <View
+      style={[
+        styles.textInputScrollWrapper,
+        props.fullscreen && styles.fullscreenTextSurface,
+        props.dictationDraft ? props.dictationHeightStyle : null,
+      ]}
+    >
       {!isWeb && props.compact && !props.fullscreen ? (
         <Text
           accessible={false}
@@ -731,7 +723,11 @@ function ComposerTextSurface(props: ComposerTextSurfaceProps): React.ReactElemen
         accessibilityLabel={props.accessibilityLabel}
         onFocus={props.onFocus}
         onBlur={props.onBlur}
-        style={props.textInputStyle}
+        style={
+          props.dictationDraft
+            ? [props.textInputStyle, styles.textInputUnderDictation]
+            : props.textInputStyle
+        }
         multiline
         scrollEnabled={props.scrollEnabled}
         editable={props.editable}
@@ -746,7 +742,62 @@ function ComposerTextSurface(props: ComposerTextSurfaceProps): React.ReactElemen
         focusInputKeys={props.focusInputKeys}
         label={props.focusHintLabel}
       />
+      {props.dictationDraft}
+      {props.dictationPanel}
     </View>
+  );
+}
+
+/**
+ * What the toolbar's left side shows during a take: the X where the plus was, then the waveform.
+ * A control that stays keeps its place, and the waveform shortens to a meter beside the mic.
+ * While the take is transcribed the row says so, which leaves the text its size.
+ */
+function DictationToolbarControls({
+  view,
+  volume,
+  iconSize,
+  onCancel,
+  children,
+}: {
+  view: DictationComposerView;
+  volume: number;
+  iconSize: number;
+  onCancel: () => void;
+  children: React.ReactNode;
+}) {
+  const reducedMotion = useReducedMotion();
+  const { canCancel } = view;
+  const cancelButtonStyle = useCallback(
+    ({ hovered, pressed }: { hovered?: boolean; pressed?: boolean }) => [
+      styles.dictationButton,
+      Boolean(hovered || pressed) && styles.iconButtonHovered,
+      !canCancel && styles.buttonDisabled,
+    ],
+    [canCancel],
+  );
+  return (
+    <>
+      <DictationCancelButton
+        onPress={onCancel}
+        disabled={!canCancel}
+        style={cancelButtonStyle}
+        iconSize={iconSize}
+      />
+      <ComposerReplyTargetLockedContext.Provider value={!view.canConfirm}>
+        {children}
+      </ComposerReplyTargetLockedContext.Provider>
+      {view.phase === "processing" ? (
+        <DictationTranscribingStatus />
+      ) : (
+        <DictationWaveform
+          volume={volume}
+          live={view.phase === "recording"}
+          reducedMotion={reducedMotion}
+          compact={children != null}
+        />
+      )}
+    </>
   );
 }
 
@@ -754,6 +805,7 @@ function DictationButtonTooltip({
   visible,
   onDictationPress,
   isDictationStartEnabled,
+  isDictating,
   dictationButtonAccessibilityLabel,
   dictationButtonStyle,
   renderDictationButtonIcon,
@@ -763,6 +815,7 @@ function DictationButtonTooltip({
   visible: boolean;
   onDictationPress: () => void;
   isDictationStartEnabled: boolean;
+  isDictating: boolean;
   dictationButtonAccessibilityLabel: string;
   dictationButtonStyle: React.ComponentProps<typeof TooltipTrigger>["style"];
   renderDictationButtonIcon: (input: { hovered?: boolean }) => React.ReactElement;
@@ -776,6 +829,7 @@ function DictationButtonTooltip({
         onPress={onDictationPress}
         disabled={!isDictationStartEnabled}
         accessibilityRole="button"
+        accessibilityState={isDictating ? DICTATING_STATE : IDLE_STATE}
         accessibilityLabel={dictationButtonAccessibilityLabel}
         style={dictationButtonStyle}
       >
@@ -854,6 +908,11 @@ function SendButtonTooltip({
 
 type PrimaryActionKind = "send" | "active" | "none";
 
+const DICTATING_STATE = { selected: true };
+const IDLE_STATE = { selected: false };
+const NO_SUBMIT_ACTIONS: readonly ComposerSubmitAction[] = [];
+const noop = () => {};
+
 function hasSendableComposerContent(input: {
   hasText: boolean;
   attachments: readonly ComposerAttachment[];
@@ -875,6 +934,41 @@ function resolvePrimaryActionKind(input: {
   if (input.isAgentRunning && input.hasActiveAction) return "active";
   if (input.isSubmitLoading) return "send";
   return "none";
+}
+
+/**
+ * While dictating, Send inserts the transcript and sends it, even from an empty draft;
+ * it waits while the take is processing or failed.
+ */
+function resolvePresentedSend(input: {
+  dictationView: DictationComposerView | null;
+  isSendBlocked: boolean;
+  sendStandsIn: boolean;
+  primaryActionKind: PrimaryActionKind;
+  disabled: boolean;
+  isSendButtonDisabled: boolean;
+  hasText: boolean;
+  attachments: ComposerAttachment[];
+  hasExternalContent: boolean;
+  allowEmpty: boolean;
+}): { kind: PrimaryActionKind; disabled: boolean } {
+  if (input.dictationView) {
+    return {
+      kind: "send",
+      disabled: input.isSendBlocked || !input.dictationView.canConfirm,
+    };
+  }
+  return {
+    kind: input.sendStandsIn ? "send" : input.primaryActionKind,
+    disabled: resolvePresentationSendDisabled({
+      standsIn: input.sendStandsIn,
+      disabled: input.isSendButtonDisabled,
+      hasText: input.hasText,
+      attachments: input.attachments,
+      hasExternalContent: input.hasExternalContent,
+      allowEmpty: input.allowEmpty,
+    }),
+  };
 }
 
 function PrimaryAction({
@@ -988,20 +1082,6 @@ async function startDictationIfAvailableImpl(ctx: StartDictationContext): Promis
   await ctx.startDictation();
 }
 
-interface DictationPressContext {
-  isDictating: boolean;
-  cancelDictation: () => Promise<void> | void;
-  startDictationIfAvailable: () => Promise<void>;
-}
-
-async function handleDictationPressImpl(ctx: DictationPressContext): Promise<void> {
-  if (ctx.isDictating) {
-    await ctx.cancelDictation();
-    return;
-  }
-  await ctx.startDictationIfAvailable();
-}
-
 interface SendMessageContext {
   value: string;
   attachments: ComposerAttachment[];
@@ -1057,14 +1137,6 @@ function queueMessageImpl(ctx: QueueMessageContext): void {
   ctx.onQueue({ text: trimmed, attachments: ctx.attachments, cwd: ctx.cwd });
   ctx.replaceText("");
   ctx.onMinimizeHeight();
-}
-
-function computeShouldShowDictationOverlay(
-  isDictating: boolean,
-  isDictationProcessing: boolean,
-  dictationStatus: string,
-): boolean {
-  return isDictating || isDictationProcessing || dictationStatus === "failed";
 }
 
 function computeIsDictationStartEnabled(
@@ -1157,6 +1229,7 @@ interface ResolvedMessageInputProps {
   autoFocusKey: string | undefined;
   disabled: boolean;
   leftContent: React.ReactNode;
+  dictationLeftContent: React.ReactNode;
   beforeVoiceContent: React.ReactNode;
   activeActionContent: React.ReactNode;
   voiceServerId: string | undefined;
@@ -1169,6 +1242,7 @@ interface ResolvedMessageInputProps {
   onSelectionChangeCallback: ((selection: { start: number; end: number }) => void) | undefined;
   onFocusChange: ((focused: boolean) => void) | undefined;
   onHeightChange: ((height: number) => void) | undefined;
+  onDictationInProgressChange: ((inProgress: boolean) => void) | undefined;
   inputWrapperStyle: import("react-native").ViewStyle | undefined;
   attachmentSlot: React.ReactNode;
   inputMode: ComposerInputMode;
@@ -1205,6 +1279,7 @@ function resolveMessageInputProps(props: MessageInputProps): ResolvedMessageInpu
     autoFocusKey: props.autoFocusKey,
     disabled: props.disabled ?? false,
     leftContent: props.leftContent,
+    dictationLeftContent: props.dictationLeftContent,
     beforeVoiceContent: props.beforeVoiceContent,
     activeActionContent: props.activeActionContent,
     voiceServerId: props.voiceServerId,
@@ -1217,6 +1292,7 @@ function resolveMessageInputProps(props: MessageInputProps): ResolvedMessageInpu
     onSelectionChangeCallback: props.onSelectionChange,
     onFocusChange: props.onFocusChange,
     onHeightChange: props.onHeightChange,
+    onDictationInProgressChange: props.onDictationInProgressChange,
     inputWrapperStyle: props.inputWrapperStyle,
     attachmentSlot: props.attachmentSlot,
     inputMode: props.inputMode ?? "chat",
@@ -1248,10 +1324,10 @@ function resolvePresentationSendDisabled(input: {
 function shouldShowFullscreenControl(
   compact: boolean,
   readOnly: boolean,
-  overlayVisible: boolean,
+  dictating: boolean,
   renderedLines: number,
 ) {
-  return compact && !readOnly && !overlayVisible && renderedLines > 2;
+  return compact && !readOnly && !dictating && renderedLines > 2;
 }
 
 export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
@@ -1281,6 +1357,7 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
       autoFocusKey,
       disabled,
       leftContent,
+      dictationLeftContent,
       beforeVoiceContent,
       activeActionContent,
       voiceServerId,
@@ -1293,6 +1370,7 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
       onSelectionChangeCallback,
       onFocusChange,
       onHeightChange,
+      onDictationInProgressChange,
       inputWrapperStyle,
       attachmentSlot,
       inputMode,
@@ -1328,6 +1406,7 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
     const hasLiveTextRef = useRef(initialHasLiveText);
     const rootRef = useRef<View | null>(null);
     const inputWrapperRef = useRef<View | null>(null);
+    const leftControlsRef = useRef<View | null>(null);
     const textInputRef = useRef<ComposerTextInputHandle | null>(null);
     const isInputFocusedRef = useRef(false);
     const focusIntentRef = useRef(false);
@@ -1473,6 +1552,8 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
         runMessageInputKeyboardAction(action, {
           focusInput: () => textInputRef.current?.focus(),
           isDictationRecording: isDictationActive,
+          isDictationControlFocused: () => containsFocus(leftControlsRef.current),
+          isSendBlocked: () => isSendBlockedRef.current,
           markTranscriptForSend: () => {
             sendAfterTranscriptRef.current = true;
           },
@@ -1483,6 +1564,11 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
       getNativeElement: () => (isWeb ? getTextInputNativeElement(textInputRef.current) : null),
     }));
     const sendAfterTranscriptRef = useRef(false);
+    // A dictated send is held back by whatever holds a typed one, such as an upload.
+    const isSendBlocked = disabled || isSubmitDisabled || isSubmitLoading;
+    const isSendBlockedRef = useRef(isSendBlocked);
+    isSendBlockedRef.current = isSendBlocked;
+    const dictationViewRef = useRef<DictationComposerView | null>(null);
     const serverInfo = useSessionStore(
       useCallback(
         (state) => {
@@ -1535,6 +1621,7 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
           attachments,
           cwd,
           autoSend,
+          isSendBlocked: isSendBlockedRef.current,
         });
       },
       [replaceText, onSubmit, onQueue, attachments, cwd, isAgentRunning, defaultSendBehavior],
@@ -1576,9 +1663,8 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
       isRecording: isDictating,
       isRecordingActive: isDictationActive,
       isProcessing: isDictationProcessing,
-      partialTranscript: _dictationPartialTranscript,
+      partialTranscript: dictationPartialTranscript,
       volume: dictationVolume,
-      duration: dictationDuration,
       error: dictationError,
       status: dictationStatus,
       startDictation,
@@ -1592,15 +1678,27 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
       onError: handleDictationError,
       canStart: canStartDictation,
       canConfirm: canConfirmDictation,
-      enableDuration: true,
     });
 
-    const showDictationOverlay = computeShouldShowDictationOverlay(
-      isDictating,
-      isDictationProcessing,
-      dictationStatus,
+    const dictationView = useMemo(
+      () =>
+        resolveDictationComposerView({
+          isRecording: isDictating,
+          isProcessing: isDictationProcessing,
+          status: dictationStatus,
+          partialTranscript: dictationPartialTranscript,
+        }),
+      [isDictating, isDictationProcessing, dictationStatus, dictationPartialTranscript],
     );
-    const surfacePresentation = resolveComposerSurfacePresentation(showDictationOverlay);
+    const isDictationVisible = dictationView !== null;
+    dictationViewRef.current = dictationView;
+    // Nothing may change the draft or its attachments until the transcript has joined it.
+    const isDictationInProgress = isDictationTakeInProgress(dictationView);
+    useEffect(() => {
+      if (!isDictationInProgress) return;
+      onDictationInProgressChange?.(true);
+      return () => onDictationInProgressChange?.(false);
+    }, [isDictationInProgress, onDictationInProgressChange]);
 
     useEffect(() => {
       if (isDictating || isDictationProcessing) {
@@ -1621,20 +1719,6 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
       [canStartDictation, dictationUnavailableMessage, startDictation, toast, exitFullscreen],
     );
 
-    const handleDictationPress = useCallback(
-      () =>
-        handleDictationPressImpl({
-          isDictating,
-          cancelDictation,
-          startDictationIfAvailable,
-        }),
-      [cancelDictation, isDictating, startDictationIfAvailable],
-    );
-
-    const handleCancelRecording = useCallback(async () => {
-      await cancelDictation();
-    }, [cancelDictation]);
-
     const handleAcceptRecording = useCallback(async () => {
       sendAfterTranscriptRef.current = false;
       await confirmDictation();
@@ -1645,13 +1729,29 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
       await confirmDictation();
     }, [confirmDictation]);
 
+    const handleCancelRecording = useCallback(() => {
+      sendAfterTranscriptRef.current = false;
+      void cancelDictation();
+    }, [cancelDictation]);
+
     const handleRetryFailedRecording = useCallback(() => {
       void retryFailedDictation();
     }, [retryFailedDictation]);
 
     const handleDiscardFailedRecording = useCallback(() => {
+      sendAfterTranscriptRef.current = false;
       discardFailedDictation();
     }, [discardFailedDictation]);
+
+    const handleDictationPress = useCallback(
+      () =>
+        runDictationButtonPress({
+          view: dictationView,
+          start: startDictationIfAvailable,
+          insert: handleAcceptRecording,
+        }),
+      [dictationView, handleAcceptRecording, startDictationIfAvailable],
+    );
 
     const minimizeInputHeight = useCallback(() => {
       resetComposerHeight?.();
@@ -1788,8 +1888,7 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
     usePasteEffect({
       textarea: webTextArea,
       isConnected,
-      disabled,
-      isDictating,
+      disabled: disabled || isDictationInProgress,
       onPasteFiles,
     });
 
@@ -1822,6 +1921,7 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
           onQueue,
           isSubmitDisabled,
           isSubmitLoading,
+          dictationView: dictationViewRef.current,
           disabled,
           handleAlternateSendAction,
           handleDefaultSendAction,
@@ -1934,14 +2034,19 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
       [isConnected, disabled],
     );
 
+    // A running take can always be stopped, even once the composer no longer accepts a new one.
+    // Processing and a failed take are not handled by the mic.
+    const isDictationMicEnabled = dictationView
+      ? dictationView.canConfirm
+      : isDictationStartEnabled;
     const dictationButtonStyle = useCallback(
       ({ hovered, pressed }: { hovered?: boolean; pressed?: boolean }) => [
         styles.dictationButton,
         Boolean(hovered || pressed) && !isDictating && styles.iconButtonHovered,
         Boolean(pressed) && isDictating && styles.discPressed,
-        !isDictationStartEnabled && styles.buttonDisabled,
+        !isDictationMicEnabled && styles.buttonDisabled,
       ],
-      [isDictating, isDictationStartEnabled],
+      [isDictating, isDictationMicEnabled],
     );
 
     const inputWrapperCombinedStyle = useMemo(
@@ -1950,9 +2055,8 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
         Platform.OS !== "ios" && isCompact && !isFullscreen && styles.inputWrapperCompact,
         readOnly && styles.inputWrapperReadOnly,
         inputWrapperStyle,
-        { opacity: surfacePresentation.input.opacity },
       ],
-      [inputWrapperStyle, isCompact, isFullscreen, readOnly, surfacePresentation.input.opacity],
+      [inputWrapperStyle, isCompact, isFullscreen, readOnly],
     );
     // `withUnistyles` maps this component's `style` into a `.hash > *` child
     // rule, which ties on specificity with react-native-web's own
@@ -1978,10 +2082,13 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
     // With nothing to send, a disabled Send holds the trailing disc so the row does not shift
     // when typing starts.
     const sendStandsIn = isFullscreen || primaryActionKind === "none";
-    const presentedActionKind: PrimaryActionKind = sendStandsIn ? "send" : primaryActionKind;
-    const isPresentedSendDisabled = resolvePresentationSendDisabled({
-      standsIn: sendStandsIn,
-      disabled: isSendButtonDisabled,
+    const { kind: presentedActionKind, disabled: isPresentedSendDisabled } = resolvePresentedSend({
+      dictationView,
+      isSendBlocked,
+      sendStandsIn,
+      primaryActionKind,
+      disabled,
+      isSendButtonDisabled,
       hasText: hasLiveText,
       attachments,
       hasExternalContent,
@@ -1995,11 +2102,6 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
       ],
       [isPresentedSendDisabled],
     );
-    const overlayContainerStyle = useMemo(
-      () => [styles.overlayContainer, { opacity: surfacePresentation.overlay.opacity }],
-      [surfacePresentation.overlay.opacity],
-    );
-
     const renderAttachButtonIcon = useCallback(
       ({ hovered }: { hovered?: boolean }) => (
         <AttachButtonIcon
@@ -2023,23 +2125,36 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
       [isDictating, toolbarGlyph, discGlyphSize],
     );
 
+    const isDictationSend = dictationView !== null;
+    const handleDictationAwareSend = useCallback(
+      () =>
+        runDictationAwareSend({
+          view: dictationView,
+          isSendBlocked,
+          insertAndSend: handleAcceptAndSendRecording,
+          send: handleDefaultSendAction,
+        }),
+      [dictationView, isSendBlocked, handleAcceptAndSendRecording, handleDefaultSendAction],
+    );
+    const handleDictationAwareLongPress = isDictationSend ? noop : handleLongPressSend;
+    const dictationSendLabel = t("message.dictation.insertAndSend");
     const sendButton = useMemo(
       () => (
         <PrimaryAction
           kind={presentedActionKind}
           activeActionContent={activeActionContent}
-          submitActions={submitActions}
+          submitActions={isDictationSend ? NO_SUBMIT_ACTIONS : submitActions}
           onSubmitAction={handleSubmitAction}
           shouldShow
-          canPressLoadingButton={canPressLoadingButton}
+          canPressLoadingButton={canPressLoadingButton && !isDictationSend}
           onSubmitLoadingPress={onSubmitLoadingPress}
-          onDefaultSendAction={handleDefaultSendAction}
-          onLongPressSend={handleLongPressSend}
+          onDefaultSendAction={handleDictationAwareSend}
+          onLongPressSend={handleDictationAwareLongPress}
           isSendButtonDisabled={isPresentedSendDisabled}
-          submitAccessibilityLabel={submitAccessibilityLabel}
-          submitAccessibilityHint={submitAccessibilityHint}
+          submitAccessibilityLabel={isDictationSend ? dictationSendLabel : submitAccessibilityLabel}
+          submitAccessibilityHint={isDictationSend ? undefined : submitAccessibilityHint}
           sendButtonCombinedStyle={sendButtonCombinedStyle}
-          isSubmitLoading={isSubmitLoading}
+          isSubmitLoading={isSubmitLoading && !isDictationSend}
           submitIcon={submitIcon}
           submitLabel={visibleSubmitLabel}
           submitButtonTestID={submitButtonTestID}
@@ -2052,11 +2167,13 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
         presentedActionKind,
         activeActionContent,
         submitActions,
+        isDictationSend,
+        dictationSendLabel,
         handleSubmitAction,
         canPressLoadingButton,
         onSubmitLoadingPress,
-        handleDefaultSendAction,
-        handleLongPressSend,
+        handleDictationAwareSend,
+        handleDictationAwareLongPress,
         isPresentedSendDisabled,
         submitAccessibilityLabel,
         submitAccessibilityHint,
@@ -2069,6 +2186,51 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
         sendShortcut,
         sendTooltipLabel,
       ],
+    );
+    const dictationPanel = useMemo(
+      () =>
+        dictationView ? (
+          <DictationComposerPanel
+            view={dictationView}
+            errorText={dictationError ?? undefined}
+            onRetry={handleRetryFailedRecording}
+            onDiscard={handleDiscardFailedRecording}
+          />
+        ) : null,
+      [dictationView, dictationError, handleRetryFailedRecording, handleDiscardFailedRecording],
+    );
+    const dictationTextStyle = useMemo(
+      () => [
+        styles.textInput,
+        mode.isMonospace && styles.textInputMonospace,
+        isCompact && styles.compactTextInput,
+      ],
+      [mode.isMonospace, isCompact],
+    );
+    const dictationHeightStyle = useMemo(
+      () =>
+        isFullscreen
+          ? undefined
+          : {
+              minHeight: composerHeightStyle.height ?? MIN_INPUT_HEIGHT,
+              maxHeight: maxInputHeight,
+            },
+      [isFullscreen, composerHeightStyle.height, maxInputHeight],
+    );
+    const dictationDraft = useMemo(
+      () =>
+        dictationView?.isInProgress ? (
+          <DictationDraft
+            draft={resolveComposerSurfaceText(
+              valueRef.current,
+              textReplacement,
+              appliedTextReplacementKeyRef.current,
+            )}
+            view={dictationView}
+            textStyle={dictationTextStyle}
+          />
+        ) : null,
+      [dictationView, dictationTextStyle, textReplacement],
     );
     const textSurface = useMemo(
       () => (
@@ -2093,7 +2255,7 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
             onChangeText={handleInputChange}
             onFocus={handleInputFocus}
             onBlur={handleInputBlur}
-            editable={!isDictating && !disabled}
+            editable={!isDictationInProgress && !disabled}
             scrollEnabled={isComposerScrollEnabled}
             autoFocus={false}
             onKeyPress={shouldHandleWebKeyPress ? handleDesktopKeyPress : undefined}
@@ -2103,11 +2265,16 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
             fullscreen={isFullscreen}
             compact={isCompact}
             onRenderedLinesChange={setRenderedLines}
-            focusHintVisible={!isFullscreen && isWeb && !isInputFocused && !hasLiveText}
+            focusHintVisible={
+              !isFullscreen && isWeb && !isInputFocused && !hasLiveText && !isDictationInProgress
+            }
             focusInputKeys={focusInputKeys}
             focusHintLabel={t("composer.input.focusHint", {
               shortcut: focusInputKeys ? formatShortcut(focusInputKeys[0], getShortcutOs()) : "",
             })}
+            dictationDraft={dictationDraft}
+            dictationHeightStyle={dictationHeightStyle}
+            dictationPanel={dictationPanel}
           />
         </RenderProfile>
       ),
@@ -2123,7 +2290,10 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
         handleInputChange,
         handleInputFocus,
         handleInputBlur,
-        isDictating,
+        isDictationInProgress,
+        dictationDraft,
+        dictationHeightStyle,
+        dictationPanel,
         disabled,
         isComposerScrollEnabled,
         shouldHandleWebKeyPress,
@@ -2158,29 +2328,43 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
     const toolbar = useMemo(
       () => (
         <View style={buttonRowStyle} onLayout={measureToolbar}>
-          {/* Toolbar left: attachment button + agent controls */}
-          <View style={styles.leftButtonGroup}>
-            <AttachmentDropdown
-              visible={mode.showAttachments}
-              isConnected={isConnected}
-              disabled={disabled}
-              attachButtonStyle={attachButtonStyle}
-              renderAttachButtonIcon={renderAttachButtonIcon}
-              attachmentMenuItems={attachmentMenuItems}
-              addAttachmentLabel={t("composer.input.addAttachment")}
-            />
+          {/* Toolbar left: attachment button + agent controls, or X + waveform while dictating */}
+          <View ref={leftControlsRef} style={styles.leftButtonGroup}>
             <CompactComposerToolbarContext.Provider value={compactToolbar}>
-              {leftContent}
+              {dictationView?.isInProgress ? (
+                <DictationToolbarControls
+                  view={dictationView}
+                  volume={dictationVolume}
+                  iconSize={toolbarGlyph.size}
+                  onCancel={handleCancelRecording}
+                >
+                  {dictationLeftContent}
+                </DictationToolbarControls>
+              ) : (
+                <>
+                  <AttachmentDropdown
+                    visible={mode.showAttachments}
+                    isConnected={isConnected}
+                    disabled={disabled}
+                    attachButtonStyle={attachButtonStyle}
+                    renderAttachButtonIcon={renderAttachButtonIcon}
+                    attachmentMenuItems={attachmentMenuItems}
+                    addAttachmentLabel={t("composer.input.addAttachment")}
+                  />
+                  {leftContent}
+                </>
+              )}
             </CompactComposerToolbarContext.Provider>
           </View>
 
           {/* Right: dictation, then the trailing action (send or stop) */}
           <View style={styles.rightButtonGroup}>
-            {beforeVoiceContent}
+            {dictationView?.isInProgress ? null : beforeVoiceContent}
             <DictationButtonTooltip
               visible={mode.showVoice}
               onDictationPress={handleDictationPress}
-              isDictationStartEnabled={isDictationStartEnabled}
+              isDictationStartEnabled={isDictationMicEnabled}
+              isDictating={isDictating}
               dictationButtonAccessibilityLabel={dictationButtonAccessibilityLabel}
               dictationButtonStyle={dictationButtonStyle}
               renderDictationButtonIcon={renderDictationButtonIcon}
@@ -2203,55 +2387,22 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
         measureToolbar,
         compactToolbar,
         leftContent,
+        dictationLeftContent,
         beforeVoiceContent,
+        dictationView,
+        dictationVolume,
+        handleCancelRecording,
+        toolbarGlyph.size,
         mode.showVoice,
         handleDictationPress,
-        isDictationStartEnabled,
+        isDictationMicEnabled,
+        isDictating,
         dictationButtonAccessibilityLabel,
         dictationButtonStyle,
         renderDictationButtonIcon,
         dictationTooltipText,
         dictationToggleKeys,
         sendButton,
-      ],
-    );
-    const voiceOverlay = useMemo(
-      () => (
-        <View
-          style={overlayContainerStyle}
-          pointerEvents={surfacePresentation.overlay.pointerEvents}
-        >
-          <MessageInputOverlay
-            showDictationOverlay={showDictationOverlay}
-            dictationVolume={dictationVolume}
-            dictationDuration={dictationDuration}
-            isDictating={isDictating}
-            isDictationProcessing={isDictationProcessing}
-            dictationStatus={dictationStatus}
-            dictationError={dictationError}
-            onCancelRecording={handleCancelRecording}
-            onAcceptRecording={handleAcceptRecording}
-            onAcceptAndSendRecording={handleAcceptAndSendRecording}
-            onRetryFailedRecording={handleRetryFailedRecording}
-            onDiscardFailedRecording={handleDiscardFailedRecording}
-          />
-        </View>
-      ),
-      [
-        overlayContainerStyle,
-        surfacePresentation.overlay.pointerEvents,
-        showDictationOverlay,
-        dictationVolume,
-        dictationDuration,
-        isDictating,
-        isDictationProcessing,
-        dictationStatus,
-        dictationError,
-        handleCancelRecording,
-        handleAcceptRecording,
-        handleAcceptAndSendRecording,
-        handleRetryFailedRecording,
-        handleDiscardFailedRecording,
       ],
     );
     return (
@@ -2281,16 +2432,14 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
           onExit={exitFullscreen}
           inputWrapperRef={inputWrapperRef}
           inputWrapperStyle={inputWrapperCombinedStyle}
-          inputPointerEvents={surfacePresentation.input.pointerEvents}
           attachmentSlot={attachmentSlot}
           showFullscreenButton={shouldShowFullscreenControl(
             isCompact,
             readOnly,
-            showDictationOverlay,
+            isDictationVisible,
             renderedLines,
           )}
           onEnter={enterFullscreen}
-          overlay={voiceOverlay}
         />
       </View>
     );
@@ -2386,6 +2535,12 @@ const styles = StyleSheet.create((theme: Theme) => ({
   },
   textInputMonospace: {
     fontFamily: theme.fontFamily.mono,
+  },
+  textInputUnderDictation: {
+    position: "absolute",
+    top: 0,
+    left: 0,
+    opacity: 0,
   },
   readOnlyText: {
     minHeight: MIN_INPUT_HEIGHT,
@@ -2502,18 +2657,6 @@ const styles = StyleSheet.create((theme: Theme) => ({
   },
   buttonDisabled: {
     opacity: 0.5,
-  },
-  overlayContainer: {
-    position: "absolute",
-    display: "flex",
-    alignItems: "center",
-    justifyContent: "center",
-    top: 0,
-    left: 0,
-    width: "100%",
-    height: "100%",
-    right: 0,
-    bottom: 0,
   },
 })) as unknown as Record<string, object>;
 

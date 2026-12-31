@@ -1025,6 +1025,9 @@ export async function createPaseoDaemon(
       hostname: getHostName(),
       version: daemonVersion,
       listen: formatListenTarget(boundListenTarget ?? listenTarget),
+      // The desktop reads this before it has a signed-in session, to decide whether an update may
+      // stop this daemon.
+      working: wsServer?.hasRunningWork() ?? true,
     });
   });
 

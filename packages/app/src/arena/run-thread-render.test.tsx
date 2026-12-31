@@ -322,6 +322,16 @@ const OUTPUT_LIMIT_RUN: ArenaRun = {
 const TRIMMED_RUN: ArenaRun = { ...OUTPUT_LIMIT_RUN, activityOmitted: 12 };
 const BLOCKED_RUN: ArenaRun = { ...TRIMMED_RUN, blockedPublishing: "both" };
 
+const OPEN_MERGE_RUN = {
+  ...OUTPUT_LIMIT_RUN,
+  unmergedPaths: ["a.txt", "b.txt"],
+} satisfies ArenaRun;
+
+const LARGE_OPEN_MERGE_RUN = {
+  ...OUTPUT_LIMIT_RUN,
+  unmergedPaths: ["a.txt", "b.txt", "c.txt", "d.txt", "e.txt"],
+} satisfies ArenaRun;
+
 describe("ArenaRunThread", () => {
   it("renders the Arena publishing notice separately from the agent's answer", () => {
     const view = render(<ArenaRunThread run={BLOCKED_RUN} />);
@@ -347,6 +357,22 @@ describe("ArenaRunThread", () => {
 
     const whole = render(<ArenaRunThread run={OUTPUT_LIMIT_RUN} />);
     expect(whole.queryByTestId("arena-run-activity-omitted")).toBeNull();
+  });
+
+  it("names the files in conflict when the agent left a merge open", () => {
+    const says = "This agent left a merge open. Files with unresolved conflicts: ";
+    const few = render(<ArenaRunThread run={OPEN_MERGE_RUN} />);
+    expect(few.getByTestId("arena-run-unmerged").textContent).toBe(`${says}a.txt, b.txt`);
+    few.unmount();
+
+    const many = render(<ArenaRunThread run={LARGE_OPEN_MERGE_RUN} />);
+    expect(many.getByTestId("arena-run-unmerged").textContent).toBe(
+      `${says}a.txt, b.txt, c.txt (+2)`,
+    );
+    many.unmount();
+
+    const none = render(<ArenaRunThread run={OUTPUT_LIMIT_RUN} />);
+    expect(none.queryByTestId("arena-run-unmerged")).toBeNull();
   });
 
   it("shows output-limit exhaustion while retaining partial text", () => {

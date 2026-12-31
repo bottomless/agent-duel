@@ -96,6 +96,45 @@ describe("Arena preview route ownership", () => {
     expect(proxy.findRoute("explicit.localhost")?.port).toBe(4402);
   });
 
+  test("leads a reserved name to its own port only while no listener is reported", () => {
+    const { proxy, manager } = managerAndProxy();
+    const hostname = "turn1-a--abcd.localhost";
+    const report = (port?: number) =>
+      manager.sync({
+        runs: [
+          {
+            ...baseRun,
+            runState: "pending",
+            services: port
+              ? [
+                  {
+                    command: "npm run dev",
+                    relativeCwd: ".",
+                    listeners: [{ port, alias: "PASEO_PORT" }],
+                    proxyRoutes: [{ hostname, port, active: true }],
+                  },
+                ]
+              : [],
+          },
+        ],
+      });
+
+    proxy.setReservedArenaRoutes([{ hostname, port: 4311 }]);
+    report();
+    expect(proxy.findRoute(hostname)?.port).toBe(4311);
+    // Nothing may listen there yet: it is no live preview and has no health to check.
+    expect(liveArenaPreviewRoutes(proxy, "run-a")).toEqual([]);
+    expect(proxy.getHealthCheckTargets()).toEqual([]);
+
+    report(3000);
+    expect(proxy.findRoute(hostname)?.port).toBe(3000);
+    report();
+    expect(proxy.findRoute(hostname)?.port).toBe(4311);
+
+    proxy.setReservedArenaRoutes([]);
+    expect(proxy.classifyHost(hostname)).toEqual({ type: "known-service-miss" });
+  });
+
   test("removes every owned route when Arena reports ownership ended", () => {
     const { proxy, manager } = managerAndProxy();
     const active = {

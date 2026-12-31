@@ -106,6 +106,7 @@ import { listenToDesktopEvent } from "@/desktop/electron/events";
 import { updateDesktopWindowChrome } from "@/desktop/electron/window";
 import { getDesktopHost } from "@/desktop/host";
 import { loadDesktopSettings } from "@/desktop/settings/desktop-settings";
+import { LaunchUpdateGate } from "@/desktop/updates/launch-update-gate";
 import { RosettaCalloutSource } from "@/desktop/updates/rosetta-callout-source";
 import { UpdateCalloutSource } from "@/desktop/updates/update-callout-source";
 import { useActiveWorktreeNewAction } from "@/hooks/use-active-worktree-new-action";
@@ -943,17 +944,25 @@ function RootProviders({ children }: { children: ReactNode }) {
   );
 }
 
+function RuntimeApp() {
+  return (
+    <RuntimeProviders>
+      <AccountGate>
+        <AppShell />
+      </AccountGate>
+    </RuntimeProviders>
+  );
+}
+
 function RootAppTree() {
   return (
     <GestureHandlerRootView style={flexStyle}>
       <View style={layoutStyles.surfaceFill}>
         <LucideProvider strokeWidth={ICON_STROKE_WIDTH}>
           <RootProviders>
-            <RuntimeProviders>
-              <AccountGate>
-                <AppShell />
-              </AccountGate>
-            </RuntimeProviders>
+            <LaunchUpdateGate>
+              <RuntimeApp />
+            </LaunchUpdateGate>
           </RootProviders>
         </LucideProvider>
       </View>

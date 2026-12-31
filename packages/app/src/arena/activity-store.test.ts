@@ -1,9 +1,12 @@
 import { describe, expect, it, vi } from "vitest";
-import { arenaActivityStatus, type ArenaActivity } from "@getpaseo/protocol/arena/activity";
+import {
+  arenaActivityStatus,
+  isArenaActivityInterruptible,
+  type ArenaActivity,
+} from "@getpaseo/protocol/arena/activity";
 import {
   arenaDockBadgeEntries,
   createArenaDockBadgeSelector,
-  isArenaActivityInterruptible,
   useArenaActivityStore,
 } from "./activity-store";
 

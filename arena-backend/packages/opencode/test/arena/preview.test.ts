@@ -1,10 +1,12 @@
 import { afterEach, describe, expect, test } from "bun:test"
 import { createServer } from "net"
+import { ArenaActivity } from "@/arena/activity"
 import {
   allocatePortBank,
   allocatePreview,
   clearForTest,
   deactivate,
+  endOwnership,
   environment,
   hostname,
   observe,
@@ -153,6 +155,36 @@ describe("ArenaPreview", () => {
     expect(
       await allocatePortBank({ allocator: async () => [43141, 43142, 43143] }),
     ).toEqual({ PASEO_PORT: 43141, PASEO_PORT2: 43142, PASEO_PORT3: 43143 })
+  })
+
+  test("reports the names of a side only while it works and its directory owns them", async () => {
+    const directory = "/worktrees/generation-1-a"
+    const reported = (runState: "pending" | "complete") =>
+      ArenaActivity.project(
+        {
+          sessionID: "session",
+          chat: {} as ArenaActivity.ChatRecord,
+          turn: null,
+          runs: [{ _id: "run-a", side: "a", runState, worktree: directory } as ArenaActivity.RunRecord],
+        },
+        new Set(),
+      ).runs[0]!.previewRoutes
+    expect(reported("pending")).toBeUndefined()
+
+    register(directory, {
+      hostname: "turn1-a.test",
+      port: 46001,
+      portAliases: { PASEO_PORT: 46001, PASEO_PORT2: 46002, PASEO_PORT3: 46003 },
+    })
+    expect(reported("pending")).toEqual([
+      { hostname: "turn1-a.test", port: 46001 },
+      { hostname: "port2--turn1-a.test", port: 46002 },
+      { hostname: "port3--turn1-a.test", port: 46003 },
+    ])
+    expect(reported("complete")).toBeUndefined()
+
+    await endOwnership(directory)
+    expect(reported("pending")).toBeUndefined()
   })
 
   test("records aliases for known listeners and preserves literal ports", () => {

@@ -3,12 +3,11 @@ import { useShallow } from "zustand/react/shallow";
 import { useAggregatedAgents } from "./use-aggregated-agents";
 import { getDesktopHost } from "@/desktop/host";
 import { useSessionStore } from "@/stores/session-store";
+import { useArenaActivityStore, createArenaDockBadgeSelector } from "@/arena/activity-store";
 import {
-  useArenaActivityStore,
-  createArenaDockBadgeSelector,
+  arenaActivityStatus,
   isArenaActivityInterruptible,
-} from "@/arena/activity-store";
-import { arenaActivityStatus } from "@getpaseo/protocol/arena/activity";
+} from "@getpaseo/protocol/arena/activity";
 import { getIsElectron, isNative } from "@/constants/platform";
 
 type FaviconStatus = "none" | "running" | "attention";

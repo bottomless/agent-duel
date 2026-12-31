@@ -21,11 +21,14 @@ export function syncConflictOriginals(path: string): string[] {
   return match[3] ? [`${original}${match[3]}`, original] : [original]
 }
 
+/** Files the system refuses to read count as the same: an ignored original could be a secret, and so its copy. */
 async function sameRegularFile(left: string, right: string) {
   const [a, b] = await Promise.all([lstat(left).catch(() => undefined), lstat(right).catch(() => undefined)])
   if (!a?.isFile() || !b?.isFile() || a.size !== b.size) return false
-  const [x, y] = await Promise.all([readFile(left), readFile(right)])
-  return x.equals(y)
+  return Promise.all([readFile(left), readFile(right)]).then(
+    ([x, y]) => x.equals(y),
+    (cause: NodeJS.ErrnoException) => cause.code !== "ENOENT",
+  )
 }
 
 export type SyncConflictCopy = { readonly copy: string; readonly original: string }

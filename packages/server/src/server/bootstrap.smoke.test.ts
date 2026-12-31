@@ -58,6 +58,42 @@ describe("paseo daemon bootstrap", () => {
     vi.restoreAllMocks();
   });
 
+  test("reports whether stopping it would cut off an agent", async () => {
+    let finishTurn!: () => void;
+    const turnFinished = new Promise<void>((resolve) => (finishTurn = resolve));
+    let turnStarted!: () => void;
+    const turnRunning = new Promise<void>((resolve) => (turnStarted = resolve));
+    const handle = await createTestPaseoDaemon({
+      agentClients: createTestAgentClients({
+        beforeTurnComplete: async () => {
+          turnStarted();
+          await turnFinished;
+        },
+      }),
+    });
+    const isWorking = async () => {
+      const response = await fetch(`http://127.0.0.1:${handle.port}/api/status`);
+      return ((await response.json()) as { working: boolean }).working;
+    };
+    try {
+      expect(await isWorking()).toBe(false);
+      const agent = await handle.daemon.agentManager.createAgent(
+        { provider: "codex", cwd: handle.paseoHome, modeId: "full-access" },
+        undefined,
+        { workspaceId: undefined },
+      );
+      const run = handle.daemon.agentManager.runAgent(agent.id, "keep working");
+      await turnRunning;
+      expect(await isWorking()).toBe(true);
+      finishTurn();
+      await run;
+      expect(await isWorking()).toBe(false);
+    } finally {
+      finishTurn();
+      await handle.close();
+    }
+  });
+
   test("starts and serves health endpoint", async () => {
     const daemonHandle = await createTestPaseoDaemon({
       openai: { stt: { apiKey: "test-openai-api-key" }, tts: { apiKey: "test-openai-api-key" } },

@@ -4,9 +4,12 @@ import { Effect, Exit, Semaphore, Stream } from "effect"
 import { randomUUID } from "crypto"
 import { spawn } from "child_process"
 import {
+  access,
+  constants,
   copyFile,
   lstat,
   mkdtemp,
+  open,
   readdir,
   readFile,
   readlink,
@@ -21,12 +24,12 @@ import {
 } from "fs/promises"
 import { tmpdir } from "os"
 import { pathToFileURL } from "node:url"
-import { basename, dirname, join, resolve } from "path"
+import { basename, dirname, join, resolve, sep } from "path"
 import { Git } from "@/git"
 import { safeDirectory } from "@opencode/core/util/git-safe-directory"
 import { FSUtil } from "@opencode/util/fs-util"
 import { ensureLocalStateExcluded } from "@/worktree/local-state-exclude"
-import { LOCAL_STATE_DIRNAME, PRIVATE_REF_PREFIXES } from "@/worktree/layout"
+import { PRIVATE_REF_PREFIXES } from "@/worktree/layout"
 import { ArenaGitCorruption } from "./git-corruption"
 import { identicalNumberedCopies } from "./sync-conflict-copy"
 import { chatSlug } from "./domain"
@@ -55,6 +58,12 @@ export type FinalizeInput = {
   /** Canonical ref anchoring `baseSHA` (and its parent `frozenHead`). */
   readonly baseRef?: string
   readonly permanentRef: string
+  /**
+   * The index tree the side started with; `baseSHA` when absent, as for a checkout that was clean. It
+   * tells a file the developer left with unstaged edits from one the side staged, when the file
+   * cannot be read any more.
+   */
+  readonly baseIndexTree?: string
   /** Previous result admitted to this pre-vote side ref, when continuing a completed run. */
   readonly expectedPermanentCommit?: string
   /** Previous admitted index tree for the same continuing run. */
@@ -85,6 +94,15 @@ export type FinalizedResult = {
   readonly finalIndexTree: string
   /** Private ref that makes `finalIndexTree` transferable from an isolated repository. */
   readonly finalIndexRef: string
+  /**
+   * The files a merge, rebase or cherry-pick the side left open still has in conflict. The result
+   * holds them as they are on disk, and `finalIndexTree` as HEAD has them.
+   */
+  readonly unmergedPaths: readonly string[]
+  /** The Git operation the side left unfinished, also once its conflicts are staged. */
+  readonly openOperation?: string
+  /** What the system refused to read, files and folders. The result holds an older version of them or none. */
+  readonly leftOutPaths: readonly string[]
   /** True only when the contestant has no residual index/worktree/untracked state. */
   readonly fullyCommitted: boolean
   /** Whether the contestant's real HEAD descends from the frozen head. */
@@ -113,6 +131,13 @@ export type ApplyInput = {
 export type SnapshotBaseInput = {
   readonly canonical: string
   readonly permanentRef?: string
+  /**
+   * For a contestant's worktree rather than the developer's checkout: the side's saved result. An open
+   * merge is then read as `finalize` read it. Anything unreadable, or in conflict only since the save,
+   * fails the snapshot: it can be newer than the result, and the caller deletes the worktree when the
+   * two agree.
+   */
+  readonly sideResult?: { readonly tree: string; readonly unmergedPaths?: readonly string[] }
 }
 
 export type SnapshotBase = {
@@ -228,7 +253,6 @@ export type CanonicalState = {
   // Absent for an unmerged index or when read-only inspection skips writing tree objects.
   readonly indexTree?: string
   readonly conflicts: readonly string[]
-  readonly clean: boolean
 }
 
 // A run of lines retained from one side's file, 1-based. Present only when the file was
@@ -510,6 +534,8 @@ function gitUpdateHint() {
 // timestamp makes the object ID deterministic so a restart can safely repeat
 // finalization after the ref was written but before Mongo was updated.
 const wrapperDate = "2000-01-01T00:00:00.000Z"
+// Newer than any commit a repository holds, for the one commit a fetch must offer first.
+const newestDate = "2099-01-01T00:00:00.000Z"
 
 // Review RPCs and end-of-battle utilities share the same local CPU budget.
 const comparisonSlot = Semaphore.makeUnsafe(1)
@@ -605,6 +631,54 @@ const readBranch = Effect.fn("ArenaGit.readBranch")(function* (git: Git.Interfac
 })
 
 /**
+ * Replace the conflicted entries of a scratch index with HEAD's version, or with none where HEAD has
+ * no such file, and list them. `write-tree` refuses an index that still holds them. HEAD's version
+ * leaves a file with conflict markers as an unstaged edit; staging the markers would say the conflict
+ * was resolved. Only for an index copy: on the real one this ends the merge. `only` limits it to those paths.
+ *
+ * Stage 2 is Git's entry for HEAD's side, but it holds the markers when both branches renamed the file.
+ * It is used only for HEAD's content at a name HEAD does not have, as when the other branch renamed it.
+ */
+const settleUnmergedEntries = Effect.fnUntraced(function* (
+  git: Git.Interface,
+  root: string,
+  env: { readonly GIT_INDEX_FILE: string },
+  only?: ReadonlySet<string>,
+) {
+  const listed = yield* run(git, root, "read_unmerged_entries", ["ls-files", "--unmerged", "-z"], { env })
+  const conflicts = listed
+    .text()
+    .split("\0")
+    .flatMap((entry) => {
+      const match = entry.match(/^(\d+) ([0-9a-f]+) ([123])\t([\s\S]+)$/)
+      if (!match || (only && !only.has(match[4]!))) return []
+      return [{ mode: match[1]!, oid: match[2]!, stage: match[3]!, path: match[4]! }]
+    })
+  if (conflicts.length === 0) return []
+  const head = new Map<string, string>()
+  const headOids = new Set<string>()
+  const committed = yield* run(git, root, "read_conflicted_head", ["ls-tree", "-r", "-z", "--full-tree", "HEAD"])
+  for (const entry of committed.text().split("\0")) {
+    const match = entry.match(/^(\d+) \w+ ([0-9a-f]+)\t([\s\S]+)$/)
+    if (!match) continue
+    head.set(match[3]!, `${match[1]} ${match[2]} 0\t${match[3]}`)
+    headOids.add(match[2]!)
+  }
+  const entries = new Map<string, string>()
+  for (const { mode, oid, stage, path } of conflicts) {
+    const own = head.get(path)
+    if (own) entries.set(path, own)
+    else if (stage === "2" && headOids.has(oid)) entries.set(path, `${mode} ${oid} 0\t${path}`)
+    else if (!entries.has(path)) entries.set(path, `0 ${"0".repeat(oid.length)}\t${path}`)
+  }
+  yield* run(git, root, "settle_unmerged_entries", ["update-index", "-z", "--add", "--replace", "--index-info"], {
+    env,
+    stdin: Stream.make(new TextEncoder().encode(`${[...entries.values()].join("\0")}\0`)),
+  })
+  return [...entries.keys()].sort()
+})
+
+/**
  * The checkout's index as a tree object, read from a copy of the index file.
  *
  * `git write-tree` holds `index.lock` while it runs, and `--no-optional-locks` does not lift that:
@@ -613,11 +687,14 @@ const readBranch = Effect.fn("ArenaGit.readBranch")(function* (git: Git.Interfac
  * vote fail on "Unable to create index.lock". The copy is one atomic snapshot of the file, since
  * git replaces the index by renaming its lock over it. A missing index reads as the empty tree,
  * which is what git answers for one.
+ *
+ * An index with conflicts has no tree, and the read fails, unless `settleUnmerged` asks for one.
  */
-const readIndexTree = Effect.fn("ArenaGit.readIndexTree")(function* (
+const readIndexState = Effect.fn("ArenaGit.readIndexState")(function* (
   git: Git.Interface,
   root: string,
   operation: string,
+  settleUnmerged: boolean,
 ) {
   const source = yield* read(git, root, "find_canonical_index", [
     "rev-parse",
@@ -633,7 +710,13 @@ const readIndexTree = Effect.fn("ArenaGit.readIndexTree")(function* (
       }),
     catch: (cause) => new OperationError("copy_canonical_index", String(cause)),
   }).pipe(
-    Effect.andThen(read(git, root, operation, ["write-tree"], { env: { GIT_INDEX_FILE: index } })),
+    Effect.andThen(
+      Effect.gen(function* () {
+        const env = { GIT_INDEX_FILE: index }
+        const unmergedPaths = settleUnmerged ? yield* settleUnmergedEntries(git, root, env) : []
+        return { tree: yield* read(git, root, operation, ["write-tree"], { env }), unmergedPaths }
+      }),
+    ),
     Effect.ensuring(
       Effect.promise(() =>
         Promise.all([unlink(index).catch(() => undefined), unlink(`${index}.lock`).catch(() => undefined)]),
@@ -641,6 +724,9 @@ const readIndexTree = Effect.fn("ArenaGit.readIndexTree")(function* (
     ),
   )
 })
+
+const readIndexTree = (git: Git.Interface, root: string, operation: string) =>
+  readIndexState(git, root, operation, false).pipe(Effect.map((state) => state.tree))
 
 function parseStats(text: string): DiffStat[] {
   return text
@@ -1730,6 +1816,37 @@ const readRefValues = Effect.fn("ArenaGit.readRefValues")(function* (
 })
 
 /**
+ * Fetch arguments that keep a project's uncommitted files out of the pack, and the extra commits to
+ * ask for. A fetch leaves out the files of a commit both sides have only where that commit is a
+ * parent of one it sends. The base snapshot holds those files and no result descends from it, so
+ * Git sent the whole project back on every save. That took minutes for a large project, even when the
+ * side had changed nothing, and any unreadable file in the side's copy failed the save.
+ *
+ * So each result's tree is also asked for as a child of the snapshot. Git offers what it has newest
+ * first and stops as soon as the other side can place every commit asked for, which can be before it
+ * reaches the snapshot; a copy of the snapshot dated after everything else is offered first. The
+ * commits have no ref, so git's own cleanup removes them.
+ */
+const snapshotFetch = Effect.fn("ArenaGit.snapshotFetch")(function* (
+  git: Git.Interface,
+  root: string,
+  source: string,
+  base: string,
+  trees: readonly string[],
+) {
+  const tree = `${base}^{tree}`
+  const [known, , ...children] = yield* Effect.all(
+    [
+      treeCommit(git, root, tree, base, newestDate),
+      treeCommit(git, source, tree, base, newestDate),
+      ...trees.map((item) => treeCommit(git, source, item, base)),
+    ],
+    { concurrency: "unbounded" },
+  )
+  return { args: [`--negotiation-tip=${known}`, "--negotiation-tip=refs/*"], children }
+})
+
+/**
  * Import refs from contestant repositories into the canonical one with one listing of the
  * destinations, one object lookup and one fetch per source path, and one ref transaction. A hosted
  * side names two paths, its host and its worktree, since only the worktree knows its `HEAD`.
@@ -1740,6 +1857,7 @@ const readRefValues = Effect.fn("ArenaGit.readRefValues")(function* (
 const importPrivateRefs = Effect.fn("ArenaGit.importPrivateRefs")(function* (
   canonical: string,
   inputs: readonly PrivateRefImportItem[],
+  base?: string,
 ) {
   if (inputs.length === 0) return [] as string[]
   const git = yield* Git.Service
@@ -1808,8 +1926,18 @@ const importPrivateRefs = Effect.fn("ArenaGit.importPrivateRefs")(function* (
   // Fetch only the verified objects. A fetch refspec outside heads/tags can overwrite even without
   // '+', including a ref created after the reads above or one of a different object type.
   for (const [source, wanted] of fetches) {
-    yield* run(git, root, "import_result_ref", ["fetch", "--stdin", "--no-tags", "--no-write-fetch-head", source], {
-      stdin: Stream.make(new TextEncoder().encode(`${[...wanted].join("\n")}\n`)),
+    const trees = pending.flatMap((index) => {
+      const input = inputs[index]!
+      return input.sourceRepository === source && input.objectType ? [`${oids[index]}^{tree}`] : []
+    })
+    // Without the snapshot on both sides the whole project is sent, as for any other fetch.
+    const snapshot =
+      base && trees.length > 0
+        ? yield* snapshotFetch(git, root, source, base, trees).pipe(Effect.catch(() => Effect.succeed(undefined)))
+        : undefined
+    const args = ["fetch", "--stdin", "--no-tags", "--no-write-fetch-head", ...(snapshot?.args ?? []), source]
+    yield* run(git, root, "import_result_ref", args, {
+      stdin: Stream.make(new TextEncoder().encode(`${[...wanted, ...(snapshot?.children ?? [])].join("\n")}\n`)),
     })
   }
   const lines = writes.map((index) => {
@@ -1874,6 +2002,8 @@ export type ResultRefImport =
 export const importResultRefs = Effect.fn("ArenaGit.importResultRefs")(function* (input: {
   readonly canonical: string
   readonly refs: readonly ResultRefImport[]
+  /** The snapshot the side started from, where it holds files the project never committed. */
+  readonly base?: string
 }) {
   return yield* importPrivateRefs(
     input.canonical,
@@ -1894,6 +2024,7 @@ export const importResultRefs = Effect.fn("ArenaGit.importResultRefs")(function*
             expected: ref.expected,
           },
     ),
+    input.base,
   )
 })
 
@@ -2215,6 +2346,11 @@ export interface HeldWinnerRefs {
  * `writeWinnerRefs` in two steps. This one works out every write and has Git lock and check them;
  * nothing is written. The service holds them while it writes the checkout, so a ref that moved
  * or is locked by another Git process fails before the checkout changes, not after.
+ *
+ * The branch the trunk is on is only checked here, when the winner moved it and then switched away.
+ * Git locks `HEAD` along with the branch it names, so holding that branch would block the switch to
+ * the winner's. `commit` runs after the switch and writes every ref in one new transaction; each old
+ * value is checked again there, and a refusal undoes the checkout like any other.
  */
 export const holdWinnerRefs = Effect.fn("ArenaGit.holdWinnerRefs")(function* (input: {
   readonly canonical: string
@@ -2226,9 +2362,27 @@ export const holdWinnerRefs = Effect.fn("ArenaGit.holdWinnerRefs")(function* (in
     return { commit: Effect.succeed([] as readonly RefOutcome[]), abort: Effect.void } satisfies HeldWinnerRefs
   }
   const root = yield* readRoot(git, input.canonical, "find_write_refs_root")
+  const current = yield* readBranch(git, root)
+  const trunkRef = current && `${HEADS_PREFIX}${current}`
   const lines: string[] = []
+  const unheld = new Set<string>()
   const outcomes: RefOutcome[] = []
   for (const write of input.writes) {
+    const add = (line: string) => {
+      lines.push(line)
+      if (write.ref === trunkRef) unheld.add(line)
+    }
+    if (write.ref === trunkRef) {
+      const now = (yield* readRefValues(git, root, [write.ref])).get(write.ref)
+      if (now !== write.yours) {
+        return yield* Effect.fail(
+          new OperationError(
+            "write_winner_refs",
+            `${refLabel(write.ref)} is at ${now ?? "no commit"} but expected ${write.yours ?? "none"}`,
+          ),
+        )
+      }
+    }
     let target = write.agent
     if (write.action !== "agent") {
       const onto = write.action === "agent_on_yours" ? write.yours : write.agent
@@ -2246,14 +2400,14 @@ export const holdWinnerRefs = Effect.fn("ArenaGit.holdWinnerRefs")(function* (in
       target = replayed.head
     }
     const backupRef = write.yours ? refBackupName(input.backupPrefix, write.ref) : undefined
-    if (write.yours && backupRef) lines.push(`update ${backupRef} ${write.yours}`)
+    if (write.yours && backupRef) add(`update ${backupRef} ${write.yours}`)
     if (!target) {
-      if (write.yours) lines.push(`delete ${write.ref} ${write.yours}`)
+      if (write.yours) add(`delete ${write.ref} ${write.yours}`)
       outcomes.push({ ref: write.ref, action: "deleted", ...(backupRef ? { backupRef } : {}) })
       continue
     }
     const zero = "0".repeat(target.length)
-    lines.push(`update ${write.ref} ${target} ${write.yours ?? zero}`)
+    add(`update ${write.ref} ${target} ${write.yours ?? zero}`)
     const removed =
       write.yours === undefined || (yield* isAncestor(git, root, write.yours, target))
         ? 0
@@ -2265,7 +2419,16 @@ export const holdWinnerRefs = Effect.fn("ArenaGit.holdWinnerRefs")(function* (in
       ...(write.action === "agent" ? {} : { how: write.action }),
     })
   }
-  const transaction = yield* holdRefTransaction(root, lines.join("\n"))
+  const hold = lines.filter((line) => !unheld.has(line))
+  const transaction: HeldRefTransaction =
+    hold.length > 0
+      ? yield* holdRefTransaction(root, hold.join("\n"))
+      : { commit: Effect.succeed(undefined), abort: Effect.void }
+  const writeAll = transaction.abort.pipe(
+    Effect.andThen(holdRefTransaction(root, lines.join("\n"))),
+    Effect.flatMap((all) => all.commit),
+    Effect.catch((refusal) => Effect.succeed(refusal.message)),
+  )
   const commit = Effect.gen(function* () {
     const detached: { readonly path: string; readonly ref: string }[] = []
     const reattach = Effect.forEach(detached, (item) => git.run(["symbolic-ref", "HEAD", item.ref], { cwd: item.path }))
@@ -2279,7 +2442,7 @@ export const holdWinnerRefs = Effect.fn("ArenaGit.holdWinnerRefs")(function* (in
       )
       detached.push({ path: write.checkedOutAt, ref: write.ref })
     }
-    const refused = yield* transaction.commit
+    const refused = yield* unheld.size > 0 ? writeAll : transaction.commit
     if (refused) {
       yield* reattach
       return yield* Effect.fail(new OperationError("write_winner_refs", refused))
@@ -3289,6 +3452,17 @@ interface WorkingTreeSnapshotOptions {
   readonly trackedTree?: string
   /** A tree whose files stay in the snapshot while they are on disk, even once ignored. */
   readonly keepFilesOf?: string
+  /**
+   * For a contestant's worktree only. `leave_out` saves the rest when the system refuses to read some
+   * files: the side made them unreadable, and a snapshot that fails loses its whole result. `refuse`
+   * also fails on a folder Git would pass over with a warning. In the developer's checkout an
+   * unreadable file fails the snapshot, so an apply never writes over a file its snapshot lacks.
+   */
+  readonly unreadable?: "leave_out" | "refuse"
+  /** With `leave_out` and `keepFilesOf`: see `FinalizeInput.baseIndexTree`. */
+  readonly baseIndexTree?: string
+  /** The commit the side started from, for the same purpose. */
+  readonly baseHead?: string
 }
 
 interface SnapshotIndexInput extends WorkingTreeSnapshotOptions {
@@ -3372,6 +3546,7 @@ const excludeSyncConflictCopies = Effect.fnUntraced(function* (
   root: string,
   added: readonly string[],
   env: Record<string, string>,
+  unreadable: WorkingTreeSnapshotOptions["unreadable"],
 ) {
   const candidates = yield* Effect.promise(() => identicalNumberedCopies(root, added).catch(() => []))
   if (candidates.length === 0) return
@@ -3382,12 +3557,13 @@ const excludeSyncConflictCopies = Effect.fnUntraced(function* (
   if (originals.length === 0) return
   const checked = yield* git.run(["check-ignore", "--stdin", "-z"], {
     cwd: root,
-    env,
+    env: { ...env, ...MESSAGES_UNTRANSLATED },
     stdin: Stream.make(new TextEncoder().encode(`${originals.join("\0")}\0`)),
   })
   if (checked.unfinished) {
     return yield* Effect.fail(gitFailure("check_sync_conflict_copies", ["check-ignore"], checked))
   }
+  if (unreadable) yield* requireIgnoreRules(git, root, root, checked.stderr.toString("utf8"))
   // 1 is "none of them is ignored"; anything else is an error, and nothing is excluded.
   if (checked.exitCode !== 0) return
   const ignored = new Set(checked.text().split("\0").filter(Boolean))
@@ -3406,29 +3582,246 @@ const excludeSyncConflictCopies = Effect.fnUntraced(function* (
   })
 })
 
+const REFUSED_READ = /(?:Permission denied|Operation not permitted)$/m
+// Git prints a line break in a name as it is, so a name can span lines but not the start of another message.
+const PRINTED_NAME = String.raw`((?:(?!\n(?:warning|error|fatal): )[\s\S])*?)`
+// A folder Git could not list, or a tracked file in a folder it could not enter. It goes on after both.
+const PASSED_OVER = new RegExp(
+  `^(?:warning: could not open directory '${PRINTED_NAME}'|(?!warning: )(.*)): (?:Permission denied|Operation not permitted)$`,
+  "gm",
+)
+
+const passedOverPaths = (stderr: string) =>
+  Array.from(stderr.matchAll(PASSED_OVER), (match) => match[1] ?? match[2]!)
+
+const closedFolders = (stderr: string) => passedOverPaths(stderr).filter((path) => path.endsWith("/"))
+
+const onDisk = (files: readonly string[]) =>
+  Effect.promise(() =>
+    Promise.all(
+      files.map((file) =>
+        lstat(file).then(
+          () => true,
+          () => false,
+        ),
+      ),
+    ),
+  )
+
+const UNREADABLE_RULES = new RegExp(
+  `^warning: unable to access '${PRINTED_NAME}': (?:Permission denied|Operation not permitted)$`,
+  "gm",
+)
+
+/** The path with its links resolved, as far as the system lets this process look. */
+const resolvedPath = (file: string): Promise<string> =>
+  realpath(file).catch(() =>
+    dirname(file) === file ? file : resolvedPath(dirname(file)).then((folder) => join(folder, basename(file))),
+  )
+
+/** Whether ignore rules are the user's own, outside the project, by both their name and what it links to. */
+const outsideProject = (root: string, file: string) =>
+  Effect.promise(() => resolvedPath(file)).pipe(
+    Effect.map((real) => ![file, real].some((path) => path.startsWith(join(root, sep)))),
+  )
+
+const onWindows = process.platform === "win32"
+const HELD_WAIT_MS = 2_000
+
+/**
+ * Whether the system refuses `read` for good. Windows also refuses a read while another program has the
+ * file open (`EBUSY`), and for a moment one of a file being deleted (`EPERM`). Git prints the same for all
+ * three. Both end by themselves, so there the answer can take `HELD_WAIT_MS`. A file still held then is not
+ * refused: leaving it out would lose the edit, so the save fails until that program lets go.
+ */
+async function refuses(read: () => Promise<unknown>) {
+  const until = Date.now() + HELD_WAIT_MS
+  while (true) {
+    const code = await read().then(
+      () => undefined,
+      (cause: NodeJS.ErrnoException) => cause.code,
+    )
+    const denied = code === "EACCES" || code === "EPERM"
+    const passes = onWindows && (denied || code === "EBUSY")
+    if (!passes || Date.now() >= until) return denied
+    await new Promise((resolve) => setTimeout(resolve, 100))
+  }
+}
+
+// `access` does not look at the permissions of a file on Windows.
+const openFile = (file: string) =>
+  onWindows ? open(file, "r").then((handle) => handle.close()) : access(file, constants.R_OK)
+const openFolder = (folder: string) => (onWindows ? readdir(folder) : access(folder, constants.R_OK))
+
+/**
+ * The paths that are there but that the system refuses to read, by the file's own permissions or its
+ * folder's. With `unlisted`, also a file Git cannot find because its folder may not be listed, though
+ * the file itself can be read.
+ */
+async function refusedPaths(root: string, paths: readonly string[], unlisted = false) {
+  const folders = new Map<string, Promise<boolean>>()
+  const folderRefused = (folder: string): Promise<boolean> => {
+    const known = folders.get(folder)
+    if (known) return known
+    const answer = refuses(() => openFolder(join(root, folder))).then(
+      (closed) => closed || (folder !== "." && folderRefused(dirname(folder))),
+    )
+    folders.set(folder, answer)
+    return answer
+  }
+  const checked = await Promise.all(
+    paths.map(async (path) => {
+      const file = join(root, path)
+      if (await refuses(() => lstat(file))) return true
+      const entry = await lstat(file).catch(() => undefined)
+      if (!entry) return false
+      if (unlisted && (await folderRefused(dirname(path)))) return true
+      // A symlink is read without its target, and a folder here is a gitlink.
+      return entry.isFile() && refuses(() => openFile(file))
+    }),
+  )
+  return paths.filter((_, index) => checked[index])
+}
+
+/**
+ * Fail when a Git command in `directory`, the project at `root` or a repository embedded in it, went on
+ * without ignore rules it could not read. It only warns, and takes what they ignore, such as `.env`, for
+ * new files: the result would carry them. The rules cannot be left out like another unreadable file, so
+ * the save fails until they can be read. They are a `.gitignore`, `info/exclude`, or the file
+ * `core.excludesFile` names. One of the user's own outside the project was as unreadable when the battle
+ * started, so the base has those files too.
+ *
+ * Asked of each command that reads the rules: a process of the side can lock them between two.
+ */
+const requireIgnoreRules = Effect.fnUntraced(function* (
+  git: Git.Interface,
+  root: string,
+  directory: string,
+  stderr: string,
+) {
+  for (const [, rules] of stderr.matchAll(UNREADABLE_RULES)) {
+    const file = resolve(directory, rules!)
+    const configured = yield* git.run(["config", "--null", "--type=path", "core.excludesFile"], { cwd: directory })
+    if (configured.exitCode === 0 && resolve(directory, configured.text().split("\0")[0]!) === file) {
+      if (yield* outsideProject(root, file)) continue
+    } else if (basename(file) === ".gitignore") {
+      // Git also warns about a folder it may list but not enter, whether or not it has a `.gitignore`. No
+      // file in there can be read, so none gets into the result. The other rules are not beside their files.
+      if (!(yield* onDisk([file]))[0]) continue
+      // The same warning is for attributes, which hide no file.
+    } else if (!rules!.endsWith("info/exclude")) continue
+    // Another program can hold them for a moment there, and the snapshot is then tried again.
+    if (onWindows) yield* Effect.promise(() => refuses(() => openFile(file)))
+    return yield* Effect.fail(
+      new OperationError(
+        "read_ignore_rules",
+        `Permission denied: ${file}. Without it, ignored files would be saved as part of the result.`,
+      ),
+    )
+  }
+})
+
+/** The paths whose entry in the scratch index is in none of `trees`. */
+const stagedBySide = Effect.fnUntraced(function* (
+  git: Git.Interface,
+  root: string,
+  env: Record<string, string>,
+  trees: readonly (string | undefined)[],
+) {
+  const differing = yield* Effect.forEach(
+    trees.filter((tree) => tree !== undefined),
+    (tree) =>
+      run(git, root, "read_staged_by_side", ["diff-index", "--cached", "--no-renames", "--name-only", "-z", tree], {
+        env,
+      }).pipe(
+        Effect.map((result) => new Set(result.text().split("\0").filter(Boolean))),
+        // The side's repository can have dropped that tree. The developer's edits then come first.
+        Effect.catch(() => Effect.succeed(new Set<string>())),
+      ),
+  )
+  const [first, ...rest] = differing
+  return new Set([...(first ?? [])].filter((path) => rest.every((paths) => paths.has(path))))
+})
+
 /**
  * Stage the files of `tree` that `add -A` left out only because they are ignored now. A contestant
  * that writes a `.gitignore` hides public files it never touched, such as a Finder `.DS_Store`
  * already in the battle base. Left out, they read as the winner's deletions and the vote removes
  * them from the developer's checkout. A file the contestant deleted is gone from disk and stays out.
+ *
+ * With `unreadable`, a file that is there but cannot be read, itself or through its folder, keeps
+ * its entry from `tree` for the same reason. So does one the index holds in another version, since
+ * `tree` has the developer's unstaged edits, and a deletion among them, which the index lacks. What the
+ * side itself staged counts instead: an entry that differs from both `unreadable.indexTree`, the
+ * developer's staged version, and `unreadable.head`, which it gets by unstaging that.
+ *
+ * A file the side took out of the index can still be on disk, and its folder can hide that. It counts as
+ * deleted then only if `unreadable.head` has the same version: the vote deletes it from the developer's
+ * checkout, and an edit of theirs would have no other copy. Returns the files kept.
  */
-const stageNewlyIgnoredFiles = Effect.fnUntraced(function* (
+const stageMissingFiles = Effect.fnUntraced(function* (
   git: Git.Interface,
   root: string,
   tree: string,
   env: Record<string, string>,
+  unreadable?: { readonly refused: boolean; readonly indexTree?: string; readonly head?: string },
 ) {
   const listed = yield* run(
     git,
     root,
     "read_snapshot_missing_files",
-    ["diff-index", "--cached", "--no-renames", "--diff-filter=D", "--name-only", "-z", tree],
+    ["diff-index", "--cached", "--no-renames", `--diff-filter=${unreadable?.refused ? "ADMT" : "D"}`, "-z", tree],
     { env },
   )
-  const missing = listed.text().split("\0").filter(Boolean)
-  if (missing.length === 0) return
+  // `:<mode> <new mode> <oid> <new oid> <status>`, then the path as a record of its own. A file that
+  // `tree` lacks has mode 0 there, which takes the path out of the index below.
+  const entries = new Map<string, string>()
+  const changed = new Map<string, string>()
+  const records = listed.text().split("\0")
+  for (let index = 0; index + 1 < records.length; index += 2) {
+    const [mode, , oid, , status] = records[index]!.slice(1).split(" ")
+    const path = records[index + 1]!
+    ;(status === "D" ? entries : changed).set(path, `${mode} ${oid} 0\t${path}`)
+  }
+  if (entries.size === 0 && changed.size === 0) return []
+  const kept: string[] = []
+  if (unreadable) {
+    const gone = yield* Effect.promise(() => refusedPaths(root, [...entries.keys()], true))
+    const older = yield* Effect.promise(() => refusedPaths(root, [...changed.keys()]))
+    const staged =
+      gone.length + older.length > 0
+        ? yield* stagedBySide(git, root, env, [unreadable.indexTree, unreadable.head])
+        : new Set<string>()
+    const edited =
+      gone.length > 0 && unreadable.head
+        ? yield* run(git, root, "read_base_edits", [
+            "diff-tree",
+            "-r",
+            "--no-renames",
+            "--name-only",
+            "-z",
+            unreadable.head,
+            tree,
+          ]).pipe(Effect.map((result) => new Set(result.text().split("\0"))))
+        : new Set<string>()
+    const there = yield* onDisk(gone.map((path) => join(root, path)))
+    kept.push(...gone.filter((path, index) => there[index] || !staged.has(path) || edited.has(path)))
+    for (const path of older) {
+      if (staged.has(path)) continue
+      kept.push(path)
+      entries.set(path, changed.get(path)!)
+    }
+  }
+  if (kept.length > 0) {
+    yield* run(git, root, "keep_unreadable_files", ["update-index", "-z", "--add", "--index-info"], {
+      env,
+      stdin: Stream.make(new TextEncoder().encode(`${kept.map((path) => entries.get(path)).join("\0")}\0`)),
+    })
+    for (const path of kept) entries.delete(path)
+  }
+  const missing = [...entries.keys()]
   // A path that became a directory would stage everything under it, ignored setup output included.
-  const onDisk = (yield* Effect.promise(() =>
+  const hidden = (yield* Effect.promise(() =>
     Promise.all(
       missing.map((path) =>
         lstat(join(root, path)).then(
@@ -3438,14 +3831,15 @@ const stageNewlyIgnoredFiles = Effect.fnUntraced(function* (
       ),
     ),
   )).filter((path): path is string => path !== undefined)
-  if (onDisk.length === 0) return
+  if (hidden.length === 0) return kept
   const checked = yield* git.run(["check-ignore", "--no-index", "--stdin", "-z"], {
     cwd: root,
-    env,
-    stdin: Stream.make(new TextEncoder().encode(`${onDisk.join("\0")}\0`)),
+    env: { ...env, ...MESSAGES_UNTRANSLATED },
+    stdin: Stream.make(new TextEncoder().encode(`${hidden.join("\0")}\0`)),
   })
+  if (unreadable) yield* requireIgnoreRules(git, root, root, checked.stderr.toString("utf8"))
   // 1 is "none of them is ignored": what `add -A` left out is a nested repository, not an ignored file.
-  if (checked.exitCode === 1 && !checked.unfinished) return
+  if (checked.exitCode === 1 && !checked.unfinished) return kept
   if (checked.exitCode !== 0) {
     yield* Effect.fail(gitFailure("check_snapshot_ignored_files", ["check-ignore"], checked))
   }
@@ -3457,6 +3851,7 @@ const stageNewlyIgnoredFiles = Effect.fnUntraced(function* (
     ["--literal-pathspecs", "add", "--force", "--pathspec-from-file=-", "--pathspec-file-nul"],
     { env, stdin: Stream.make(new TextEncoder().encode(`${ignored.join("\0")}\0`)) },
   )
+  return kept
 })
 
 // Windows opens a path component named after a device (`nul`, `con.txt`, `COM1 .log`) as that
@@ -3484,48 +3879,56 @@ const untrackedExclusions = Effect.fnUntraced(function* (
   git: Git.Interface,
   root: string,
   env: Record<string, string>,
+  unreadableFiles: WorkingTreeSnapshotOptions["unreadable"],
 ) {
   const listed = yield* run(
     git,
     root,
     "list_embedded_repositories",
     ["ls-files", "-z", "--others", "--exclude-standard"],
-    { env },
+    { env: { ...env, ...MESSAGES_UNTRANSLATED } },
   )
+  if (unreadableFiles) yield* requireIgnoreRules(git, root, root, listed.stderr.toString("utf8"))
   const repositories: string[] = []
   const unreadable: string[] = []
   for (const entry of listed.text().split("\0")) {
     if (entry.endsWith("/")) repositories.push(entry.slice(0, -1))
     else if (entry && windowsUnreadablePath(entry)) unreadable.push(entry)
   }
-  return { repositories, unreadable }
+  return { repositories, unreadable, closedFolder: closedFolders(listed.stderr.toString("utf8")).length > 0 }
 })
 
 /**
  * The files of an embedded repository as the repository itself lists them, tracked and untracked
  * but not ignored, with the repositories nested in it walked the same way. A gitlink it records is
- * a directory, and like any gitlink it is left empty.
+ * a directory, and like any gitlink it is left empty. `passedOver` has the folders Git could not open.
  */
 const embeddedRepositoryFiles = Effect.fnUntraced(function* (
   git: Git.Interface,
   root: string,
   repository: string,
-): Effect.fn.Return<string[], OperationError> {
-  const listed = yield* run(git, join(root, repository), "list_embedded_repository_files", [
-    "ls-files",
-    "-z",
-    "--cached",
-    "--others",
-    "--exclude-standard",
-  ])
+  unreadableFiles: WorkingTreeSnapshotOptions["unreadable"],
+): Effect.fn.Return<{ readonly files: string[]; readonly passedOver: string[] }, OperationError> {
+  const listed = yield* run(
+    git,
+    join(root, repository),
+    "list_embedded_repository_files",
+    ["ls-files", "-z", "--cached", "--others", "--exclude-standard"],
+    { env: MESSAGES_UNTRANSLATED },
+  )
+  if (unreadableFiles) yield* requireIgnoreRules(git, root, join(root, repository), listed.stderr.toString("utf8"))
   const files: string[] = []
+  const passedOver = passedOverPaths(listed.stderr.toString("utf8")).map((path) => `${repository}/${path}`)
   for (const entry of new Set(listed.text().split("\0"))) {
     if (!entry) continue
     const path = `${repository}/${entry}`
-    if (entry.endsWith("/")) files.push(...(yield* embeddedRepositoryFiles(git, root, path.slice(0, -1))))
-    else if (!entry.split("/").includes(".git")) files.push(path)
+    if (entry.endsWith("/")) {
+      const nested = yield* embeddedRepositoryFiles(git, root, path.slice(0, -1), unreadableFiles)
+      files.push(...nested.files)
+      passedOver.push(...nested.passedOver)
+    } else if (!entry.split("/").includes(".git")) files.push(path)
   }
-  return files
+  return { files, passedOver }
 })
 
 /**
@@ -3541,6 +3944,7 @@ const stageEmbeddedRepositories = Effect.fnUntraced(function* (
   root: string,
   repositories: readonly string[],
   env: Record<string, string>,
+  unreadableFiles: WorkingTreeSnapshotOptions["unreadable"],
 ) {
   const commonGitDir = yield* read(git, root, "read_common_git_dir", [
     "rev-parse",
@@ -3549,25 +3953,36 @@ const stageEmbeddedRepositories = Effect.fnUntraced(function* (
   ])
   const listed: string[] = []
   const unreadable: string[] = []
+  const left: string[] = []
   for (const repository of repositories) {
     const common = yield* git.run(["rev-parse", "--path-format=absolute", "--git-common-dir"], {
       cwd: join(root, repository),
     })
     if (common.exitCode === 0 && output(common) === commonGitDir) continue
-    for (const path of yield* embeddedRepositoryFiles(git, root, repository)) {
+    const { files, passedOver } = yield* embeddedRepositoryFiles(git, root, repository, unreadableFiles)
+    if (unreadableFiles) left.push(...passedOver)
+    for (const path of files) {
       if (windowsUnreadablePath(path)) unreadable.push(path)
       else listed.push(path)
     }
   }
   if (unreadable.length > 0) yield* Effect.logWarning(UNREADABLE_WARNING, { paths: unreadable })
-  if (listed.length === 0) return
-  const checkable = listed.filter((path) => !path.startsWith(":"))
+  if (unreadableFiles) left.push(...(yield* Effect.promise(() => refusedPaths(root, listed))))
+  if (unreadableFiles === "refuse" && left.length > 0) {
+    return yield* Effect.fail(new OperationError("read_embedded_files", `Permission denied: ${left.join(", ")}`))
+  }
+  const skipped = new Set(left)
+  const staged = listed.filter((path) => !skipped.has(path))
+  if (staged.length === 0) return left
+  const checkable = staged.filter((path) => !path.startsWith(":"))
   const ignored = new Set<string>()
   if (checkable.length > 0) {
     const checked = yield* git.run(["check-ignore", "--no-index", "--stdin", "-z"], {
       cwd: root,
+      env: MESSAGES_UNTRANSLATED,
       stdin: Stream.make(new TextEncoder().encode(`${checkable.join("\0")}\0`)),
     })
+    if (unreadableFiles) yield* requireIgnoreRules(git, root, root, checked.stderr.toString("utf8"))
     if (checked.unfinished || (checked.exitCode !== 0 && checked.exitCode !== 1)) {
       return yield* Effect.fail(gitFailure("check_embedded_ignored_files", ["check-ignore"], checked))
     }
@@ -3577,7 +3992,7 @@ const stageEmbeddedRepositories = Effect.fnUntraced(function* (
   const trustExecutableBit = fileMode.exitCode !== 0 || output(fileMode) !== "false"
   const kinds = yield* Effect.promise(() =>
     Promise.all(
-      listed.map((path) =>
+      staged.map((path) =>
         ignored.has(path)
           ? undefined
           : lstat(join(root, path)).then(
@@ -3616,11 +4031,12 @@ const stageEmbeddedRepositories = Effect.fnUntraced(function* (
     })
     entries.push(`120000 ${oid}\t${path}`)
   }
-  if (entries.length === 0) return
+  if (entries.length === 0) return left
   yield* run(git, root, "stage_embedded_files", ["update-index", "-z", "--add", "--index-info"], {
     env,
     stdin: Stream.make(new TextEncoder().encode(`${entries.join("\0")}\0`)),
   })
+  return left
 })
 
 // A process the contestant left running, a scraper or a build, can delete a file between `add`
@@ -3637,6 +4053,8 @@ const canRetrySnapshot = (error: unknown) =>
   error instanceof UnexplainedGitError ||
   (error instanceof OperationError &&
     (VANISHED_FILE.test(error.message) ||
+      error.operation === "read_closed_folder" ||
+      (onWindows && error.operation === "read_ignore_rules") ||
       (error.operation === "stage_snapshot" &&
         error.message.includes("The following paths are ignored by one of your .gitignore files:"))))
 
@@ -3652,6 +4070,95 @@ const retrySnapshot = <A, E, R>(attempt: Effect.Effect<A, E, R>) =>
   )
 
 /**
+ * Stage the whole working tree but `excluded` into the scratch index. With `leave_out`, a file the
+ * system refuses to read is left out too, and returned: Git stops at the first one and stages
+ * nothing. One the index already holds keeps the version there, so it never reads as deleted.
+ */
+const stageWorkingTree = Effect.fnUntraced(function* (
+  git: Git.Interface,
+  root: string,
+  env: { readonly GIT_INDEX_FILE: string },
+  excluded: readonly string[],
+  unreadable: WorkingTreeSnapshotOptions["unreadable"],
+  closed: { folder: boolean },
+) {
+  const options = { env: { ...env, ...MESSAGES_UNTRANSLATED } }
+  // Git for Windows looks files up in a cache of folder listings. A folder it could not list has none, so
+  // it stages the tracked files in there as deleted. Without the cache it asks for each file, as elsewhere.
+  const add = [...(closed.folder ? ["-c", "core.fscache=false"] : []), "add", "-A"]
+  const pathspecs = [".", ...excluded.map((path) => `:(exclude,literal)${path}`)]
+  const stage = run(git, root, "stage_snapshot", [...add, "--", ...pathspecs], options)
+  if (unreadable !== "leave_out") {
+    const printed = (yield* stage).stderr.toString("utf8").trim()
+    if (unreadable !== "refuse") return []
+    // The user's own ignore rules say nothing about the worktree, and `finalize` saved without them too.
+    let refusals = printed
+    for (const [warning, rules] of printed.matchAll(UNREADABLE_RULES)) {
+      if (yield* outsideProject(root, resolve(root, rules!))) refusals = refusals.replace(warning, "")
+    }
+    if (REFUSED_READ.test(refusals)) return yield* Effect.fail(new OperationError("stage_snapshot", printed))
+    return []
+  }
+  const { added, files } = yield* stage.pipe(
+    Effect.map((added) => ({ added, files: [] as string[] })),
+    Effect.catch((error) =>
+      Effect.gen(function* () {
+        if (!REFUSED_READ.test(error.message)) return yield* Effect.fail(error)
+        // Everything `add -A` would read: the untracked files, and the tracked ones that changed.
+        const listed = yield* run(
+          git,
+          root,
+          "list_unreadable_files",
+          ["ls-files", "-z", "--others", "--modified", "--exclude-standard"],
+          { env },
+        )
+        const names = new Set(listed.text().split("\0").filter((path) => path && !path.endsWith("/")))
+        const files = yield* Effect.promise(() => refusedPaths(root, [...names]))
+        // Git was refused something else, such as its own object store. On Windows it can also be a file
+        // another program held: it is free again now, or fails the second `add` too.
+        if (files.length === 0 && !onWindows) return yield* Effect.fail(error)
+        // `add` reads a conflicted file even when a pathspec excludes it. The readable ones stay in
+        // conflict: settled, one HEAD does not have is untracked, and an ignore rule can then hide it.
+        yield* settleUnmergedEntries(git, root, env, new Set(files))
+        // On stdin: a side can lock more files than a command line holds.
+        const added = yield* run(
+          git,
+          root,
+          "stage_snapshot",
+          [...add, "--pathspec-from-file=-", "--pathspec-file-nul"],
+          {
+            ...options,
+            stdin: Stream.make(
+              new TextEncoder().encode(
+                `${[...pathspecs, ...files.map((path) => `:(exclude,literal)${path}`)].join("\0")}\0`,
+              ),
+            ),
+          },
+        )
+        return { added, files }
+      }),
+    ),
+  )
+  const warnings = added.stderr.toString("utf8")
+  yield* requireIgnoreRules(git, root, root, warnings)
+  const folders = closedFolders(warnings)
+  if (folders.length > 0) {
+    const cached = onWindows && !closed.folder
+    closed.folder = true
+    const shut = yield* Effect.promise(() =>
+      Promise.all(folders.map((folder) => refuses(() => openFolder(join(root, folder))))),
+    )
+    // Its files would read as deleted: nothing refuses them any more, and Git did not list them.
+    if (cached || shut.includes(false)) {
+      return yield* Effect.fail(new OperationError("read_closed_folder", `Permission denied: ${folders.join(", ")}`))
+    }
+  }
+  // Git passes over what a closed folder holds. A conflicted file in it is still conflicted here.
+  if (REFUSED_READ.test(warnings)) yield* settleUnmergedEntries(git, root, env)
+  return [...files, ...passedOverPaths(warnings)]
+})
+
+/**
  * The working tree as a tree object, and the untracked nested repositories in it. An embedded
  * repository's files are snapshotted as plain files; its `.git` never is. Whatever `add -A` still
  * stages as a gitlink is left out, which a snapshot must not carry.
@@ -3662,20 +4169,44 @@ const readWorkingTreeState = Effect.fn("ArenaGit.readWorkingTreeState")(function
   options?: WorkingTreeSnapshotOptions,
 ) {
   const index = join(tmpdir(), `opencode-arena-index-${randomUUID()}`)
+  // Kept for the next attempt: `add` can find a closed folder the listing before it did not.
+  const closed = { folder: false }
   return yield* Effect.gen(function* () {
     const env = { GIT_INDEX_FILE: index }
     const seeded = yield* seedSnapshotIndex({ git, root, index, ...options })
-    const { repositories: embedded, unreadable } = yield* untrackedExclusions(git, root, env)
-    yield* run(
+    const listed = yield* untrackedExclusions(git, root, env, options?.unreadable)
+    const { repositories: embedded, unreadable } = listed
+    closed.folder ||= listed.closedFolder
+    const leaveOut = options?.unreadable === "leave_out"
+    const refusedFiles = yield* stageWorkingTree(
       git,
       root,
-      "stage_snapshot",
-      ["add", "-A", "--", ".", ...[...embedded, ...unreadable].map((path) => `:(exclude,literal)${path}`)],
-      { env: { ...env, ...MESSAGES_UNTRANSLATED } },
+      env,
+      [...embedded, ...unreadable],
+      options?.unreadable,
+      closed,
     )
     if (unreadable.length > 0) yield* Effect.logWarning(UNREADABLE_WARNING, { paths: unreadable })
-    yield* stageEmbeddedRepositories(git, root, embedded, env)
-    if (options?.keepFilesOf) yield* stageNewlyIgnoredFiles(git, root, options.keepFilesOf, env)
+    refusedFiles.push(...(yield* stageEmbeddedRepositories(git, root, embedded, env, options?.unreadable)))
+    const kept = options?.keepFilesOf
+      ? yield* stageMissingFiles(
+          git,
+          root,
+          options.keepFilesOf,
+          env,
+          leaveOut
+            ? { refused: refusedFiles.length > 0, indexTree: options.baseIndexTree, head: options.baseHead }
+            : undefined,
+        )
+      : []
+    if (refusedFiles.length > 0 || kept.length > 0) {
+      yield* Effect.logWarning("Arena left files it may not read out of a contestant's snapshot", {
+        root,
+        paths: refusedFiles,
+        // The battle's own files among them: the snapshot has the version the battle started with.
+        keptFromBase: kept,
+      })
+    }
     const snapshot = indexListing(
       (yield* run(git, root, "read_snapshot_gitlinks", ["ls-files", "--stage", "-z"], { env })).text(),
     )
@@ -3686,6 +4217,7 @@ const readWorkingTreeState = Effect.fn("ArenaGit.readWorkingTreeState")(function
       root,
       Array.from(snapshot.paths).filter((path) => !seeded.paths.has(path)),
       env,
+      options?.unreadable,
     )
     yield* Effect.forEach(
       gitlinks,
@@ -3696,7 +4228,7 @@ const readWorkingTreeState = Effect.fn("ArenaGit.readWorkingTreeState")(function
       { discard: true },
     )
     const tree = yield* read(git, root, "write_snapshot_tree", ["write-tree"], { env })
-    return { tree, nestedRepositories }
+    return { tree, nestedRepositories, leftOutPaths: [...new Set([...refusedFiles, ...kept])].sort() }
   }).pipe(
     // Each attempt seeds the index again, so a retry starts from no partial staging.
     Effect.ensuring(
@@ -3737,13 +4269,30 @@ export const snapshotBase = Effect.fn("ArenaGit.snapshotBase")(function* (input:
           ".",
         ]),
       ),
-      indexTree: Effect.exit(readIndexTree(git, root, "read_canonical_index")),
-      workingTree: Effect.exit(readWorkingTree(git, root)),
+      indexTree: Effect.exit(
+        readIndexState(git, root, "read_canonical_index", input.sideResult !== undefined).pipe(
+          Effect.flatMap((state) => {
+            const saved = new Set(input.sideResult?.unmergedPaths)
+            const later = state.unmergedPaths.filter((path) => !saved.has(path))
+            if (later.length === 0) return Effect.succeed(state.tree)
+            return Effect.fail(
+              new OperationError("read_canonical_index", `In conflict since the save: ${later.join(", ")}`),
+            )
+          }),
+        ),
+      ),
+      workingTree: Effect.exit(
+        readWorkingTree(
+          git,
+          root,
+          input.sideResult ? { keepFilesOf: input.sideResult.tree, unreadable: "refuse" } : {},
+        ),
+      ),
     },
     { concurrency: "unbounded" },
   )
   const trunkConflicts = yield* settled(asked.conflicts)
-  if (trunkConflicts.length > 0) {
+  if (trunkConflicts.length > 0 && !input.sideResult) {
     return yield* Effect.fail(
       new OperationError(
         TRUNK_CONFLICT_OPERATION,
@@ -3756,6 +4305,8 @@ export const snapshotBase = Effect.fn("ArenaGit.snapshotBase")(function* (input:
   const branch = yield* settled(asked.branch)
   const status = yield* settled(asked.status)
   const indexTree = yield* settled(asked.indexTree)
+  // Status passes over a closed folder as well, so a worktree with files in one can read as clean.
+  if (input.sideResult) yield* settled(asked.workingTree)
   // A clean checkout's tree is read from the head itself, so a commit landing meanwhile cannot
   // pair one commit's tree with another's head.
   const baseTree = status
@@ -3873,8 +4424,16 @@ export const finalize = Effect.fn("ArenaGit.finalize")(function* (input: Finaliz
   const statusBefore = yield* read(git, root, "read_status_before", statusArgs, statusOptions)
 
   // Keep staged and unstaged changes separately without taking the contestant's index lock.
-  const finalIndexTree = yield* readIndexTree(git, root, "read_final_index").pipe(retrySnapshot)
-  const finalTree = yield* readWorkingTree(git, root, { keepFilesOf: input.baseSHA })
+  const { tree: finalIndexTree, unmergedPaths } = yield* readIndexState(git, root, "read_final_index", true).pipe(
+    retrySnapshot,
+  )
+  const { tree: finalTree, leftOutPaths } = yield* readWorkingTreeState(git, root, {
+    keepFilesOf: input.baseSHA,
+    unreadable: "leave_out",
+    baseIndexTree: input.baseIndexTree ?? input.baseSHA,
+    baseHead: frozenHead,
+  })
+  const openOperation = yield* repositoryOperation(root).pipe(Effect.catch(() => Effect.succeed(undefined)))
   const rawTree = yield* read(git, root, "read_raw_tree", ["rev-parse", `${rawHead}^{tree}`])
   const rawHeadDescendsFromBase = yield* isAncestor(git, root, frozenHead, rawHead)
   const agentCommits = yield* readCommitChain(git, root, frozenHead, rawHead)
@@ -3965,6 +4524,9 @@ export const finalize = Effect.fn("ArenaGit.finalize")(function* (input: Finaliz
     commitChain: agentCommits,
     finalIndexTree,
     finalIndexRef,
+    unmergedPaths,
+    ...(openOperation ? { openOperation } : {}),
+    leftOutPaths,
     fullyCommitted,
     baseIsAncestor,
     changesFrom,
@@ -4192,7 +4754,14 @@ export const readCanonicalBranch = Effect.fn("ArenaGit.readCanonicalBranch")(fun
   return yield* readBranch(git, root)
 })
 
-export const inspectCanonical = Effect.fn("ArenaGit.inspectCanonical")(function* (directory: string) {
+/**
+ * A vote passes `newFiles: false`, since looking for untracked files is slow in a big project. A new worktree or
+ * repository that is damaged isn't refused then, but the snapshot before the winner is written still refuses it.
+ */
+export const inspectCanonical = Effect.fn("ArenaGit.inspectCanonical")(function* (
+  directory: string,
+  options?: { readonly newFiles?: boolean },
+) {
   const git = yield* Git.Service
   const { root, commonGitDir, excluded } = yield* prepareCanonicalScan(git, directory, "inspect")
   // Given the root, every question is independent, and on Windows each is a process start of tens
@@ -4203,16 +4772,17 @@ export const inspectCanonical = Effect.fn("ArenaGit.inspectCanonical")(function*
     {
       head: Effect.exit(read(git, root, "read_canonical_head", ["rev-parse", "--verify", "HEAD"])),
       branch: Effect.exit(readBranch(git, root)),
+      // Only its failure counts, as when HEAD or a submodule is damaged. Without the new files Git doesn't look for
+      // them in a submodule either, so a project that has one gets the full look.
       status: Effect.exit(
-        run(git, root, "read_canonical_status", [
-          "status",
-          "--porcelain=v1",
-          "-z",
-          "--untracked-files=normal",
-          "--no-renames",
-          "--",
-          ".",
-        ]),
+        Effect.gen(function* () {
+          const index =
+            options?.newFiles === false ? yield* git.run(["ls-files", "--stage", "-z"], { cwd: root }) : undefined
+          const plain = index?.exitCode === 0 && gitlinks(index.text()).size === 0
+          const untracked = `--untracked-files=${plain ? "no" : "normal"}`
+          const args = ["status", "--porcelain=v1", "-z", untracked, "--no-renames", "--", "."]
+          return yield* run(git, root, "read_canonical_status", args)
+        }),
       ),
       conflicts: Effect.exit(conflictPaths(git, root)),
       // write-tree may need to create objects. Viewing a read-only checkout does not require them.
@@ -4222,11 +4792,8 @@ export const inspectCanonical = Effect.fn("ArenaGit.inspectCanonical")(function*
   )
   const head = yield* settled(asked.head)
   const branch = yield* settled(asked.branch)
-  const status = yield* settled(asked.status)
+  yield* settled(asked.status)
   const conflicts = yield* settled(asked.conflicts)
-  // Without the local exclude, disregard only untracked private state. Tracked edits still count.
-  const clean = status.stdout.length === 0 || (!excluded && !status.truncated &&
-    status.text().split("\0").every((entry) => !entry || entry.startsWith(`?? ${LOCAL_STATE_DIRNAME}/`)))
   return {
     root,
     commonGitDir,
@@ -4235,7 +4802,6 @@ export const inspectCanonical = Effect.fn("ArenaGit.inspectCanonical")(function*
     detached: branch === undefined,
     ...(conflicts.length > 0 ? {} : { indexTree: yield* settled(asked.indexTree) }),
     conflicts,
-    clean,
   } satisfies CanonicalState
 })
 
@@ -5142,11 +5708,11 @@ export const promoteWinnerState = Effect.fn("ArenaGit.promoteWinnerState")(funct
   // A one-tree merge keeps the flags of unchanged entries. Replacing the whole index would
   // expose unrelated local edits on Retry and make verification fail after the writes.
   yield* run(git, root, "write_promoted_index", ["read-tree", "-i", "-m", indexTree])
-  yield* writeTreeToWorktree(git, root, publicWorkingTree, worktreeTree)
+  const written = yield* writeTreeToWorktree(git, root, publicWorkingTree, worktreeTree)
   yield* git.run(["update-index", "-q", "--refresh"], { cwd: root })
 
   const verifiedHead = yield* read(git, root, "verify_winner_promotion_head", ["rev-parse", "HEAD"])
-  const holds = yield* holdsApplied(git, root, publicWorkingTree, worktreeTree)
+  const holds = yield* holdsApplied(git, root, publicWorkingTree, worktreeTree, written)
   if (verifiedHead !== resultingHead || !holds) {
     return yield* Effect.fail(new OperationError("verify_winner_promotion", "Promoted winner state could not be verified"))
   }
@@ -5192,6 +5758,7 @@ const treeCommit = Effect.fn("ArenaGit.treeCommit")(function* (
   root: string,
   tree: string,
   parent?: string,
+  date = wrapperDate,
 ) {
   const parentArgs = parent ? ["-p", parent] : []
   return yield* read(
@@ -5203,8 +5770,9 @@ const treeCommit = Effect.fn("ArenaGit.treeCommit")(function* (
       env: {
         GIT_AUTHOR_NAME: "OpenCode Arena",
         GIT_AUTHOR_EMAIL: "arena@localhost",
-        GIT_AUTHOR_DATE: wrapperDate,
+        GIT_AUTHOR_DATE: date,
         ...arenaCommitterEnv,
+        GIT_COMMITTER_DATE: date,
       },
     },
   )
@@ -5811,7 +6379,7 @@ async function holdsRepository(path: string): Promise<boolean> {
  * `git checkout` would write it: line endings under `core.autocrlf` or `eol`, smudge filters such
  * as LFS, the executable bit, and links per `core.symlinks`. The blobs hold normalized content, so
  * writing them as they are turned a Windows checkout's CRLF files into LF ones. It also runs two
- * processes however many files change.
+ * processes however many files change. Answers the paths it wrote.
  */
 const writeTreeToWorktree = Effect.fn("ArenaGit.writeTreeToWorktree")(function* (
   git: Git.Interface,
@@ -5819,7 +6387,7 @@ const writeTreeToWorktree = Effect.fn("ArenaGit.writeTreeToWorktree")(function* 
   from: string,
   to: string,
 ) {
-  if (from === to) return
+  if (from === to) return []
   const listing = yield* read(git, root, "read_worktree_delta", ["diff-tree", "-r", "-z", "--no-renames", from, to])
   const fields = listing.split("\0")
   const removed: string[] = []
@@ -5852,7 +6420,7 @@ const writeTreeToWorktree = Effect.fn("ArenaGit.writeTreeToWorktree")(function* 
   for (const path of removed) {
     yield* Effect.promise(() => rm(join(root, path), { force: true, recursive: false }).catch(() => undefined))
   }
-  if (written.length === 0) return
+  if (written.length === 0) return written
   const index = join(tmpdir(), `opencode-arena-index-${randomUUID()}`)
   yield* Effect.gen(function* () {
     const env = { GIT_INDEX_FILE: index }
@@ -5868,6 +6436,7 @@ const writeTreeToWorktree = Effect.fn("ArenaGit.writeTreeToWorktree")(function* 
       ),
     ),
   )
+  return written
 })
 
 /**
@@ -5882,20 +6451,27 @@ const holdsApplied = Effect.fn("ArenaGit.holdsApplied")(function* (
   root: string,
   from: string,
   to: string,
+  written: readonly string[],
 ) {
   const index = join(tmpdir(), `opencode-arena-index-${randomUUID()}`)
   return yield* Effect.gen(function* () {
     const env = { GIT_INDEX_FILE: index }
-    const before = yield* seedSnapshotIndex({ git, root, index, trackedTree: from })
     const after = yield* seedSnapshotIndex({ git, root, index, trackedTree: to })
     // Without a pathspec, which Git refuses when it matches no file, as after the winner deleted them all.
     yield* run(git, root, "stage_applied_files", ["add", "-u"], { env: { ...env, ...MESSAGES_UNTRANSLATED } })
     if ((yield* read(git, root, "write_applied_tree", ["write-tree"], { env })) !== to) return false
+    const only = ["--no-renames", "--ignore-submodules=none", "--diff-filter=D"]
+    const args = ["diff-tree", "-r", "-z", "--name-only", ...only, from, to, "--"]
+    const deleted = (yield* run(git, root, "list_removed_files", args)).text().split("\0").filter(Boolean)
+    // A name that isn't UTF-8 can read like another one once decoded. A name the result still has isn't removed.
+    const removed = deleted.filter((path) => !after.paths.has(path))
+    // Only these are looked for below, and listing the untracked files opens every folder that isn't ignored. With a
+    // rule changed it still runs, since Git may fail on a folder that was ignored before.
+    if (removed.length === 0 && !written.some((path) => /(^|\/)\.gitignore$/i.test(path))) return true
     const listed = yield* run(git, root, "list_extra_files", ["ls-files", "-z", "--others", "--exclude-standard"], {
       env,
     })
     const extra = new Set(listed.text().split("\0").filter(Boolean))
-    const removed = [...before.paths].filter((path) => !after.paths.has(path))
     // By name first: the `lstat` below can't find a file whose name isn't UTF-8, since the name was decoded.
     if (removed.some((path) => extra.has(path))) return false
     // Git names an extra file as the disk spells it, and a repository by its folder alone.

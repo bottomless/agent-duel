@@ -1,5 +1,8 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { once } from "node:events";
+import { createServer, type Server } from "node:http";
+import type { AddressInfo } from "node:net";
 import { hostname, tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -10,6 +13,7 @@ import { DEFAULT_DESKTOP_SETTINGS } from "../settings/desktop-settings";
 import { ExternalCliCommandError } from "./cli/external";
 import {
   createDaemonCommandHandlers,
+  isRunningDaemonWorking,
   keepsTerminalsOnStop,
   stopCapturedDaemon,
   stopDesktopDaemon,
@@ -569,6 +573,76 @@ describe.runIf(process.platform === "win32")("stopping the managed daemon on Win
     expect(existsSync(path.join(mocks.paseoHome, "paseo.pid"))).toBe(false);
     // Asked for, so the next start must not report it as a crash.
     expect(existsSync(markerPath)).toBe(false);
+  });
+});
+
+describe("a daemon kept through the last quit", () => {
+  let fixtureRoot: string;
+  let server: Server | undefined;
+
+  beforeEach(() => {
+    fixtureRoot = mkdtempSync(path.join(tmpdir(), "paseo kept daemon "));
+    mocks.paseoHome = fixtureRoot;
+  });
+  afterEach(() => {
+    server?.close();
+    server = undefined;
+    rmSync(fixtureRoot, { recursive: true, force: true });
+  });
+
+  /** Records a running daemon whose `/api/status` answers with `status`. */
+  async function keepDaemon(status: object, { desktopManaged = true } = {}) {
+    server = createServer((_request, response) => response.end(JSON.stringify(status)));
+    server.listen(0, "127.0.0.1");
+    await once(server, "listening");
+    writeFileSync(
+      path.join(fixtureRoot, "paseo.pid"),
+      JSON.stringify({
+        pid: process.pid,
+        startedAt: new Date().toISOString(),
+        hostname: hostname(),
+        uid: process.getuid?.() ?? 0,
+        listen: `127.0.0.1:${(server.address() as AddressInfo).port}`,
+        desktopManaged,
+      }),
+    );
+  }
+
+  it("does not hold an update when no daemon runs", async () => {
+    expect(await isRunningDaemonWorking()).toBe(false);
+  });
+
+  it.each([
+    { status: { working: true }, working: true },
+    { status: { working: false }, working: false },
+    // A daemon from a release that does not report it.
+    { status: { status: "server_info" }, working: true },
+  ])("answers $working for $status", async ({ status, working }) => {
+    await keepDaemon(status);
+    expect(await isRunningDaemonWorking()).toBe(working);
+  });
+
+  it("signs in to a daemon that has a password", async () => {
+    await keepDaemon({ working: false });
+    const token = "a".repeat(43);
+    writeFileSync(path.join(fixtureRoot, "local-credential"), token);
+    let authorization: string | undefined;
+    server?.prependListener("request", (request) => {
+      authorization = request.headers.authorization;
+    });
+    expect(await isRunningDaemonWorking()).toBe(false);
+    expect(authorization).toBe(`Bearer ${token}`);
+  });
+
+  it("counts a daemon the desktop did not launch as working", async () => {
+    await keepDaemon({ working: false }, { desktopManaged: false });
+    expect(await isRunningDaemonWorking()).toBe(true);
+  });
+
+  it("counts a daemon that does not answer as working", async () => {
+    await keepDaemon({ working: false });
+    server?.close();
+    expect(await isRunningDaemonWorking()).toBe(true);
   });
 });
 

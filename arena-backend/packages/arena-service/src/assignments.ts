@@ -52,8 +52,22 @@ function publicAssignments(document: AssignmentSetDocument): readonly PublicAssi
   return document.assignments.map(({ assignmentID }) => ({ assignmentID }))
 }
 
-/** A request the caller got wrong. Anything else thrown while answering one is the service's own failure. */
-class InvalidRequestError extends Error {}
+/** A refusal that carries its own status. Anything else thrown while answering a request is the service's own failure. */
+class RefusedRequestError extends Error {
+  constructor(
+    message: string,
+    readonly status: number,
+  ) {
+    super(message)
+  }
+}
+
+/** A request the caller got wrong. */
+class InvalidRequestError extends RefusedRequestError {
+  constructor(message: string) {
+    super(message, 400)
+  }
+}
 
 function record(value: unknown): Record<string, unknown> {
   if (!value || typeof value !== "object" || Array.isArray(value)) {
@@ -113,7 +127,7 @@ async function createSet(db: ArenaDb, context: ArenaContext, userId: string, inp
 
   // Recovery reads a saved pair through create. Only a new draw needs the model catalog.
   const apiKey = context.openRouterApiKey
-  if (!apiKey) return Response.json({ error: "Arena contestants are unavailable" }, { status: 503 })
+  if (!apiKey) throw new RefusedRequestError("Arena contestants are unavailable", 503)
   const outputs = await context.validateModels(apiKey)
   const profiles =
     kind === "battle"
@@ -203,14 +217,14 @@ async function invalidateDecision(db: ArenaDb, userId: string, input: Record<str
     saved.assignments[0]?.assignmentID !== input.pair[0] ||
     saved.assignments[1]?.assignmentID !== input.pair[1]
   )
-    return Response.json({ error: "Arena assignment was not found" }, { status: 404 })
+    throw new RefusedRequestError("Arena assignment was not found", 404)
   const advanced = await assignments.findOneAndUpdate(
     { ...key, decision: { $exists: false }, decisionEpoch: epochFilter(input.decisionEpoch) },
     { $inc: { decisionEpoch: 1 } },
     { returnDocument: "after" },
   )
   const current = advanced ?? (await assignments.findOne(key))
-  if (!current) return Response.json({ error: "Arena assignment was not found" }, { status: 404 })
+  if (!current) throw new RefusedRequestError("Arena assignment was not found", 404)
   return createAnswer(current)
 }
 
@@ -241,8 +255,8 @@ async function resolveSet(db: ArenaDb, context: ArenaContext, userId: string, in
     { returnDocument: "after" },
   )
   const document = revealed ?? (await assignments.findOne({ _id: id, userId, kind, scopeID }))
-  if (!document) return Response.json({ error: "Arena assignment was not found" }, { status: 404 })
-  if (document.decision === undefined) return Response.json({ error: "Arena decision has expired" }, { status: 409 })
+  if (!document) throw new RefusedRequestError("Arena assignment was not found", 404)
+  if (document.decision === undefined) throw new RefusedRequestError("Arena decision has expired", 409)
   return Response.json({
     decision: document.decision,
     assignments: await revealedAssignments(db, document),
@@ -327,7 +341,7 @@ export async function handleAssignmentsRequest(request: Request, context: ArenaC
     if (input.action === "resolve") return await resolveSet(db, context, caller.id, input)
     throw new InvalidRequestError("Arena assignment action is invalid")
   } catch (error) {
-    const status = error instanceof InvalidRequestError ? 400 : 500
+    const status = error instanceof RefusedRequestError ? error.status : 500
     // Node's fetch quotes a header it refuses, and one of them carries the OpenRouter key.
     const key = context.openRouterApiKey
     const withoutKey = (text: string) => (key ? text.replaceAll(key, "[OpenRouter key]") : text)

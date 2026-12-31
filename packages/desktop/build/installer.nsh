@@ -10,3 +10,20 @@
     StrCpy $INSTDIR "$LocalAppData\Programs\${PRODUCT_NAME}"
   ${EndIf}
 !macroend
+
+; Replaces electron-builder's check after the old version is uninstalled. When another program holds
+; a file in the install folder open, the uninstaller puts the old version back and fails. The default
+; check then shows the error and quits. An in-app update has closed the app by then, so open the old
+; version again.
+!macro customUnInstallCheck
+  ${IfNot} ${Errors}
+  ${AndIf} $R0 != 0
+    MessageBox MB_OK|MB_ICONEXCLAMATION "$(uninstallFailed): $R0"
+    ${If} ${isForceRun}
+    ${AndIf} ${FileExists} "$appExe"
+      ${StdUtils.ExecShellAsUser} $0 "$appExe" "open" "--updated"
+    ${EndIf}
+    SetErrorLevel 2
+    Quit
+  ${EndIf}
+!macroend

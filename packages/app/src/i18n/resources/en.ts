@@ -253,6 +253,7 @@ export const en = {
     compacted: "Context compacted",
     compactionInterrupted: "Context compaction interrupted",
     compacting: "Compacting context…",
+    mergeLeftOpen: "This agent left a merge open. Files with unresolved conflicts: {{files}}",
     earlierTooLarge: "Earlier activity in this run is too large to show.",
     rateFrontier: "Rate this frontier response",
     rateResponse: "Rate this response?",
@@ -1012,6 +1013,8 @@ export const en = {
       insertAndSend: "Insert transcription and send",
       failed: "Dictation failed: {{error}}",
       failedRetry: "Dictation failed. Tap retry.",
+      listening: "Listening…",
+      processing: "Transcribing…",
     },
     question: {
       responseFailed: "Could not send your response. Try again.",
@@ -2166,6 +2169,10 @@ export const en = {
       maximize: "Maximize window",
       restore: "Restore window",
       close: "Close window",
+    },
+    launchUpdate: {
+      title: "Updating to {{version}}",
+      detail: "Agent Duel reopens when it is done.",
     },
     quitting: {
       title: "Quitting Agent Duel...",

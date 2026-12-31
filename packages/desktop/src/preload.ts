@@ -36,6 +36,10 @@ contextBridge.exposeInMainWorld("paseoDesktop", {
     ipcRenderer.invoke("paseo:invoke", command, args),
   getPendingOpenProject: () =>
     ipcRenderer.invoke("paseo:get-pending-open-project") as Promise<string | null>,
+  launchUpdate: {
+    version: () => ipcRenderer.invoke("paseo:launch-update:version") as Promise<string | null>,
+    finished: () => ipcRenderer.invoke("paseo:launch-update:finished") as Promise<void>,
+  },
   agentNavigation: {
     ready: () =>
       ipcRenderer.invoke("paseo:agent-navigation:ready") as Promise<{

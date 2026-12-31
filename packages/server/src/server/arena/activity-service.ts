@@ -1,5 +1,9 @@
 import type { Logger } from "pino";
-import type { ArenaActivity, ArenaNotification } from "@getpaseo/protocol/arena/activity";
+import {
+  isArenaActivityInterruptible,
+  type ArenaActivity,
+  type ArenaNotification,
+} from "@getpaseo/protocol/arena/activity";
 import { buildNotificationPreview } from "@getpaseo/protocol/agent-attention-notification";
 import type { ArenaActivitySource } from "../agent/agent-sdk-types.js";
 import { findArenaLoopbackRequired } from "./loopback-required.js";
@@ -208,6 +212,13 @@ export class ArenaActivityService {
 
   snapshot(): ArenaActivity[] {
     return [...this.activities.values()];
+  }
+
+  /** A battle whose state could not be read counts as running. */
+  hasRunningBattle(): boolean {
+    return this.snapshot().some(
+      (activity) => activity.stale || isArenaActivityInterruptible(activity),
+    );
   }
 
   start(): void {

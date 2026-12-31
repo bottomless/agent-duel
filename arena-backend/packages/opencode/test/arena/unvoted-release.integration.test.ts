@@ -397,11 +397,17 @@ async function followUpBattle(
   }
 }
 
-// Git cannot save a worktree with a file nobody may read.
-const UNSAVABLE = `printf 'second answer\\n' >> work.txt && printf x > locked.txt && chmod 000 locked.txt`
-const canLockFiles = process.platform !== "win32" && process.getuid?.() !== 0
+// Git cannot save a file whose required filter fails.
+const UNSAVABLE = [
+  `printf 'second answer\\n' >> work.txt`,
+  `printf x > locked.txt`,
+  `git config filter.broken.clean false`,
+  `git config filter.broken.required true`,
+  `mkdir -p "$(git rev-parse --git-common-dir)/info"`,
+  `echo 'locked.txt filter=broken' >> "$(git rev-parse --git-common-dir)/info/attributes"`,
+].join(" && ")
 
-test.skipIf(!canLockFiles)(
+test.skipIf(process.platform === "win32")(
   "a reply whose save fails does not leave the first answer standing in for it",
   async () => {
     await followUpBattle(
@@ -442,7 +448,7 @@ test.skipIf(!canLockFiles)(
   120_000,
 )
 
-test.skipIf(!canLockFiles)(
+test.skipIf(process.platform === "win32")(
   "a decision the control plane holds for an unsaved side applies nothing",
   async () => {
     await followUpBattle(UNSAVABLE, async ({ store, turnID, post, choose, project }) => {

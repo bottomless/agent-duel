@@ -247,6 +247,7 @@ export const zhCN: TranslationResources = {
     compacted: "上下文已压缩",
     compactionInterrupted: "上下文压缩已中断",
     compacting: "正在压缩上下文…",
+    mergeLeftOpen: "此智能体留下了未完成的合并。存在未解决冲突的文件：{{files}}",
     earlierTooLarge: "本次运行的早期活动过大，无法显示。",
     rateFrontier: "评价此 frontier 回复",
     rateResponse: "评价此回复？",
@@ -978,6 +979,8 @@ export const zhCN: TranslationResources = {
       insertAndSend: "插入转写并发送",
       failed: "听写失败：{{error}}",
       failedRetry: "听写失败。点按重试。",
+      listening: "正在聆听…",
+      processing: "正在转写…",
     },
     question: {
       responseFailed: "未能发送你的回复，请重试。",
@@ -2109,6 +2112,10 @@ export const zhCN: TranslationResources = {
       maximize: "最大化窗口",
       restore: "还原窗口",
       close: "关闭窗口",
+    },
+    launchUpdate: {
+      title: "正在更新到 {{version}}",
+      detail: "完成后 Agent Duel 会重新打开。",
     },
     quitting: {
       title: "正在退出 Agent Duel...",

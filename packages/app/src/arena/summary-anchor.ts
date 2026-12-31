@@ -220,12 +220,15 @@ export function arenaKeptAnswerRowIds(
   const items = orderArenaChat([...stream.tail, ...stream.head]);
   const promptIndex = items.findIndex((streamItem) => isCanonicalPrompt(item, streamItem));
   const lastPromptIndex = lastBattlePromptIndex(item, items);
-  if (promptIndex < 0 || lastPromptIndex < 0) return new Set();
+  if (lastPromptIndex < 0) return new Set();
+  // The loaded page can start inside the battle, at a reply sent within it: the battle's own
+  // prompt is on an earlier page, and every row up to that reply is the battle's too.
+  const startIndex = promptIndex < 0 ? 0 : promptIndex + 1;
   const nextUserOffset = items
     .slice(lastPromptIndex + 1)
     .findIndex((streamItem) => streamItem.kind === "user_message");
   const endIndex = nextUserOffset < 0 ? items.length - 1 : lastPromptIndex + nextUserOffset;
-  return new Set(items.slice(promptIndex + 1, endIndex + 1).map((streamItem) => streamItem.id));
+  return new Set(items.slice(startIndex, endIndex + 1).map((streamItem) => streamItem.id));
 }
 
 /**

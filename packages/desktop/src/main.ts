@@ -99,8 +99,9 @@ import {
 } from "./settings/window-state.js";
 import {
   isDesktopManagedDaemonRunningSync,
-  stopDesktopDaemon,
+  isRunningDaemonWorking,
   stopDesktopDaemonViaCli,
+  stopKeptDaemonForUpdate,
 } from "./daemon/daemon-manager.js";
 import {
   createQuitLifecycle,
@@ -112,7 +113,13 @@ import { runDesktopStartup } from "./desktop-startup.js";
 import { startCrashReporting } from "./crash-reports.js";
 import { registerBrowserAutomationIpc } from "./features/browser-automation/ipc.js";
 import { BrowserKeyboard } from "./features/browser-keyboard/index.js";
-import { installAppUpdateOnQuit } from "./features/auto-updater.js";
+import { installAppUpdateOnLaunch, installAppUpdateOnQuit } from "./features/auto-updater.js";
+import {
+  createLaunchUpdateAttempt,
+  NO_LAUNCH_UPDATE,
+  startLaunchUpdate,
+  type LaunchUpdate,
+} from "./features/launch-update.js";
 import {
   buildAgentDeepLinkRoute,
   parseAgentDeepLink,
@@ -389,6 +396,8 @@ let pendingOpenProjectPath = parseOpenProjectPathFromArgv({
   isDefaultApp: process.defaultApp,
 });
 let pendingAgentNavigation = parseAgentDeepLinkFromArgv(process.argv);
+// Whether this run was asked to open a project or an agent, at launch or since.
+let askedToOpenTarget = Boolean(pendingOpenProjectPath || pendingAgentNavigation);
 
 // Each window pulls its own pending open-project path on mount, keyed by
 // webContents id, so deep-linked windows (second-instance launches, the
@@ -875,6 +884,7 @@ function receiveAgentDeepLink(input: string): void {
     return;
   }
 
+  askedToOpenTarget = true;
   if (bootstrapIsComplete) {
     void desktopWindowOwner
       .openOrFocusAgent(target)
@@ -918,6 +928,7 @@ function setupSingleInstanceLock(): boolean {
   app.on("second-instance", (_event, commandLine) => {
     const agentTarget = parseAgentDeepLinkFromArgv(commandLine);
     if (agentTarget) {
+      askedToOpenTarget = true;
       void bootstrapComplete
         .then(() => desktopWindowOwner.openOrFocusAgent(agentTarget))
         .catch((error) => log.error("[window] failed to route second-instance agent link", error));
@@ -930,6 +941,7 @@ function setupSingleInstanceLock(): boolean {
       isDefaultApp: false,
     });
     log.info("[open-project] second-instance openProjectPath:", openProjectPath);
+    if (openProjectPath) askedToOpenTarget = true;
     // Agent Duel: a relaunch with a project path (CLI `paseo [path]`) opens a new window for it;
     // a plain relaunch (Start menu, taskbar, double-click) brings the running window forward, where
     // upstream Paseo opens another one. Wait for bootstrap (not just app.whenReady) so the protocol
@@ -966,6 +978,35 @@ async function runCliPassthroughIfRequested(): Promise<boolean> {
   return true;
 }
 
+/**
+ * The window waits for this before it starts the daemon or shows the workspace
+ * (`launch-update-gate.tsx` in the app).
+ */
+function updateAppOnLaunch(): LaunchUpdate {
+  // The app that reopens after the update would not know what this launch was asked to open.
+  if (askedToOpenTarget) return NO_LAUNCH_UPDATE;
+  // The Windows installer opened the app. If its install failed, trying again now would fail too.
+  if (process.argv.includes("--updated")) return NO_LAUNCH_UPDATE;
+  return startLaunchUpdate({
+    attempt: createLaunchUpdateAttempt(path.join(app.getPath("userData"), ".launch-update")),
+    isDaemonWorking: isRunningDaemonWorking,
+    stopDaemon: stopKeptDaemonForUpdate,
+    install: async (input) => {
+      const { releaseChannel } = await getDesktopSettingsStore().get();
+      await installAppUpdateOnLaunch({
+        ...input,
+        currentVersion: app.getVersion(),
+        releaseChannel,
+        onBeforeQuit: async () => {
+          if (askedToOpenTarget) throw new Error("The app was asked to open a project or an agent");
+          await input.onBeforeQuit();
+        },
+      });
+    },
+    log: (message, details) => log.info(`[auto-updater] ${message}`, details ?? {}),
+  });
+}
+
 async function bootstrap(): Promise<void> {
   if (!setupSingleInstanceLock()) {
     return;
@@ -973,6 +1014,9 @@ async function bootstrap(): Promise<void> {
   installOpenedBefore = desktopSettingsFileExists(app.getPath("userData"));
 
   await app.whenReady();
+  const launchUpdate = updateAppOnLaunch();
+  ipcMain.handle("paseo:launch-update:version", () => launchUpdate.version);
+  ipcMain.handle("paseo:launch-update:finished", () => launchUpdate.finished);
   startCrashReporting();
 
   const appDistDir = getAppDistDir();
@@ -1119,15 +1163,6 @@ const quitLifecycle = createQuitLifecycle({
       currentVersion: app.getVersion(),
       releaseChannel: settings.releaseChannel,
       signal,
-      // A daemon kept running after quit still runs from the install folder, and Windows cannot
-      // replace a running file: stop it first, as Install & restart does, instead of leaving the
-      // installer to kill it.
-      onBeforeQuit:
-        process.platform === "win32"
-          ? async () => {
-              await stopDesktopDaemon("app_update");
-            }
-          : undefined,
     });
   },
   createUpdateDeadlineSignal: () => AbortSignal.timeout(UPDATE_QUIT_DEADLINE_MS),
