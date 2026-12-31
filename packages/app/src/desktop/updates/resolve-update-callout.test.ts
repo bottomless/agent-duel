@@ -33,6 +33,7 @@ describe("resolveUpdateCalloutDescriptor", () => {
     expect(descriptor).not.toBeNull();
     expect(descriptor?.id).toBe("desktop-update");
     expect(descriptor?.priority).toBe(200);
+    expect(descriptor?.dismissible).toBe(false);
     expect(descriptor?.testID).toBe("update-callout");
     expect(descriptor?.title).toBe("Update available");
     expect(descriptor?.variant).toBe("default");
@@ -42,7 +43,6 @@ describe("resolveUpdateCalloutDescriptor", () => {
       { role: "changelog", label: "What's new" },
       { role: "install", label: "Install & restart", variant: "primary", disabled: false },
     ]);
-    expect(descriptor?.dismissalKey).toBe("desktop-update:available:1.2.3");
   });
 
   it("normalizes a leading v in the latest version", () => {
@@ -57,7 +57,6 @@ describe("resolveUpdateCalloutDescriptor", () => {
       input({ availableUpdate: { latestVersion: null } }),
     );
     expect(descriptor?.body).toEqual({ kind: "available", versionLabel: null });
-    expect(descriptor?.dismissalKey).toBe("desktop-update:available:unknown");
   });
 
   it("disables the install action and labels it Installing... while installing", () => {
@@ -73,7 +72,7 @@ describe("resolveUpdateCalloutDescriptor", () => {
       { role: "changelog", label: "What's new" },
       { role: "install", label: "Installing...", variant: "primary", disabled: true },
     ]);
-    expect(descriptor?.dismissalKey).toBe("desktop-update:installing:1.2.3");
+    expect(descriptor?.dismissible).toBe(false);
   });
 
   it("shows a retry action and surfaces the error message on error", () => {
@@ -89,7 +88,7 @@ describe("resolveUpdateCalloutDescriptor", () => {
       { role: "changelog", label: "What's new" },
       { role: "retry", label: "Retry", variant: "primary" },
     ]);
-    expect(descriptor?.dismissalKey).toBe("desktop-update:error:unknown");
+    expect(descriptor?.dismissible).toBe(true);
   });
 
   it("falls back to a generic error message when none is provided", () => {
@@ -97,13 +96,6 @@ describe("resolveUpdateCalloutDescriptor", () => {
       input({ status: "error", errorMessage: null, availableUpdate: null }),
     );
     expect(descriptor?.body).toEqual({ kind: "error", message: "Something went wrong." });
-  });
-
-  it("encodes status and version into the dismissal key", () => {
-    expect(
-      resolveUpdateCalloutDescriptor(input({ availableUpdate: { latestVersion: "1.2.4" } }))
-        ?.dismissalKey,
-    ).toBe("desktop-update:available:1.2.4");
   });
 
   it("uses the active app language for local callout chrome", async () => {

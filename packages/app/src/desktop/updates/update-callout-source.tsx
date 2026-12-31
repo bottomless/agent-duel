@@ -89,7 +89,7 @@ export function UpdateCalloutSource() {
 
     return callouts.show({
       id: descriptor.id,
-      dismissalKey: descriptor.dismissalKey,
+      dismissible: descriptor.dismissible,
       priority: descriptor.priority,
       title: descriptor.title,
       description: renderBody(descriptor.body, t),
