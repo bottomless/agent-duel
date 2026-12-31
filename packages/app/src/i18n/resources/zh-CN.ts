@@ -2111,6 +2111,10 @@ export const zhCN: TranslationResources = {
       restore: "还原窗口",
       close: "关闭窗口",
     },
+    launchUpdate: {
+      title: "正在更新到 {{version}}",
+      detail: "完成后 Agent Duel 会重新打开。",
+    },
     quitting: {
       title: "正在退出 Agent Duel...",
       detail: "正在停止本地 daemon。",

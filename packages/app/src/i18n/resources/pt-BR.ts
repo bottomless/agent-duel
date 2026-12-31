@@ -2201,6 +2201,10 @@ export const ptBR: TranslationResources = {
       restore: "Restaurar janela",
       close: "Fechar janela",
     },
+    launchUpdate: {
+      title: "Atualizando para {{version}}",
+      detail: "O Agent Duel será reaberto ao terminar.",
+    },
     quitting: {
       title: "Saindo do Agent Duel...",
       detail: "Parando o daemon local.",

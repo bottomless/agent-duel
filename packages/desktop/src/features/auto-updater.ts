@@ -29,6 +29,7 @@ import {
   type AppReleaseChannel,
   type AppUpdateCheckIntent,
 } from "./app-update-rollout.js";
+import { startWindowsInstaller } from "./windows-installer.js";
 
 export {
   bucketFromStagingUserId,
@@ -151,11 +152,12 @@ export function getStagingUserId(): Promise<string> {
   return cachedStagingUserIdPromise;
 }
 
-export function shouldInstallAppUpdateOnQuit(platform: NodeJS.Platform): boolean {
+/** Whether an update may install without a click, when the app quits or opens. */
+export function installsAppUpdatesUnasked(platform: NodeJS.Platform): boolean {
   // Linux installs only from Install & restart. AppImage's no-relaunch install path blocks while
   // launching the replacement binary, which can hang after the running file has already been
   // replaced. The deb and rpm install through pkexec (or sudo), so a root prompt would appear on
-  // quit and hold the quit until someone answers it.
+  // quit or launch and hold it until someone answers.
   return platform !== "linux";
 }
 
@@ -180,6 +182,10 @@ export function linuxPackageLauncher(input: {
 
 class ElectronAppUpdateRuntime implements AppUpdateRuntime {
   private configured = false;
+  private restartListeners: (() => void)[] = [];
+  private isRestartCancelled = false;
+  private downloaded: { version: string; file: string } | null = null;
+  private reportError: (error: unknown) => void = () => undefined;
 
   configure(input: AppUpdateRuntimeConfiguration): void {
     autoUpdater.autoDownload = true;
@@ -201,6 +207,7 @@ class ElectronAppUpdateRuntime implements AppUpdateRuntime {
 
     if (this.configured) return;
     this.configured = true;
+    this.reportError = input.onError;
 
     // electron-updater logs every emitted error before consumers can classify it.
     // Agent Duel reports genuine check, runtime, and install failures through the
@@ -222,6 +229,7 @@ class ElectronAppUpdateRuntime implements AppUpdateRuntime {
     autoUpdater.on("update-downloaded", (info) => {
       const updateInfo = info as RuntimeUpdateInfo;
       updateLifecycleLog.updateDownloaded(updateInfo.version);
+      this.downloaded = { version: info.version, file: info.downloadedFile };
       input.onUpdateDownloaded(updateInfo);
     });
     autoUpdater.on("error", (error) => {
@@ -249,11 +257,17 @@ class ElectronAppUpdateRuntime implements AppUpdateRuntime {
     return autoUpdater.downloadUpdate();
   }
 
-  quitAndInstall({ targetVersion, isSilent, isForceRunAfter }: AppUpdateInstallRequest): void {
+  quitAndInstall({
+    targetVersion,
+    isSilent,
+    isForceRunAfter,
+    canStayOpen,
+  }: AppUpdateInstallRequest): void {
     updateLifecycleLog.quitAndInstallRequested({
       targetVersion,
       isSilent,
       isForceRunAfter,
+      canStayOpen,
     });
     // The installer ends whatever is still running, the daemon included when the app could not
     // stop it first. Those ends are the update, not crashes, so their next runs report nothing.
@@ -278,8 +292,45 @@ class ElectronAppUpdateRuntime implements AppUpdateRuntime {
       autoUpdater.quitAndInstall(isSilent, false);
       return;
     }
+    if (process.platform === "win32" && canStayOpen && this.downloaded?.version === targetVersion) {
+      void this.quitOnceInstallerRuns(this.downloaded.file);
+      return;
+    }
     autoUpdater.autoRunAppAfterInstall = isForceRunAfter;
+    const listeners = electronAutoUpdater.listeners("update-downloaded");
     autoUpdater.quitAndInstall(isSilent, isForceRunAfter);
+    this.restartListeners = electronAutoUpdater
+      .listeners("update-downloaded")
+      .filter((listener) => !listeners.includes(listener)) as (() => void)[];
+  }
+
+  /**
+   * electron-updater quits right after it starts the Windows installer, so one that is blocked or
+   * broken leaves the user with a closed app.
+   */
+  private async quitOnceInstallerRuns(file: string): Promise<void> {
+    this.isRestartCancelled = false;
+    try {
+      await startWindowsInstaller(file);
+    } catch (error) {
+      log.error("[auto-updater] the installer did not keep running", error);
+      this.reportError(error);
+      return;
+    }
+    if (this.isRestartCancelled) return;
+    // What electron-updater does to quit for an install.
+    electronAutoUpdater.emit("before-quit-for-update");
+    app.quit();
+  }
+
+  cancelRestart(): void {
+    this.isRestartCancelled = true;
+    // On macOS quitAndInstall only asks Squirrel for the update and restarts the app from this
+    // event, however late it comes. Squirrel still installs what it prepared when the app quits.
+    for (const listener of this.restartListeners) {
+      electronAutoUpdater.removeListener("update-downloaded", listener);
+    }
+    this.restartListeners = [];
   }
 }
 
@@ -357,7 +408,7 @@ export async function installAppUpdateOnQuit({
   signal: AbortSignal;
   onBeforeQuit?: () => Promise<void>;
 }): Promise<boolean> {
-  if (!shouldInstallAppUpdateOnQuit(process.platform)) {
+  if (!installsAppUpdatesUnasked(process.platform)) {
     return false;
   }
 
@@ -367,4 +418,15 @@ export async function installAppUpdateOnQuit({
     signal,
     onBeforeQuit,
   });
+}
+
+export async function installAppUpdateOnLaunch(input: {
+  currentVersion: string;
+  releaseChannel: AppReleaseChannel;
+  signal: AbortSignal;
+  shouldInstall: (version: string) => Promise<boolean>;
+  onBeforeQuit: () => Promise<void>;
+}): Promise<void> {
+  if (!installsAppUpdatesUnasked(process.platform)) return;
+  return appUpdateService.installUpdateOnLaunch(input);
 }

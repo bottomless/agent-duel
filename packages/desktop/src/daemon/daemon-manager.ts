@@ -65,6 +65,7 @@ import { tailFile } from "../diagnostics/tail-file.js";
 import { readPackagedDeploymentConfig } from "../deployment-config.js";
 
 const DAEMON_LOG_FILENAME = "daemon.log";
+const DAEMON_WORK_PROBE_MS = 2_000;
 let ownedLaunch: { home: string; instance: DaemonInstance } | null = null;
 
 function packagedArenaEnvironment(): NodeJS.ProcessEnv {
@@ -349,6 +350,39 @@ async function adoptKeptDaemon(current: DesktopDaemonStatus): Promise<boolean> {
     startedAt: instance.startedAt,
   });
   return true;
+}
+
+/**
+ * Whether a daemon already running at launch would lose work if an update stopped it: one kept
+ * through a quit can still be finishing a battle. A daemon that cannot say, or that the desktop did
+ * not launch, counts as working.
+ */
+export async function isRunningDaemonWorking(): Promise<boolean> {
+  const home = getPaseoHome();
+  const instance = await readDaemonInstance(home);
+  if (!instance) return false;
+  if (!instance.desktopManaged || !instance.listen) return true;
+  // A daemon with a password refuses the request without this.
+  const credential = readLocalCredentialForTarget(home, instance.listen);
+  try {
+    const response = await fetch(`http://${instance.listen}/api/status`, {
+      headers: credential ? { Authorization: `Bearer ${credential}` } : {},
+      signal: AbortSignal.timeout(DAEMON_WORK_PROBE_MS),
+    });
+    const status = (await response.json()) as { working?: unknown };
+    return status.working !== false;
+  } catch {
+    return true;
+  }
+}
+
+/** Stops a daemon kept through the last quit, before an update replaces the app it runs from. */
+export async function stopKeptDaemonForUpdate(): Promise<void> {
+  const home = getPaseoHome();
+  const instance = await readDaemonInstance(home);
+  if (!instance?.desktopManaged) return;
+  ownedLaunch = { home, instance };
+  await stopDesktopDaemon("app_update");
 }
 
 async function startDaemon(): Promise<DesktopDaemonStatus> {

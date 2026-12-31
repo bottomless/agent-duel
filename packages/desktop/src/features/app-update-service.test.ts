@@ -1,10 +1,11 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import {
   createAppUpdateService,
   type AppUpdateInstallRequest,
   type AppUpdateRuntime,
   type AppUpdateRuntimeConfiguration,
+  type AppUpdateService,
   type RuntimeUpdateInfo,
 } from "./app-update-service";
 
@@ -31,7 +32,9 @@ class FakeAppUpdateRuntime implements AppUpdateRuntime {
   requestedDownloadVersions: string[] = [];
   downloadedVersions: string[] = [];
   installedVersions: string[] = [];
-  installModes: Array<{ targetVersion: string; isSilent: boolean; isForceRunAfter: boolean }> = [];
+  installModes: AppUpdateInstallRequest[] = [];
+  cancelledRestarts = 0;
+  installError: Error | null = null;
 
   configure(input: AppUpdateRuntimeConfiguration): void {
     this.configuration = input;
@@ -143,11 +146,17 @@ class FakeAppUpdateRuntime implements AppUpdateRuntime {
     }
   }
 
-  quitAndInstall({ targetVersion, isSilent, isForceRunAfter }: AppUpdateInstallRequest): void {
+  quitAndInstall(request: AppUpdateInstallRequest): void {
     if (this.downloadedUpdate) {
       this.installedVersions.push(this.downloadedUpdate.version);
-      this.installModes.push({ targetVersion, isSilent, isForceRunAfter });
+      this.installModes.push(request);
     }
+    // The Windows installer reports a failed start before this returns.
+    if (this.installError) this.configuration?.onError(this.installError);
+  }
+
+  cancelRestart(): void {
+    this.cancelledRestarts += 1;
   }
 }
 
@@ -391,7 +400,7 @@ describe("app update service", () => {
     expect(installed).toBe(true);
     expect(runtime.installedVersions).toEqual(["1.2.5"]);
     expect(runtime.installModes).toEqual([
-      { targetVersion: "1.2.5", isSilent: true, isForceRunAfter: false },
+      { targetVersion: "1.2.5", isSilent: true, isForceRunAfter: false, canStayOpen: false },
     ]);
   });
 
@@ -418,7 +427,9 @@ describe("app update service", () => {
 
     expect(installed).toBe(true);
     expect(installsWhenStopped).toBe(0);
-    expect(runtime.installModes).toEqual([{ isSilent: true, isForceRunAfter: false }]);
+    expect(runtime.installModes).toEqual([
+      { targetVersion: "1.2.4", isSilent: true, isForceRunAfter: false, canStayOpen: false },
+    ]);
   });
 
   it("does not install an older download while its replacement is still rolling out", async () => {
@@ -523,7 +534,7 @@ describe("app update service", () => {
     expect(result.installed).toBe(true);
     expect(runtime.installedVersions).toEqual(["1.2.5"]);
     expect(runtime.installModes).toEqual([
-      { targetVersion: "1.2.5", isSilent: false, isForceRunAfter: true },
+      { targetVersion: "1.2.5", isSilent: false, isForceRunAfter: true, canStayOpen: false },
     ]);
   });
 
@@ -866,5 +877,129 @@ describe("app update service", () => {
       date: "2026-04-28T00:00:00.000Z",
       errorMessage: null,
     });
+  });
+});
+
+describe("installing on launch", () => {
+  function launch(
+    service: AppUpdateService,
+    overrides: Partial<Parameters<AppUpdateService["installUpdateOnLaunch"]>[0]> = {},
+  ) {
+    let isSettled = false;
+    const finished = service
+      .installUpdateOnLaunch({
+        currentVersion: "1.2.3",
+        releaseChannel: "stable",
+        signal: new AbortController().signal,
+        shouldInstall: async () => true,
+        onBeforeQuit: async () => undefined,
+        ...overrides,
+      })
+      .finally(() => (isSettled = true));
+    return { finished, isSettled: () => isSettled };
+  }
+  const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
+
+  it("downloads a newer release, installs it and waits for the app to quit", async () => {
+    const { runtime, service } = createService({ bucket: async () => 0 });
+    runtime.nextCheck({ isUpdateAvailable: true, updateInfo: rolledOutUpdate });
+    const offered: string[] = [];
+    let installsBeforeQuit = -1;
+    const launched = launch(service, {
+      shouldInstall: async (version) => {
+        offered.push(version);
+        return true;
+      },
+      onBeforeQuit: async () => {
+        installsBeforeQuit = runtime.installModes.length;
+      },
+    });
+    await settle();
+
+    expect(offered).toEqual(["1.2.4"]);
+    expect(installsBeforeQuit).toBe(0);
+    expect(runtime.installModes).toEqual([
+      { targetVersion: "1.2.4", isSilent: false, isForceRunAfter: true, canStayOpen: true },
+    ]);
+    expect(launched.isSettled()).toBe(false);
+  });
+
+  it("opens the running version when nothing is newer or the check fails", async () => {
+    const { runtime, service } = createService({ bucket: async () => 0 });
+    const shouldInstall = vi.fn(async () => true);
+    runtime.nextCheck(null);
+    await launch(service, { shouldInstall }).finished;
+    runtime.failNextCheck(new Error("offline"));
+    await launch(service, { shouldInstall }).finished;
+
+    expect(shouldInstall).not.toHaveBeenCalled();
+    expect(runtime.installModes).toEqual([]);
+  });
+
+  it("does not install a version the caller refuses", async () => {
+    const { runtime, service } = createService({ bucket: async () => 0 });
+    runtime.nextCheck({ isUpdateAvailable: true, updateInfo: rolledOutUpdate });
+    await launch(service, { shouldInstall: async () => false }).finished;
+    expect(runtime.installModes).toEqual([]);
+  });
+
+  it("leaves the download to the background when the signal aborts first", async () => {
+    const { runtime, service } = createService({ bucket: async () => 0 });
+    runtime.nextCheck({ isUpdateAvailable: true, updateInfo: rolledOutUpdate });
+    const limit = new AbortController();
+    let download: { resolve(): void } | undefined;
+    const onBeforeQuit = vi.fn(async () => undefined);
+    const launched = launch(service, {
+      signal: limit.signal,
+      shouldInstall: async () => {
+        download = runtime.beginUpdateDownload(rolledOutUpdate);
+        return true;
+      },
+      onBeforeQuit,
+    });
+    await settle();
+    limit.abort();
+    download?.resolve();
+    await launched.finished;
+
+    expect(onBeforeQuit).not.toHaveBeenCalled();
+    expect(runtime.installModes).toEqual([]);
+    runtime.nextCheck({ isUpdateAvailable: true, updateInfo: rolledOutUpdate });
+    const check = await service.checkForAppUpdate({
+      currentVersion: "1.2.3",
+      releaseChannel: "stable",
+      intent: "automatic",
+    });
+    expect(check.readyToInstall).toBe(true);
+  });
+
+  it("opens the running version when the installer reports a failure later", async () => {
+    const { runtime, service } = createService({ bucket: async () => 0 });
+    runtime.nextCheck({ isUpdateAvailable: true, updateInfo: rolledOutUpdate });
+    const launched = launch(service);
+    await settle();
+    expect(launched.isSettled()).toBe(false);
+    runtime.failRuntime(new Error("code signature did not pass validation"));
+    await launched.finished;
+    expect(runtime.cancelledRestarts).toBe(1);
+  });
+
+  it("opens the running version when the installer fails to start", async () => {
+    const { runtime, service } = createService({ bucket: async () => 0 });
+    runtime.nextCheck({ isUpdateAvailable: true, updateInfo: rolledOutUpdate });
+    runtime.installError = new Error("spawn EACCES");
+    await launch(service).finished;
+    expect(runtime.cancelledRestarts).toBe(1);
+  });
+
+  it("does not restart the app later when the signal aborts during the install", async () => {
+    const { runtime, service } = createService({ bucket: async () => 0 });
+    runtime.nextCheck({ isUpdateAvailable: true, updateInfo: rolledOutUpdate });
+    const limit = new AbortController();
+    const launched = launch(service, { signal: limit.signal });
+    await settle();
+    limit.abort();
+    await launched.finished;
+    expect(runtime.cancelledRestarts).toBe(1);
   });
 });

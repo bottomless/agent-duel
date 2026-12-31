@@ -3104,6 +3104,14 @@ export class VoiceAssistantWebSocketServer {
     };
   }
 
+  /** Whether stopping the daemon now would cut off an agent or a battle. */
+  hasRunningWork(): boolean {
+    const agentWorking = this.agentManager
+      .listAgents()
+      .some((agent) => agent.lifecycle === "running" || agent.lifecycle === "initializing");
+    return agentWorking || this.arenaActivity.hasRunningBattle();
+  }
+
   private async listArenaActivityOwners(): Promise<ArenaActivityOwner[]> {
     const [records, workspaces, projects] = await Promise.all([
       this.agentStorage.listAll(),

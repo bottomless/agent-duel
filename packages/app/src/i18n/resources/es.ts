@@ -2211,6 +2211,10 @@ export const es: TranslationResources = {
       restore: "Restaurar ventana",
       close: "Cerrar ventana",
     },
+    launchUpdate: {
+      title: "Actualizando a {{version}}",
+      detail: "Agent Duel se volverá a abrir al terminar.",
+    },
     quitting: {
       title: "Saliendo de Agent Duel...",
       detail: "Deteniendo el demonio local.",
