@@ -986,6 +986,8 @@ async function runCliPassthroughIfRequested(): Promise<boolean> {
 function updateAppOnLaunch(): LaunchUpdate {
   // The app that reopens after the update would not know what this launch was asked to open.
   if (askedToOpenTarget) return NO_LAUNCH_UPDATE;
+  // The Windows installer opened the app. If its install failed, trying again now would fail too.
+  if (process.argv.includes("--updated")) return NO_LAUNCH_UPDATE;
   return startLaunchUpdate({
     attempt: createLaunchUpdateAttempt(path.join(app.getPath("userData"), ".launch-update")),
     isDaemonWorking: isRunningDaemonWorking,
