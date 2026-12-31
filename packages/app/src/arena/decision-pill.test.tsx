@@ -305,7 +305,7 @@ describe("ArenaDecisionPill", () => {
     expect(view.getByText("Agent B is waiting for your answer")).toBeTruthy();
     expect(view.queryByText("Agent B is still working")).toBeNull();
     const jumped = vi.fn();
-    const unsubscribe = subscribeArenaJumpToPane("turn-1", "b", jumped);
+    const unsubscribe = subscribeArenaJumpToPane("turn-1", jumped);
     fireEvent.click(view.getByTestId("arena-working-b"));
     expect(jumped).toHaveBeenCalledTimes(1);
     unsubscribe();

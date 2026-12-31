@@ -1,32 +1,29 @@
 import type { ArenaSide } from "@getpaseo/protocol/arena/rpc-schemas";
 
 /**
- * A request to bring a side's pane to its latest content, announced to the pane itself.
+ * A request to bring a side's pane, at its latest content, into view.
  *
- * The decision pill and the pane sit in different halves of the chat (`agent-panel.tsx` vs.
- * `battle-view.tsx`), so this is the same cross-half signal shape as `reply-sent.ts`.
+ * The decision pill and the panes sit in different halves of the chat (`agent-panel.tsx` vs.
+ * `battle-view.tsx`), so this is the same cross-half signal shape as `reply-sent.ts`. Two places
+ * hear it: the pane scrolls its own thread, and the panes scroll the chat.
  */
-type ArenaJumpToPaneListener = () => void;
+type ArenaJumpToPaneListener = (side: ArenaSide) => void;
 
-const listenersByTurnAndSide = new Map<string, ArenaJumpToPaneListener>();
-
-function key(turnId: string, side: ArenaSide): string {
-  return `${turnId}:${side}`;
-}
+const listenersByTurn = new Map<string, Set<ArenaJumpToPaneListener>>();
 
 export function announceArenaJumpToPane(turnId: string, side: ArenaSide): void {
-  listenersByTurnAndSide.get(key(turnId, side))?.();
+  for (const listener of listenersByTurn.get(turnId) ?? []) listener(side);
 }
 
 export function subscribeArenaJumpToPane(
   turnId: string,
-  side: ArenaSide,
   listener: ArenaJumpToPaneListener,
 ): () => void {
-  listenersByTurnAndSide.set(key(turnId, side), listener);
+  const listeners = listenersByTurn.get(turnId) ?? new Set<ArenaJumpToPaneListener>();
+  listenersByTurn.set(turnId, listeners);
+  listeners.add(listener);
   return () => {
-    if (listenersByTurnAndSide.get(key(turnId, side)) === listener) {
-      listenersByTurnAndSide.delete(key(turnId, side));
-    }
+    listeners.delete(listener);
+    if (listeners.size === 0) listenersByTurn.delete(turnId);
   };
 }

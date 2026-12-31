@@ -68,6 +68,7 @@ import { BATTLE_GUTTER, BATTLE_RAIL, STACKED_PANES_BREAKPOINT } from "./battle-l
 import { isArenaBattleOnScreen } from "./summary-anchor";
 import { arenaReplyAnswered, arenaReplyReaches, subscribeArenaReplySent } from "./reply-sent";
 import { subscribeArenaJumpToPane } from "./jump-to-pane";
+import { useBottomOverlayClearance } from "@/agent-stream/bottom-overlay-inset";
 import { useRevealInStream } from "@/agent-stream/reveal-position";
 import { useStableEvent } from "@/hooks/use-stable-event";
 import { arenaPromptAttachmentPills } from "./prompt-attachment-pills";
@@ -523,7 +524,9 @@ const BattlePane = memo(function BattlePane({
   // permission card, its latest content while it waits, into view.
   useEffect(() => {
     if (!turnId) return;
-    return subscribeArenaJumpToPane(turnId, side, jumpToLatest);
+    return subscribeArenaJumpToPane(turnId, (target) => {
+      if (target === side) jumpToLatest();
+    });
   }, [jumpToLatest, side, turnId]);
   // Scrolls the thread so the message sits just below its top, and stops following the latest
   // output. A null message is the turn's prompt, which shows above both panes rather than in the
@@ -803,17 +806,48 @@ function BattlePanes({
   // the panes come into view under them.
   // Stacked panes are taller together than the chat, so there the pane replied to comes into view.
   const bothShown = paneView === "both";
-  const revealReply = useStableEvent((target: ArenaReplyTarget, moment: "sent" | "answered") => {
+  const paneToReveal = useStableEvent((target: ArenaReplyTarget) => {
     const panes = panesRef.current;
-    if (!isWeb || !revealInStream || !(panes instanceof HTMLElement)) return;
+    if (!isWeb || !(panes instanceof HTMLElement)) return null;
     const onePane = stacked && bothShown && target !== "both";
-    const revealed = onePane ? panes.querySelector(`[data-testid="arena-pane-${target}"]`) : panes;
-    if (!(revealed instanceof HTMLElement)) return;
+    const element = onePane ? panes.querySelector(`[data-testid="arena-pane-${target}"]`) : panes;
+    if (!(element instanceof HTMLElement)) return null;
     const headers = headersRef.current;
-    const clearance = headers instanceof HTMLElement ? headers.offsetHeight : 0;
-    if (moment === "sent") revealInStream.reveal(revealed, clearance);
-    else revealInStream.revealAgain(revealed, clearance);
+    return { element, coveredTop: headers instanceof HTMLElement ? headers.offsetHeight : 0 };
   });
+  const revealReply = useStableEvent((target: ArenaReplyTarget, moment: "sent" | "answered") => {
+    const revealed = paneToReveal(target);
+    if (!revealInStream || !revealed) return;
+    const { element, coveredTop } = revealed;
+    if (moment === "sent") revealInStream.reveal(element, { coveredTop });
+    else revealInStream.revealAgain(element, { coveredTop });
+  });
+  // The decision row's "waiting for your answer" brings the question to the reader wherever the
+  // chat is scrolled to, clear of the row itself. The question ends its pane, so in a window too
+  // low for the whole pane its end shows. A pane hidden behind the expanded other one shows first.
+  const coveredBottom = useBottomOverlayClearance();
+  const paneToShowRef = useRef<ArenaSide | null>(null);
+  const showWaitingPane = useStableEvent((side: ArenaSide) => {
+    if (!bothShown && paneView !== side) {
+      paneToShowRef.current = side;
+      onPaneViewChange("both");
+      return;
+    }
+    const revealed = paneToReveal(side);
+    if (!revealInStream || !revealed) return;
+    const { element, coveredTop } = revealed;
+    revealInStream.reveal(element, { coveredTop, coveredBottom, preferEnd: true });
+  });
+  useEffect(() => {
+    if (!turnId) return;
+    return subscribeArenaJumpToPane(turnId, showWaitingPane);
+  }, [showWaitingPane, turnId]);
+  useEffect(() => {
+    const side = paneToShowRef.current;
+    if (!side || !bothShown) return;
+    paneToShowRef.current = null;
+    showWaitingPane(side);
+  }, [bothShown, showWaitingPane]);
   const finishedA = runIsFinal(runA);
   const finishedB = runIsFinal(runB);
   const finished = useMemo(() => ({ a: finishedA, b: finishedB }), [finishedA, finishedB]);

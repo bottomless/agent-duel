@@ -842,7 +842,9 @@ choice while the battle runs sits there too. While neither result is selectable,
 button. When one result becomes selectable, the row becomes the same gray pill as the vote, with
 `Stop` in the middle and each side's place holding what applies to it: `Choose A early` or
 `Choose B early` on the finished side, and the working side's status (`Agent A is still working`,
-with its colour dot) on the other, as the pill's quiet part, where `Tie` sits at the vote. The
+with its colour dot) on the other, as the pill's quiet part, where `Tie` sits at the vote. A working
+side stopped for a question or permission says so there instead, and pressing it brings that pane's
+question into view, both in its thread and in the chat. The
 running row and the vote then read as one control in two states. In every such pill both sides
 share a width, the wider side's (`ArenaBalancedChoiceGroup`), so its middle, `Stop`, then `Tie`,
 then `Tie` with the models' names around it, sits at the exact centre and never moves. A hint line above the buttons
