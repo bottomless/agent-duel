@@ -5,6 +5,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import {
   DictationCancelButton,
   DictationComposerPanel,
+  DictationDraft,
   DictationWaveform,
 } from "./dictation-controls";
 
@@ -46,31 +47,57 @@ function renderPanel(props: PanelProps) {
   return container;
 }
 
-it("wraps a long transcript and grows with it so the whole sentence stays visible", () => {
-  const short = renderPanel({ phase: "recording", transcript: "hello" });
-  const shortHeight = within(short).getByTestId("composer-dictation-transcript").offsetHeight;
+function Draft({ draft, transcript, maxHeight }: DraftProps) {
+  const view = useMemo(() => ({ phase: "recording" as const, transcript }), [transcript]);
+  const style = useMemo(
+    () => ({ display: "flex", flexDirection: "column", width: "100%", maxHeight }) as const,
+    [maxHeight],
+  );
+  return (
+    <div style={style}>
+      <DictationDraft draft={draft} view={view} textStyle={undefined} />
+    </div>
+  );
+}
 
-  const long = renderPanel({
-    phase: "recording",
-    transcript: `${"word ".repeat(80)}latest`,
-  });
-  const line = within(long).getByTestId("composer-dictation-transcript");
-  expect(getComputedStyle(line).whiteSpace).toBe("pre-wrap");
-  expect(line.offsetHeight).toBeGreaterThan(shortHeight * 2);
-  expect(line.scrollWidth).toBeLessThanOrEqual(line.clientWidth);
-  expect(line.textContent).toMatch(/latest$/);
+interface DraftProps {
+  draft: string;
+  transcript: string;
+  maxHeight?: number;
+}
+
+function renderDraft(props: DraftProps) {
+  const container = mount(<Draft {...props} />);
+  return within(container).getByTestId("composer-dictation-draft");
+}
+
+it("reads the draft and the spoken words as the one message they become", () => {
+  expect(renderDraft({ draft: "Read the file.", transcript: "Then fix it." }).textContent).toBe(
+    "Read the file. Then fix it.",
+  );
+  expect(renderDraft({ draft: "", transcript: "Then fix it." }).textContent).toBe("Then fix it.");
+  expect(renderDraft({ draft: "Read the file.", transcript: "" }).textContent).toBe(
+    "Read the file. message.dictation.listening",
+  );
+});
+
+it("wraps a long transcript and grows with it, then follows its newest words", async () => {
+  const transcript = `${"word ".repeat(80)}latest`;
+  const short = renderDraft({ draft: "", transcript: "hello" });
+  const long = renderDraft({ draft: "", transcript });
+  expect(long.offsetHeight).toBeGreaterThan(short.offsetHeight * 2);
+  expect(long.scrollWidth).toBeLessThanOrEqual(long.clientWidth);
+
+  const capped = renderDraft({ draft: "", transcript, maxHeight: 60 });
+  expect(capped.offsetHeight).toBe(60);
+  await waitFor(() =>
+    expect(capped.scrollTop + capped.clientHeight).toBeGreaterThanOrEqual(capped.scrollHeight - 1),
+  );
 });
 
 it("wraps right-to-left text without clipping its end", () => {
-  const container = renderPanel({
-    phase: "recording",
-    transcript: `${"كلمة ".repeat(60)}أخيرة`,
-  });
-  const line = within(container).getByTestId("composer-dictation-transcript");
-  expect(line.scrollWidth).toBeLessThanOrEqual(line.clientWidth);
-  expect(line.getBoundingClientRect().right).toBeLessThanOrEqual(
-    container.getBoundingClientRect().right,
-  );
+  const draft = renderDraft({ draft: "", transcript: `${"كلمة ".repeat(60)}أخيرة` });
+  expect(draft.scrollWidth).toBeLessThanOrEqual(draft.clientWidth);
 });
 
 it("keeps retry and discard inside the panel after a failure", () => {
@@ -88,6 +115,13 @@ it("keeps retry and discard inside the panel after a failure", () => {
   fireEvent.click(within(container).getByTestId("composer-dictation-discard"));
   expect(onRetry).toHaveBeenCalledTimes(1);
   expect(onDiscard).toHaveBeenCalledTimes(1);
+});
+
+it("keeps the words of a failed take in the panel, and leaves them to the draft before that", () => {
+  const failed = renderPanel({ phase: "failed", transcript: "so far" });
+  expect(within(failed).getByTestId("composer-dictation-transcript").textContent).toBe("so far");
+  const processing = renderPanel({ phase: "processing", transcript: "so far" });
+  expect(within(processing).queryByTestId("composer-dictation-transcript")).toBeNull();
 });
 
 it("offers no retry while recording or processing", () => {
@@ -135,12 +169,31 @@ it("draws live input levels as taller dots on the right, and holds still with re
   expect(new Set(stillDots.map((dot) => dot.offsetHeight)).size).toBe(1);
 });
 
-it("offers an accessible cancel button that fires once", () => {
-  const onPress = vi.fn();
-  const container = mount(
-    <DictationCancelButton onPress={onPress} style={undefined} iconSize={16} />,
+it("shortens to a meter at the end of the row that follows the voice with reduced motion", async () => {
+  const container = mount(<DictationWaveform volume={1} live reducedMotion compact />);
+  const waveform = within(container).getByTestId("composer-dictation-waveform");
+  expect(waveform.getBoundingClientRect().width).toBe(112);
+  expect(waveform.getBoundingClientRect().left).toBeGreaterThan(
+    container.getBoundingClientRect().left + 150,
   );
-  fireEvent.click(within(container).getByTestId("composer-dictation-cancel"));
-  expect(within(container).getByLabelText("message.dictation.cancel")).toBeTruthy();
+  await waitFor(() => {
+    const dots = within(container).getAllByTestId("composer-dictation-waveform-dot");
+    expect(dots[dots.length - 1].offsetHeight).toBeGreaterThan(dots[0].offsetHeight);
+  });
+});
+
+it("cancels from an accessible button, and keeps it in place but inert when disabled", () => {
+  const onPress = vi.fn();
+  const enabled = mount(
+    <DictationCancelButton onPress={onPress} disabled={false} style={undefined} iconSize={16} />,
+  );
+  expect(within(enabled).getByLabelText("message.dictation.cancel")).toBeTruthy();
+  fireEvent.click(within(enabled).getByTestId("composer-dictation-cancel"));
+  expect(onPress).toHaveBeenCalledTimes(1);
+
+  const disabled = mount(
+    <DictationCancelButton onPress={onPress} disabled style={undefined} iconSize={16} />,
+  );
+  fireEvent.click(within(disabled).getByTestId("composer-dictation-cancel"));
   expect(onPress).toHaveBeenCalledTimes(1);
 });

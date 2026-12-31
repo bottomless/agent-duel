@@ -32,33 +32,26 @@ interface DictationTranscriptContext {
   attachments: MessagePayload["attachments"];
   cwd: string;
   autoSend: boolean;
-  /** Attachments are still uploading: insert the text but hold the send, like a normal send. */
-  uploadsPending?: boolean;
+  /** The composer cannot send right now: keep the words in the draft for the user to send. */
+  isSendBlocked: boolean;
 }
 
-export type DictationTranscriptOutcome = "empty" | "inserted" | "sent" | "send-deferred";
+/** What stands between the draft and the words dictated after it. */
+export function dictationSeparator(draft: string): string {
+  return draft.length > 0 && !/\s$/.test(draft) ? " " : "";
+}
 
-export function applyDictationTranscript(
-  text: string,
-  ctx: DictationTranscriptContext,
-): DictationTranscriptOutcome {
-  if (!text) return "empty";
-  const shouldPad = ctx.value.length > 0 && !/\s$/.test(ctx.value);
-  const nextValue = `${ctx.value}${shouldPad ? " " : ""}${text}`;
-
-  if (!ctx.autoSend) {
-    ctx.replaceText(nextValue);
-    return "inserted";
-  }
+export function applyDictationTranscript(text: string, ctx: DictationTranscriptContext): void {
+  if (!text) return;
+  const nextValue = `${ctx.value}${dictationSeparator(ctx.value)}${text}`;
 
   ctx.replaceText(nextValue);
-
-  if (ctx.uploadsPending) return "send-deferred";
+  if (!ctx.autoSend || ctx.isSendBlocked) return;
 
   if (ctx.defaultSendBehavior === "queue" && ctx.isAgentRunning && ctx.onQueue) {
     ctx.onQueue({ text: nextValue, attachments: ctx.attachments, cwd: ctx.cwd });
     ctx.replaceText("");
-    return "sent";
+    return;
   }
 
   ctx.onSubmit({
@@ -67,16 +60,15 @@ export function applyDictationTranscript(
     cwd: ctx.cwd,
     forceSend: ctx.isAgentRunning || undefined,
   });
-  return "sent";
 }
 
 interface MessageInputKeyboardActions {
   focusInput: () => void;
   isDictationRecording: () => boolean;
   /** A take is being transcribed or has failed: the send keys must not send around it. */
-  isDictationBusy?: () => boolean;
-  /** Attachments are uploading, so a dictated send has to wait. */
-  isSendBlocked?: () => boolean;
+  isDictationBusy: () => boolean;
+  /** The composer cannot send right now, such as while attachments upload. */
+  isSendBlocked: () => boolean;
   markTranscriptForSend: () => void;
   confirmDictation: () => void | Promise<void>;
   cancelDictation: () => void | Promise<void>;
@@ -163,12 +155,12 @@ export function runMessageInputKeyboardAction(
   }
   if (action === "send" || action === "dictation-confirm") {
     if (actions.isDictationRecording()) {
-      if (actions.isSendBlocked?.()) return true;
+      if (actions.isSendBlocked()) return true;
       actions.markTranscriptForSend();
       void actions.confirmDictation();
       return true;
     }
-    return actions.isDictationBusy?.() ?? false;
+    return actions.isDictationBusy();
   }
   if (action === "dictation-cancel") {
     if (actions.isDictationRecording()) {
@@ -179,7 +171,8 @@ export function runMessageInputKeyboardAction(
   }
   if (action === "dictation-toggle") {
     if (actions.isDictationRecording()) {
-      actions.markTranscriptForSend();
+      // The shortcut always stops the take; a blocked send leaves the words in the draft.
+      if (!actions.isSendBlocked()) actions.markTranscriptForSend();
       void actions.confirmDictation();
     } else {
       void actions.startDictation();
@@ -236,8 +229,11 @@ export interface DictationComposerView {
   canRetry: boolean;
   /** Whether the recording can be discarded with the X button. */
   canCancel: boolean;
-  /** The toolbar swaps its agent controls for the waveform. */
-  showsWaveform: boolean;
+  /**
+   * From the first word until the transcript lands or the take fails. The draft and its
+   * attachments are locked, and the toolbar swaps its controls for the X and the waveform.
+   */
+  isInProgress: boolean;
 }
 
 /**
@@ -264,27 +260,12 @@ export function resolveDictationComposerView(input: {
     canConfirm: phase === "recording" || phase === "paused",
     canRetry: phase === "failed",
     canCancel: phase === "recording" || phase === "paused",
-    showsWaveform: phase !== "failed",
+    isInProgress: phase !== "failed",
   };
 }
 
-/**
- * The text input stays read-only from Send until the dictated message has gone out, so
- * nothing typed in between can join it. A failed take hands the input back.
- */
-export function resolveDictationInputLocked(input: {
-  view: DictationComposerView | null;
-  sendRequested: boolean;
-}): boolean {
-  return input.sendRequested && input.view?.phase !== "failed";
-}
-
-/** Enter in the text input: dictation owns it while a take is active or its send is pending. */
-export function shouldBlockEnterForDictation(input: {
-  view: DictationComposerView | null;
-  inputLocked: boolean;
-}): boolean {
-  return input.view !== null || input.inputLocked;
+export function isDictationTakeInProgress(view: DictationComposerView | null): boolean {
+  return view?.isInProgress ?? false;
 }
 
 const WAVEFORM_DOT_PITCH = 7;
@@ -293,6 +274,22 @@ const WAVEFORM_DOT_PITCH = 7;
 export function resolveWaveformDotCount(width: number): number {
   if (!Number.isFinite(width) || width <= 0) return 0;
   return Math.max(0, Math.min(96, Math.floor(width / WAVEFORM_DOT_PITCH)));
+}
+
+// In decibels of the recorder's volume. Measured on a laptop microphone: a quiet room stays under
+// the first, speech across a desk lands between them.
+const WAVEFORM_SILENT_DB = -34;
+const WAVEFORM_LOUD_DB = -4;
+
+/**
+ * How tall a bar stands for this volume, from 0 to 1. Loudness is heard in ratios, so a bar drawn
+ * from the raw volume barely leaves its dot at the level of ordinary speech.
+ */
+export function resolveWaveformLevel(volume: number): number {
+  if (!(volume > 0)) return 0;
+  const decibels = 20 * Math.log10(volume);
+  const level = (decibels - WAVEFORM_SILENT_DB) / (WAVEFORM_LOUD_DB - WAVEFORM_SILENT_DB);
+  return Math.min(1, Math.max(0, level));
 }
 
 /** Newest level enters on the right; the history never outgrows the slot. */
@@ -327,8 +324,7 @@ export function runDictationButtonPress(ctx: DictationPressContext): void {
 
 interface DictationSendContext {
   view: DictationComposerView | null;
-  /** Attachments are still uploading: a dictated send waits, as a normal send does. */
-  uploadsPending?: boolean;
+  isSendBlocked: boolean;
   insertAndSend: () => void | Promise<void>;
   send: () => void;
 }
@@ -339,29 +335,7 @@ export function runDictationAwareSend(ctx: DictationSendContext): void {
     ctx.send();
     return;
   }
-  if (ctx.view.canConfirm && !ctx.uploadsPending) {
+  if (ctx.view.canConfirm && !ctx.isSendBlocked) {
     void ctx.insertAndSend();
   }
-}
-
-export interface DictationToolbarView {
-  showsWaveform: boolean;
-  waveformLive: boolean;
-  canCancel: boolean;
-}
-
-const NO_DICTATION_TOOLBAR: DictationToolbarView = {
-  showsWaveform: false,
-  waveformLive: false,
-  canCancel: false,
-};
-
-/** What the toolbar changes while dictating: the waveform, whether it samples, and the X. */
-export function resolveDictationToolbar(view: DictationComposerView | null): DictationToolbarView {
-  if (!view) return NO_DICTATION_TOOLBAR;
-  return {
-    showsWaveform: view.showsWaveform,
-    waveformLive: view.phase === "recording",
-    canCancel: view.canCancel,
-  };
 }

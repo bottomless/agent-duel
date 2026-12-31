@@ -315,7 +315,7 @@ interface RenderAttachmentTrayArgs {
   serverId: string;
   selectedAttachments: ComposerAttachment[];
   pendingFiles: PendingFileAttachment[];
-  isComposerLocked: boolean;
+  isDraftLocked: boolean;
   handleOpenAttachment: (attachment: ComposerAttachment) => void;
   handleRemoveAttachment: (index: number) => void;
   labels: {
@@ -332,7 +332,7 @@ function renderAttachmentTray(args: RenderAttachmentTrayArgs): ReactElement | nu
     serverId,
     selectedAttachments,
     pendingFiles,
-    isComposerLocked,
+    isDraftLocked,
     handleOpenAttachment,
     handleRemoveAttachment,
     labels,
@@ -345,7 +345,7 @@ function renderAttachmentTray(args: RenderAttachmentTrayArgs): ReactElement | nu
           serverId,
           attachment,
           index,
-          disabled: isComposerLocked,
+          disabled: isDraftLocked,
           onOpen: handleOpenAttachment,
           onRemove: handleRemoveAttachment,
           labels,
@@ -366,6 +366,7 @@ function renderAttachmentTray(args: RenderAttachmentTrayArgs): ReactElement | nu
 
 interface RenderQueueTrackArgs {
   queuedMessages: readonly QueuedMessage[];
+  isDraftLocked: boolean;
   handleEditQueuedMessage: (id: string) => void;
   handleSendQueuedNow: (id: string) => Promise<void>;
   editLabel: string;
@@ -373,8 +374,14 @@ interface RenderQueueTrackArgs {
 }
 
 function renderQueueTrack(args: RenderQueueTrackArgs): ReactElement | null {
-  const { queuedMessages, handleEditQueuedMessage, handleSendQueuedNow, editLabel, sendNowLabel } =
-    args;
+  const {
+    queuedMessages,
+    isDraftLocked,
+    handleEditQueuedMessage,
+    handleSendQueuedNow,
+    editLabel,
+    sendNowLabel,
+  } = args;
   if (queuedMessages.length === 0) return null;
   return (
     <View style={styles.queueTrack}>
@@ -382,6 +389,7 @@ function renderQueueTrack(args: RenderQueueTrackArgs): ReactElement | null {
         <QueuedMessageRow
           key={item.id}
           item={item}
+          isEditDisabled={isDraftLocked}
           onEdit={handleEditQueuedMessage}
           onSendNow={handleSendQueuedNow}
           editLabel={editLabel}
@@ -627,6 +635,8 @@ function resolveMessageInputPassthroughAction(
 
 interface QueuedMessageRowProps {
   item: QueuedMessage;
+  /** Editing replaces the draft, so it waits while the draft is locked. */
+  isEditDisabled: boolean;
   onEdit: (id: string) => void;
   onSendNow: (id: string) => void;
   editLabel: string;
@@ -635,6 +645,7 @@ interface QueuedMessageRowProps {
 
 function QueuedMessageRow({
   item,
+  isEditDisabled,
   onEdit,
   onSendNow,
   editLabel,
@@ -661,7 +672,8 @@ function QueuedMessageRow({
       <View style={styles.queueActions}>
         <Pressable
           onPress={handleEdit}
-          style={styles.queueActionButton}
+          disabled={isEditDisabled}
+          style={[styles.queueActionButton, isEditDisabled && styles.queueActionButtonDisabled]}
           accessibilityLabel={editLabel}
           accessibilityRole="button"
         >
@@ -954,8 +966,11 @@ interface ComposerProps {
   agentControls?: DraftAgentControlsProps;
   /** Content rendered above the composer input surface. */
   topContent?: ReactNode;
-  /** Content rendered in the toolbar's left group, after the agent controls. */
-  leftContent?: ReactNode;
+  /**
+   * Who a reply goes to, rendered before the agent controls. Dictation hides those and keeps
+   * this, because Send works straight from a recording.
+   */
+  replyTargetContent?: ReactNode;
   /** Extra styles merged onto the message input wrapper (e.g. elevated background). */
   inputWrapperStyle?: import("react-native").ViewStyle;
   /** Optional panel/container layout breakpoint. Defaults to the screen breakpoint. */
@@ -1209,7 +1224,7 @@ function ComposerContentImpl({
   onAttentionPromptSend,
   agentControls,
   topContent,
-  leftContent: leftContentProp,
+  replyTargetContent,
   inputWrapperStyle,
   isCompactLayout: isCompactLayoutOverride,
   inputMode = "chat",
@@ -1357,6 +1372,9 @@ function ComposerContentImpl({
     agentId,
   });
   const isComposerLocked = resolveIsComposerLocked(submitBehavior, isSubmitLoading);
+  // Dictation holds the draft as it is until the transcript has joined it.
+  const [isDictationInProgress, setIsDictationInProgress] = useState(false);
+  const isDraftLocked = isComposerLocked || isDictationInProgress;
   const keyboardHandlerIdRef = useRef(
     `message-input:${serverId}:${agentId}:${Math.random().toString(36).slice(2)}`,
   );
@@ -1431,12 +1449,12 @@ function ComposerContentImpl({
     },
     [dismissOverlays],
   );
-  const isComposerLockedRef = useRef(isComposerLocked);
-  isComposerLockedRef.current = isComposerLocked;
+  const isDraftLockedRef = useRef(isDraftLocked);
+  isDraftLockedRef.current = isDraftLocked;
   const composerInput = useMemo<ComposerInput>(
     () => ({
-      locked: isComposerLocked,
-      isLocked: () => isComposerLockedRef.current,
+      locked: isDraftLocked,
+      isLocked: () => isDraftLockedRef.current,
       isLive: isInputLive,
       revealed: inputRevealed,
       isRevealed: isInputRevealed,
@@ -1451,7 +1469,7 @@ function ComposerContentImpl({
       attachments,
       inputRevealed,
       insertUserInput,
-      isComposerLocked,
+      isDraftLocked,
       isInputLive,
       isInputRevealed,
       replaceUserInput,
@@ -2337,15 +2355,15 @@ function ComposerContentImpl({
   ]);
   const leftContent = useMemo(
     () =>
-      leftContentProp ? (
+      replyTargetContent ? (
         <View style={styles.leftContentRow}>
-          {leftContentProp}
+          {replyTargetContent}
           {agentControlsContent}
         </View>
       ) : (
         agentControlsContent
       ),
-    [agentControlsContent, leftContentProp],
+    [agentControlsContent, replyTargetContent],
   );
 
   const handleAttachButtonRef = useCallback((node: View | null) => {
@@ -2438,7 +2456,7 @@ function ComposerContentImpl({
         serverId,
         selectedAttachments,
         pendingFiles,
-        isComposerLocked,
+        isDraftLocked,
         handleOpenAttachment,
         handleRemoveAttachment,
         labels: {
@@ -2457,7 +2475,7 @@ function ComposerContentImpl({
     [
       handleOpenAttachment,
       handleRemoveAttachment,
-      isComposerLocked,
+      isDraftLocked,
       serverId,
       selectedAttachments,
       pendingFiles,
@@ -2469,12 +2487,13 @@ function ComposerContentImpl({
     () =>
       renderQueueTrack({
         queuedMessages: visibleQueuedMessages,
+        isDraftLocked,
         handleEditQueuedMessage,
         handleSendQueuedNow,
         editLabel: t("composer.attachments.editQueuedMessage"),
         sendNowLabel: t("composer.attachments.sendQueuedMessageNow"),
       }),
-    [handleEditQueuedMessage, handleSendQueuedNow, t, visibleQueuedMessages],
+    [handleEditQueuedMessage, handleSendQueuedNow, isDraftLocked, t, visibleQueuedMessages],
   );
 
   const autocompleteConfiguration = useMemo(
@@ -2514,7 +2533,7 @@ function ComposerContentImpl({
       onGenericFiles: handleGenericFilesDropped,
       onWorkspaceFile: handleWorkspaceFileDropped,
     },
-    { disabled: disabled || isSubmitLoadingVisible },
+    { disabled: disabled || isSubmitLoadingVisible || isDictationInProgress },
   );
 
   // Focusing the composer on a touch screen raises the on-screen keyboard over the conversation.
@@ -2557,7 +2576,7 @@ function ComposerContentImpl({
               recall={recall}
               inputRef={messageInputRef}
               anchorStyle={messageInputContainerStyle}
-              show={mode.showAutocomplete && !isFullscreen}
+              show={mode.showAutocomplete && !isFullscreen && !isDictationInProgress}
               ref={autocompleteRef}
               configuration={autocompleteConfiguration}
             >
@@ -2601,6 +2620,7 @@ function ComposerContentImpl({
                   autoFocusKey={`${serverId}:${agentId}:${autoFocusKey ?? ""}`}
                   disabled={disabled || isSubmitLoading}
                   leftContent={leftContent}
+                  dictationLeftContent={replyTargetContent}
                   beforeVoiceContent={beforeVoiceContent}
                   activeActionContent={hasActiveTurn ? activeActionContent : undefined}
                   voiceServerId={serverId}
@@ -2613,6 +2633,7 @@ function ComposerContentImpl({
                   onSelectionChange={handleSelectionChange}
                   onFocusChange={handleFocusChange}
                   onHeightChange={onComposerHeightChange}
+                  onDictationInProgressChange={setIsDictationInProgress}
                   inputWrapperStyle={inputWrapperStyle}
                   attachmentSlot={attachmentTray}
                   inputMode={inputMode}
@@ -2633,7 +2654,7 @@ function ComposerContentImpl({
                 title={t("composer.github.title", {
                   context: forgePresentation.changeRequestContext,
                 })}
-                open={isGithubPickerOpen}
+                open={isGithubPickerOpen && !isDictationInProgress}
                 onOpenChange={handleGithubPickerOpenChange}
                 onSearchQueryChange={setGithubSearchQuery}
                 desktopPlacement="top-start"
@@ -2641,7 +2662,7 @@ function ComposerContentImpl({
                 emptyText={githubEmptyText}
                 renderOption={renderGithubPickerOption}
               />
-              {pluginAttachments.picker}
+              {isDictationInProgress ? null : pluginAttachments.picker}
             </ComposerAutocompleteBinding>
           </View>
         </View>
@@ -2792,6 +2813,9 @@ const styles = StyleSheet.create((theme: Theme) => ({
     alignItems: "center",
     justifyContent: "center",
     backgroundColor: theme.colors.surface2,
+  },
+  queueActionButtonDisabled: {
+    opacity: 0.5,
   },
   queueSendButton: {
     backgroundColor: theme.colors.accent,

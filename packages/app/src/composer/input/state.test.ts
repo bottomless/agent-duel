@@ -4,11 +4,9 @@ import {
   computeCanStartDictation,
   pushWaveformLevel,
   resolveDictationComposerView,
-  resolveDictationInputLocked,
-  resolveDictationToolbar,
   resolveWaveformDotCount,
+  resolveWaveformLevel,
   runDictationAwareSend,
-  shouldBlockEnterForDictation,
   runDictationButtonPress,
   type MessageInputEnterContext,
   resolveActiveSendBehavior,
@@ -35,6 +33,8 @@ function createDictationKeyboard({ startsRecording }: { startsRecording: boolean
       runMessageInputKeyboardAction("dictation-toggle", {
         focusInput: () => undefined,
         isDictationRecording: () => isRecording,
+        isDictationBusy: () => isRecording,
+        isSendBlocked: () => false,
         markTranscriptForSend: () => actions.push("send transcript"),
         startDictation: () => {
           actions.push("start");
@@ -172,6 +172,7 @@ describe("dictation transcript behavior", () => {
       attachments: [],
       cwd: "/repo",
       autoSend: true,
+      isSendBlocked: false,
     });
 
     expect(actions).toEqual([
@@ -180,38 +181,21 @@ describe("dictation transcript behavior", () => {
     ]);
   });
 
-  it("inserts but does not submit while attachments are still uploading", () => {
+  it("keeps the transcript in the draft when the composer cannot send", () => {
     const actions: string[] = [];
-    const outcome = applyDictationTranscript("spoken prompt", {
-      value: "",
-      defaultSendBehavior: "interrupt",
-      isAgentRunning: false,
-      onQueue: undefined,
+    applyDictationTranscript("spoken prompt", {
+      value: "typed context",
+      defaultSendBehavior: "queue",
+      isAgentRunning: true,
+      onQueue: (payload) => actions.push(`queue:${payload.text}`),
       replaceText: (text) => actions.push(`replace:${text}`),
       onSubmit: (payload) => actions.push(`submit:${payload.text}`),
       attachments: [],
       cwd: "/repo",
       autoSend: true,
-      uploadsPending: true,
+      isSendBlocked: true,
     });
-    expect(outcome).toBe("send-deferred");
-    expect(actions).toEqual(["replace:spoken prompt"]);
-  });
-
-  it("reports whether the transcript was inserted, sent or empty", () => {
-    const base = {
-      value: "",
-      defaultSendBehavior: "interrupt" as const,
-      isAgentRunning: false,
-      onQueue: undefined,
-      replaceText: () => undefined,
-      onSubmit: () => undefined,
-      attachments: [],
-      cwd: "/repo",
-    };
-    expect(applyDictationTranscript("", { ...base, autoSend: true })).toBe("empty");
-    expect(applyDictationTranscript("hi", { ...base, autoSend: false })).toBe("inserted");
-    expect(applyDictationTranscript("hi", { ...base, autoSend: true })).toBe("sent");
+    expect(actions).toEqual(["replace:typed context spoken prompt"]);
   });
 });
 
@@ -614,6 +598,7 @@ describe("dictation in the composer", () => {
     const calls: string[] = [];
     runDictationAwareSend({
       view,
+      isSendBlocked: false,
       insertAndSend: () => void calls.push("insert and send"),
       send: () => void calls.push("send draft"),
     });
@@ -668,6 +653,8 @@ describe("dictation in the composer", () => {
     const actions = (isRecording: boolean) => ({
       focusInput: () => undefined,
       isDictationRecording: () => isRecording,
+      isDictationBusy: () => isRecording,
+      isSendBlocked: () => false,
       markTranscriptForSend: () => void calls.push("send transcript"),
       confirmDictation: () => void calls.push("confirm"),
       cancelDictation: () => void calls.push("cancel"),
@@ -707,84 +694,43 @@ describe("dictation in the composer", () => {
     expect(send(view)).toEqual([]);
   });
 
-  it("swaps the agent controls for the waveform and offers cancel while recording or paused", () => {
-    expect(recording).toMatchObject({ showsWaveform: true, canCancel: true });
+  it("stays in progress until the transcript lands or the take fails, and cancels before that", () => {
+    expect(recording).toMatchObject({ isInProgress: true, canCancel: true });
     const paused = resolveDictationComposerView({
       isRecording: true,
       isProcessing: false,
       status: "paused",
       partialTranscript: "",
     });
-    expect(paused).toMatchObject({ showsWaveform: true, canCancel: true });
+    expect(paused).toMatchObject({ isInProgress: true, canCancel: true });
     const processing = resolveDictationComposerView({
       isRecording: false,
       isProcessing: true,
       status: "recording",
       partialTranscript: "x",
     });
-    expect(processing).toMatchObject({ showsWaveform: true, canCancel: false });
+    expect(processing).toMatchObject({ isInProgress: true, canCancel: false });
     const failed = resolveDictationComposerView({
       isRecording: false,
       isProcessing: false,
       status: "failed",
       partialTranscript: "",
     });
-    expect(failed).toMatchObject({ showsWaveform: false, canCancel: false });
+    expect(failed).toMatchObject({ isInProgress: false, canCancel: false });
   });
 
-  it("drives the toolbar: waveform and X while recording, plain controls otherwise", () => {
-    expect(resolveDictationToolbar(recording)).toEqual({
-      showsWaveform: true,
-      waveformLive: true,
-      canCancel: true,
-    });
-    expect(resolveDictationToolbar(null)).toEqual({
-      showsWaveform: false,
-      waveformLive: false,
-      canCancel: false,
-    });
-  });
-
-  it("locks the input from Send until the message is out, and hands it back on failure", () => {
-    const processing = resolveDictationComposerView({
-      isRecording: false,
-      isProcessing: true,
-      status: "recording",
-      partialTranscript: "x",
-    });
-    const failed = resolveDictationComposerView({
-      isRecording: false,
-      isProcessing: false,
-      status: "failed",
-      partialTranscript: "",
-    });
-    expect(resolveDictationInputLocked({ view: recording, sendRequested: true })).toBe(true);
-    expect(resolveDictationInputLocked({ view: processing, sendRequested: true })).toBe(true);
-    // Transcript arrived but the send waits for uploads: no view, still locked.
-    expect(resolveDictationInputLocked({ view: null, sendRequested: true })).toBe(true);
-    expect(resolveDictationInputLocked({ view: failed, sendRequested: true })).toBe(false);
-    expect(resolveDictationInputLocked({ view: processing, sendRequested: false })).toBe(false);
-    expect(resolveDictationInputLocked({ view: null, sendRequested: false })).toBe(false);
-  });
-
-  it("blocks Enter while a take is active or its send is pending", () => {
-    expect(shouldBlockEnterForDictation({ view: recording, inputLocked: false })).toBe(true);
-    expect(shouldBlockEnterForDictation({ view: null, inputLocked: true })).toBe(true);
-    expect(shouldBlockEnterForDictation({ view: null, inputLocked: false })).toBe(false);
-  });
-
-  it("does not send while attachments upload, from the button or the keyboard", () => {
+  it("does not send while the composer cannot, from the button, Enter or the shortcut", () => {
     const calls: string[] = [];
     runDictationAwareSend({
       view: recording,
-      uploadsPending: true,
+      isSendBlocked: true,
       insertAndSend: () => void calls.push("insert and send"),
       send: () => void calls.push("send draft"),
     });
-    expect(calls).toEqual([]);
     const keyboard = (blocked: boolean) => ({
       focusInput: () => undefined,
       isDictationRecording: () => true,
+      isDictationBusy: () => true,
       isSendBlocked: () => blocked,
       markTranscriptForSend: () => void calls.push("send transcript"),
       confirmDictation: () => void calls.push("confirm"),
@@ -793,8 +739,16 @@ describe("dictation in the composer", () => {
     });
     expect(runMessageInputKeyboardAction("send", keyboard(true))).toBe(true);
     expect(calls).toEqual([]);
-    expect(runMessageInputKeyboardAction("send", keyboard(false))).toBe(true);
-    expect(calls).toEqual(["send transcript", "confirm"]);
+
+    // The shortcut still stops the take, and the words stay in the draft.
+    expect(runMessageInputKeyboardAction("dictation-toggle", keyboard(true))).toBe(true);
+    expect(calls).toEqual(["confirm"]);
+
+    for (const action of ["send", "dictation-toggle"] as const) {
+      calls.length = 0;
+      expect(runMessageInputKeyboardAction(action, keyboard(false))).toBe(true);
+      expect(calls).toEqual(["send transcript", "confirm"]);
+    }
   });
 
   it("swallows the send keys while a take is transcribing instead of sending the draft", () => {
@@ -802,6 +756,7 @@ describe("dictation in the composer", () => {
       focusInput: () => undefined,
       isDictationRecording: () => false,
       isDictationBusy: () => busy,
+      isSendBlocked: () => false,
       markTranscriptForSend: () => undefined,
       confirmDictation: () => undefined,
       cancelDictation: () => undefined,
@@ -821,5 +776,14 @@ describe("dictation in the composer", () => {
     expect(pushWaveformLevel([0.1], 7, 3)).toEqual([0.1, 1]);
     expect(pushWaveformLevel([0.1], Number.NaN, 3)).toEqual([0.1, 0]);
     expect(pushWaveformLevel([0.1], 0.5, 0)).toEqual([]);
+  });
+
+  it("keeps a quiet room at rest and gives ordinary speech a bar that shows", () => {
+    // Volumes measured on a laptop microphone.
+    expect(resolveWaveformLevel(0.006)).toBe(0);
+    expect(resolveWaveformLevel(0.16)).toBeGreaterThan(0.5);
+    expect(resolveWaveformLevel(0.68)).toBe(1);
+    expect(resolveWaveformLevel(0)).toBe(0);
+    expect(resolveWaveformLevel(Number.NaN)).toBe(0);
   });
 });
