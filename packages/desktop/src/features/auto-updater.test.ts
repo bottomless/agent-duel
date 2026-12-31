@@ -1,15 +1,16 @@
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { chmod, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { UUID } from "builder-util-runtime";
 import { describe, expect, it, vi } from "vitest";
 
-const { autoUpdaterMock, deploymentConfigMock, squirrelMock } = vi.hoisted(() => {
+const { appQuit, autoUpdaterMock, deploymentConfigMock, squirrelMock } = vi.hoisted(() => {
   // Hoisted above the imports, so the module is loaded here.
   // eslint-disable-next-line @typescript-eslint/no-require-imports
   const { EventEmitter } = require("node:events") as typeof import("node:events");
   const handlers = new Map<string, (value: unknown) => void>();
   return {
+    appQuit: vi.fn(),
     squirrelMock: new EventEmitter(),
     deploymentConfigMock: { updatesEnabled: true },
     autoUpdaterMock: {
@@ -43,6 +44,7 @@ vi.mock("electron", () => ({
   app: {
     getPath: vi.fn(),
     isPackaged: true,
+    quit: appQuit,
   },
   autoUpdater: squirrelMock,
 }));
@@ -153,6 +155,7 @@ describe("checkForAppUpdate", () => {
       targetVersion: "1.2.5",
       isSilent: false,
       isForceRunAfter: true,
+      canStayOpen: false,
     });
 
     expect(info).toHaveBeenCalledWith("[auto-updater] check started", {
@@ -170,6 +173,7 @@ describe("checkForAppUpdate", () => {
       targetVersion: "1.2.5",
       isSilent: false,
       isForceRunAfter: true,
+      canStayOpen: false,
     });
   });
 });
@@ -228,6 +232,57 @@ describe("installAppUpdateOnLaunch", () => {
       await rm(home, { recursive: true, force: true });
     }
   });
+
+  // A shell script stands in for the installer, so this needs a POSIX host.
+  it.skipIf(process.platform === "win32")(
+    "quits on Windows only once the installer keeps running",
+    async () => {
+      const home = await mkdtemp(path.join(os.tmpdir(), "install-on-launch-"));
+      const installer = path.join(home, "setup.sh");
+      const platform = vi.spyOn(process, "platform", "get").mockReturnValue("win32");
+      const consoleError = vi.spyOn(console, "error").mockImplementation(() => undefined);
+      const quitForUpdate = vi.fn();
+      squirrelMock.on("before-quit-for-update", quitForUpdate);
+      vi.stubEnv("PASEO_HOME", home);
+      autoUpdaterMock.quitAndInstall.mockClear();
+      const launchWith = async (version: string, script: string) => {
+        await writeFile(installer, `#!/bin/sh\n${script}\n`);
+        await chmod(installer, 0o755);
+        const updateInfo = { version };
+        autoUpdaterMock.checkForUpdates.mockResolvedValueOnce({
+          isUpdateAvailable: true,
+          updateInfo,
+        });
+        autoUpdaterMock.downloadUpdate.mockImplementationOnce(async () => {
+          autoUpdaterMock.handlers.get("update-downloaded")?.({
+            ...updateInfo,
+            downloadedFile: installer,
+          });
+        });
+        return installAppUpdateOnLaunch(input);
+      };
+      try {
+        await launchWith("1.2.5", "exit 1");
+        expect(appQuit).not.toHaveBeenCalled();
+        expect(quitForUpdate).not.toHaveBeenCalled();
+        expect(consoleError).toHaveBeenCalledWith(
+          "[auto-updater] Updater event failed:",
+          expect.objectContaining({ message: "The installer ended right away (1)" }),
+        );
+
+        void launchWith("1.2.6", "sleep 3");
+        await vi.waitFor(() => expect(appQuit).toHaveBeenCalledOnce(), 5_000);
+        expect(quitForUpdate).toHaveBeenCalledOnce();
+        expect(autoUpdaterMock.quitAndInstall).not.toHaveBeenCalled();
+      } finally {
+        squirrelMock.removeAllListeners();
+        vi.unstubAllEnvs();
+        consoleError.mockRestore();
+        platform.mockRestore();
+        await rm(home, { recursive: true, force: true });
+      }
+    },
+  );
 });
 
 describe("linuxPackageLauncher", () => {

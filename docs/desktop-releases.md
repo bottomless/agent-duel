@@ -91,6 +91,11 @@ and the AppImage or deb.
   when a daemon kept running after the last quit is still working, and when the
   launch was asked to open a project or an agent, which the reopened app would
   not know about.
+- On Windows the updater cannot report a failure once the app has quit for the
+  installer. On launch the app therefore quits only after the installer has run
+  for a moment, so a blocked or broken one opens the installed version. An
+  installer that fails later leaves the app closed until the user opens it, and
+  so does any failure after a click on Install & restart.
 - Publish is the rollout. A draft is invisible to the app, so test the draft's
   DMG first. A published release reaches every running copy within about half an
   hour, and there is no downgrade: fix a bad release with a newer version.

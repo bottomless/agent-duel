@@ -45,6 +45,8 @@ export interface AppUpdateInstallRequest {
   targetVersion: string;
   isSilent: boolean;
   isForceRunAfter: boolean;
+  /** The running version can still open, so the app must not quit for an install that fails to start. */
+  canStayOpen: boolean;
 }
 
 export interface AppUpdateRuntime {
@@ -125,10 +127,12 @@ async function performQuitAndInstall(
     targetVersion,
     onBeforeQuit,
     restart,
+    canStayOpen,
   }: {
     targetVersion: string;
     onBeforeQuit?: () => Promise<void>;
     restart: boolean;
+    canStayOpen: boolean;
   },
 ): Promise<void> {
   if (onBeforeQuit) await onBeforeQuit();
@@ -136,6 +140,7 @@ async function performQuitAndInstall(
     targetVersion,
     isSilent: !restart,
     isForceRunAfter: restart,
+    canStayOpen,
   });
 }
 
@@ -415,10 +420,12 @@ export function createAppUpdateService(deps: AppUpdateServiceDeps): AppUpdateSer
       onBeforeQuit,
       signal,
       restart,
+      canStayOpen = false,
     }: {
       onBeforeQuit?: () => Promise<void>;
       signal?: AbortSignal;
       restart: boolean;
+      canStayOpen?: boolean;
     },
   ): Promise<AppUpdateInstallResult> {
     if (!cachedUpdateInfo) {
@@ -439,6 +446,7 @@ export function createAppUpdateService(deps: AppUpdateServiceDeps): AppUpdateSer
         targetVersion: readyVersion,
         onBeforeQuit,
         restart,
+        canStayOpen,
       });
       return {
         installed: true,
@@ -463,6 +471,7 @@ export function createAppUpdateService(deps: AppUpdateServiceDeps): AppUpdateSer
         targetVersion: readyVersion,
         onBeforeQuit,
         restart,
+        canStayOpen,
       });
 
       return {
@@ -541,6 +550,7 @@ export function createAppUpdateService(deps: AppUpdateServiceDeps): AppUpdateSer
     const result = await installCachedUpdate(currentVersion, {
       signal,
       restart: true,
+      canStayOpen: true,
       onBeforeQuit: async () => {
         await onBeforeQuit();
         signal.throwIfAborted();

@@ -32,7 +32,7 @@ class FakeAppUpdateRuntime implements AppUpdateRuntime {
   requestedDownloadVersions: string[] = [];
   downloadedVersions: string[] = [];
   installedVersions: string[] = [];
-  installModes: Array<{ targetVersion: string; isSilent: boolean; isForceRunAfter: boolean }> = [];
+  installModes: AppUpdateInstallRequest[] = [];
   cancelledRestarts = 0;
   installError: Error | null = null;
 
@@ -146,10 +146,10 @@ class FakeAppUpdateRuntime implements AppUpdateRuntime {
     }
   }
 
-  quitAndInstall({ targetVersion, isSilent, isForceRunAfter }: AppUpdateInstallRequest): void {
+  quitAndInstall(request: AppUpdateInstallRequest): void {
     if (this.downloadedUpdate) {
       this.installedVersions.push(this.downloadedUpdate.version);
-      this.installModes.push({ targetVersion, isSilent, isForceRunAfter });
+      this.installModes.push(request);
     }
     // The Windows installer reports a failed start before this returns.
     if (this.installError) this.configuration?.onError(this.installError);
@@ -400,7 +400,7 @@ describe("app update service", () => {
     expect(installed).toBe(true);
     expect(runtime.installedVersions).toEqual(["1.2.5"]);
     expect(runtime.installModes).toEqual([
-      { targetVersion: "1.2.5", isSilent: true, isForceRunAfter: false },
+      { targetVersion: "1.2.5", isSilent: true, isForceRunAfter: false, canStayOpen: false },
     ]);
   });
 
@@ -427,7 +427,9 @@ describe("app update service", () => {
 
     expect(installed).toBe(true);
     expect(installsWhenStopped).toBe(0);
-    expect(runtime.installModes).toEqual([{ isSilent: true, isForceRunAfter: false }]);
+    expect(runtime.installModes).toEqual([
+      { targetVersion: "1.2.4", isSilent: true, isForceRunAfter: false, canStayOpen: false },
+    ]);
   });
 
   it("does not install an older download while its replacement is still rolling out", async () => {
@@ -532,7 +534,7 @@ describe("app update service", () => {
     expect(result.installed).toBe(true);
     expect(runtime.installedVersions).toEqual(["1.2.5"]);
     expect(runtime.installModes).toEqual([
-      { targetVersion: "1.2.5", isSilent: false, isForceRunAfter: true },
+      { targetVersion: "1.2.5", isSilent: false, isForceRunAfter: true, canStayOpen: false },
     ]);
   });
 
@@ -917,7 +919,7 @@ describe("installing on launch", () => {
     expect(offered).toEqual(["1.2.4"]);
     expect(installsBeforeQuit).toBe(0);
     expect(runtime.installModes).toEqual([
-      { targetVersion: "1.2.4", isSilent: false, isForceRunAfter: true },
+      { targetVersion: "1.2.4", isSilent: false, isForceRunAfter: true, canStayOpen: true },
     ]);
     expect(launched.isSettled()).toBe(false);
   });
