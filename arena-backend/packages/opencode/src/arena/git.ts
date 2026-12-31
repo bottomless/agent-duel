@@ -31,6 +31,7 @@ import { FSUtil } from "@opencode/util/fs-util"
 import { ensureLocalStateExcluded } from "@/worktree/local-state-exclude"
 import { PRIVATE_REF_PREFIXES } from "@/worktree/layout"
 import { ArenaGitCorruption } from "./git-corruption"
+import { processDirectories } from "./process-directories"
 import { identicalNumberedCopies } from "./sync-conflict-copy"
 import { chatSlug } from "./domain"
 import type { TurnDocument } from "./records"
@@ -6524,18 +6525,27 @@ const tidyApplied = Effect.fn("ArenaGit.tidyApplied")(function* (
   ])
   const fields = delta.text().split("\0")
   const paths = (change: RegExp) => fields.filter((_, i) => i % 2 === 1 && change.test(fields[i - 1]))
+  const names = yield* readCaseRenames(git, root, applied)
+  // Most winners only edit files.
+  if (!names?.length && paths(/[AD]$/).length === 0) return
   const result = yield* treeFiles(git, root, applied)
   const submodules = paths(/^:\d+ 160000 .*A$/)
   const readIndex = run(git, root, "read_index_names", ["ls-files", "-s", "-v", "-z"]).pipe(
     Effect.map((listing) => listedEntries(listing.text())),
   )
-  // The winner's new submodules, and those the developer staged while the vote waited.
-  const staged = (yield* readIndex).filter(({ fields: [, mode] }) => mode === "160000").map(({ path }) => path)
-  const links = new Set([...submodules, ...staged].map(foldName))
   const folders = [...trackedLayout(paths(/D$/), []).names.keys()].filter(Boolean)
+  // Not one that still has files in the result: if it is empty now, the developer emptied it.
+  const kept = trackedLayout(result, []).names
+  const emptied = new Set(folders.filter((folder) => !kept.has(folder)))
+  // The winner's new submodules, and those the developer staged while the vote waited.
+  const staged = (emptied.size > 0 ? yield* readIndex : [])
+    .filter(({ fields: [, mode] }) => mode === "160000")
+    .map(({ path }) => path)
+  const links = new Set([...submodules, ...staged].map(foldName))
   // Read last, so a chat opened a moment ago counts.
-  const chats = folders.length ? yield* chatFolders : []
+  const chats = emptied.size > 0 ? yield* chatFolders : []
   yield* Effect.promise(async () => {
+    if (!chats.length) return
     // Not through a link the winner put in place of a folder.
     const real = new Set(["."])
     for (const folder of folders.sort((a, b) => a.length - b.length)) {
@@ -6543,18 +6553,21 @@ const tidyApplied = Effect.fn("ArenaGit.tidyApplied")(function* (
       if (real.has(dirname(folder)) && entry?.isDirectory()) real.add(folder)
     }
     // Deepest first. `rmdir` refuses a folder that holds anything, ignored files and repositories included.
-    // A submodule's, in any capitals, stays though it is empty. So does one a chat is open in, as Git keeps
-    // the folder it runs in: after a restart the chat can't load without it.
-    if (!chats.length || real.size === 1) return
+    // A submodule's, in any capitals, stays though it is empty. So does one a program runs in, as Git keeps
+    // its own, and one a chat is open in: after a restart the chat can't load without it.
     const place = (path: string) => realpath(path).catch(() => undefined)
     const open = new Set(await Promise.all(chats.map(place)))
-    for (const folder of [...real].slice(1).reverse()) {
+    const programs = await processDirectories({ timeout: 1_000 })
+    if (!programs) return
+    // These are real paths already, and one can be on a drive that doesn't answer.
+    for (const { directory } of programs) open.add(directory)
+    for (const folder of [...real].reverse()) {
+      if (!emptied.has(folder)) continue
       const path = join(root, folder)
       if (!links.has(foldName(folder)) && !open.has(await place(path))) await rmdir(path).catch(() => undefined)
     }
   })
 
-  const names = yield* readCaseRenames(git, root, applied)
   if (!names) return
   const renames = new Map(names)
   const respell = (path: string) => {
@@ -6648,6 +6661,8 @@ export const finishWinnerPromotion = Effect.fn("ArenaGit.finishWinnerPromotion")
    * that runs the battle is always one, so an empty list means they aren't known, and then every folder stays.
    */
   readonly chatFolders?: Effect.Effect<readonly string[]>
+  /** Copies the winner's ignored files, before the emptied folders go: such a file can be all that is left in one. */
+  readonly copyIgnored?: Effect.Effect<unknown>
 }) {
   const git = yield* Git.Service
   const root = yield* readRoot(git, input.canonical, "find_finish_winner_root")
@@ -6655,6 +6670,7 @@ export const finishWinnerPromotion = Effect.fn("ArenaGit.finishWinnerPromotion")
   if (conflicts.length > 0) {
     return yield* Effect.fail(new OperationError("verify_winner_conflicts", `Unresolved files: ${conflicts.join(", ")}`))
   }
+  yield* input.copyIgnored ?? Effect.void
   // The winner's content is in place, so a name or folder that can't be changed doesn't fail the vote.
   yield* tidyApplied(trackingStat(git), root, input.safetyRef, input.chatFolders ?? Effect.succeed([])).pipe(
     Effect.catch((cause) => Effect.logWarning("Arena could not finish the winner's names", { cause })),

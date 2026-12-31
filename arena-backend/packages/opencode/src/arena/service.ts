@@ -14486,8 +14486,8 @@ export const layer: Layer.Layer<
 
       // The checkout now holds the winner's tracked files; carry its ignored `.env` files too, so the
       // next turn reaches the services it wired up. Best effort: the vote has already landed.
-      // Before the finish, which removes the folders the winner emptied: such a file can be all that is left in one.
-      if (winner.worktree) {
+      const copyIgnored = Effect.gen(function* () {
+        if (!winner.worktree) return
         const manifest = yield* copyManifestForTurn(store, turn).pipe(Effect.option)
         const carried = yield* Effect.tryPromise(() =>
           carryWinnerDotenvFiles({
@@ -14502,7 +14502,7 @@ export const layer: Layer.Layer<
             written: carried.value.written,
             kept: carried.value.kept,
           })
-      }
+      })
       yield* trackOperation(
         store,
         turn._id,
@@ -14513,6 +14513,7 @@ export const layer: Layer.Layer<
             finishWinnerPromotion({
               canonical: chat.repository.root,
               safetyRef,
+              copyIgnored,
               chatFolders: sessions
                 .foldersIn(chat.repository.root)
                 .pipe(

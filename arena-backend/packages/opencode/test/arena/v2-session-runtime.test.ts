@@ -3,7 +3,7 @@ import { afterEach, describe, expect, test } from "bun:test"
 import { mkdtempSync } from "node:fs"
 import { tmpdir } from "node:os"
 import path from "node:path"
-import { eq } from "drizzle-orm"
+import { eq, sql } from "drizzle-orm"
 import { Cause, DateTime, Effect, Exit, Layer, Schema } from "effect"
 import { AIError, HttpContext } from "@opencode/ai/effect"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
@@ -227,6 +227,7 @@ it.effect("lists the folders of a repository that sessions are open in, without 
     for (const [i, [project, directory, path]] of [
       ["now", "/repo/web", "web"],
       ["now", "/Volumes/nas/clone/api", "api"],
+      ["now", "/Volumes/nas/clone/app", null],
       ["before-a-remote", "/link", "../link"],
       ["once-its-own", "/repo/old", ""],
       ["other", "/Volumes/nas/other/src", "src"],
@@ -246,6 +247,10 @@ it.effect("lists the folders of a repository that sessions are open in, without 
         .run()
     const folders = yield* (yield* ArenaSession).foldersIn("/repo")
     expect([...folders].sort()).toEqual(["/link", "/repo/api", "/repo/old", "/repo/web"])
+
+    // An older database still being imported has chats that are not in the list yet.
+    yield* db.run(sql`CREATE TABLE _arena_v1_session (id text)`)
+    expect(yield* (yield* ArenaSession).foldersIn("/repo")).toEqual([])
   }),
 )
 

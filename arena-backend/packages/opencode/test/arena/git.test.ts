@@ -1,5 +1,5 @@
 import { $ } from "bun"
-import { describe, expect } from "bun:test"
+import { describe, expect, spyOn } from "bun:test"
 import fs from "fs/promises"
 import path from "path"
 import { pathToFileURL } from "node:url"
@@ -71,6 +71,7 @@ import {
 } from "../../src/arena/winner-push"
 import { decideRef, type BranchAction } from "../../src/arena/branch-review"
 import { prepareEvidence } from "../../src/arena/comparison-evidence"
+import * as processes from "../../src/arena/process-directories"
 import { ArenaGitCorruption } from "../../src/arena/git-corruption"
 import { Git } from "../../src/git"
 import { tmpdir } from "../fixture/fixture"
@@ -7930,6 +7931,14 @@ describe("ArenaGit capitals and emptied folders of an applied winner", () => {
       expected: [...without("src/old/deep", "src/old/deep/o.ts"), "lib/deep"],
       onlyDisk: true,
     },
+    {
+      name: "deletes one file of a folder the developer empties while the vote waits",
+      setup: "echo m > lib/m.ts && git add -A && git commit -q -m more",
+      winner: "rm lib/l.ts",
+      parked: "mv lib/m.ts src/m.ts",
+      expected: [...without("lib/l.ts"), "src/m.ts"],
+      onlyDisk: true,
+    },
   ])
     it.live(`finishes a winner that ${scenario.name}`, () =>
       Effect.gen(function* () {
@@ -7982,6 +7991,57 @@ describe("ArenaGit capitals and emptied folders of an applied winner", () => {
       yield* promote()
       yield* finishWinnerPromotion({ canonical: root, safetyRef })
       expect(yield* listing(root)).toEqual(without("src/old/deep/o.ts").sort())
+    }),
+  )
+
+  it.live("keeps the folder a program runs in, and every folder when the programs are unknown", () =>
+    Effect.gen(function* () {
+      const { root, promote, finish } = yield* battle("rm -rf src/old lib")
+      yield* promote()
+      const listed = spyOn(processes, "processDirectories").mockResolvedValueOnce(undefined)
+      yield* finish.pipe(Effect.ensuring(Effect.sync(() => listed.mockRestore())))
+      expect(yield* listing(root)).toEqual(without("src/old/deep/o.ts", "lib/l.ts").sort())
+
+      const again = yield* battle("rm -rf src/old lib")
+      yield* again.promote()
+      const server = Bun.spawn(["sleep", "60"], { cwd: path.join(again.root, "src/old") })
+      yield* again.finish.pipe(Effect.ensuring(Effect.sync(() => server.kill())))
+      expect(yield* listing(again.root)).toEqual(without("src/old/deep", "src/old/deep/o.ts", "lib", "lib/l.ts").sort())
+    }),
+  )
+
+  it.live("copies ignored files after the check for conflicts and before the emptied folders go", () =>
+    Effect.gen(function* () {
+      const { root, promote } = yield* battle("rm -rf src/old")
+      yield* promote()
+      const finish = finishWinnerPromotion({
+        canonical: root,
+        safetyRef,
+        chatFolders: Effect.succeed([root]),
+        copyIgnored: sh(root, "echo KEY=1 > src/old/.env"),
+      })
+      yield* sh(root, "printf '100644 %s 1\tlib/l.ts\n' $(git rev-parse :lib/l.ts) | git update-index --index-info")
+      expect(Exit.isFailure(yield* Effect.exit(finish))).toBe(true)
+      expect(yield* listing(root)).toEqual(without("src/old/deep/o.ts").sort())
+      yield* sh(root, "git reset -q")
+      yield* finish
+      expect(yield* listing(root)).toEqual([...without("src/old/deep", "src/old/deep/o.ts"), "src/old/.env"].sort())
+    }),
+  )
+
+  it.live("reads neither the files nor the index when the winner only edits", () =>
+    Effect.gen(function* () {
+      const { promote, finish } = yield* battle("echo 6 >> src/Card.tsx")
+      yield* promote()
+      const real = yield* Git.Service
+      const calls: string[] = []
+      const run: Git.Interface["run"] = (args, opts) => {
+        calls.push(args.find((arg) => /^[a-z]+-[a-z-]+$/.test(arg)) ?? args.join(" "))
+        return real.run(args, opts)
+      }
+      yield* finish.pipe(Effect.provideService(Git.Service, { ...real, run }))
+      expect(calls).not.toContain("ls-tree")
+      expect(calls).not.toContain("ls-files")
     }),
   )
 
@@ -8038,20 +8098,20 @@ describe("ArenaGit capitals and emptied folders of an applied winner", () => {
       if (!ignoresCase) return
       yield* promote()
       const real = yield* Git.Service
-      // The index is read for its submodules, for the names, and once more before the write.
+      // The index is read for the names, and once more before the write.
       let reads = 0
       const git: Git.Interface = {
         ...real,
         run: (args, opts) =>
           real.run(args, opts).pipe(
             Effect.tap(() => {
-              if (!args.includes("-v") || ++reads !== 2) return Effect.void
+              if (!args.includes("-v") || ++reads !== 1) return Effect.void
               return sh(root, "echo mine > src/Card.tsx && git add src/Card.tsx")
             }),
           ),
       }
       yield* finish.pipe(Effect.provideService(Git.Service, git))
-      expect(reads).toBe(3)
+      expect(reads).toBe(2)
       expect(yield* sh(root, "git show :src/card.tsx && cat src/card.tsx")).toBe("mine\nmine")
     }),
   )

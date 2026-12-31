@@ -3,6 +3,7 @@ import { and, desc, eq, gt, inArray, lt, or } from "drizzle-orm"
 import { Clock, Context, DateTime, Effect, Layer, Schema } from "effect"
 import { Bus } from "@opencode/core/bus"
 import { Database } from "@opencode/core/database/database"
+import { V1Migration } from "@opencode/core/database/v1-migration"
 import { Form } from "@opencode/core/form"
 import { Permission as CorePermission } from "@opencode/core/permission"
 import { Job } from "@opencode/core/job"
@@ -95,7 +96,7 @@ export interface SessionInterface {
   /**
    * The folders of the repository at `root` that sessions are open in, archived ones included. Without a file
    * read, as a session of another project can be on a drive that doesn't answer. A folder of another checkout
-   * comes back as the same folder in this one.
+   * comes back as the same folder in this one. Empty while an older database is still being imported.
    */
   readonly foldersIn: (root: string) => Effect.Effect<readonly string[], Error>
   /**
@@ -862,8 +863,10 @@ const layer: Layer.Layer<Session, never, SessionDeps> =
           ),
         children: (parentID) =>
           normalizeError(sessions.list({ parentID }).pipe(Effect.map((result) => result.data.map(projectSession)))),
-        foldersIn: (root) =>
-          normalizeError(
+        foldersIn: Effect.fnUntraced(function* (root) {
+          const imported = yield* V1Migration.status().pipe(Effect.provideService(Database.Service, database))
+          if (imported.status !== "completed") return []
+          return yield* normalizeError(
             database.db
               .selectDistinct({ directory: SessionTable.directory, path: SessionTable.path })
               .from(SessionTable)
@@ -885,12 +888,15 @@ const layer: Layer.Layer<Session, never, SessionDeps> =
               .all()
               .pipe(
                 Effect.map((rows) =>
-                  rows.map((row) =>
-                    FSUtil.contains(root, row.directory) ? row.directory : path.resolve(root, row.path ?? row.directory),
-                  ),
+                  rows.flatMap((row) => {
+                    if (FSUtil.contains(root, row.directory)) return [row.directory]
+                    // Without a path it is from an older version, which had the real directory, so in another checkout.
+                    return row.path === null ? [] : [path.resolve(root, row.path)]
+                  }),
                 ),
               ),
-          ),
+          )
+        }),
         messages: (input) => normalizeError(messages(input)),
         projectMessages: (input) => normalizeError(projectMessages(input)),
         canonicalMessages: (sessionID) => normalizeError(sessions.messages({ sessionID, order: "asc" })),
