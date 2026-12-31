@@ -1,8 +1,13 @@
-import { persistAttachmentFromBlob } from "@/attachments/service";
+import {
+  deleteAttachments,
+  persistAttachmentFromBlob,
+  persistAttachmentFromFileUri,
+} from "@/attachments/service";
+import { getAttachmentStore } from "@/attachments/store";
 import type { AttachmentMetadata } from "@/attachments/types";
 import { getFileNameFromPath } from "@/attachments/utils";
 import { getIsElectron } from "@/constants/platform";
-import { readDesktopFileBytes } from "@/attachments/selected-file";
+import { base64ToUint8Array } from "@/attachments/selected-file";
 import type { PickedImageAttachmentInput } from "@/hooks/image-attachment-picker";
 
 /**
@@ -85,10 +90,21 @@ export async function toSendableImage(
 
 async function readPickedImage(picked: PickedImageAttachmentInput): Promise<Blob> {
   if (picked.source.kind === "blob") return picked.source.blob;
-  // Main reads only desktop-managed storage, so a picked file is copied in before it is read.
+  // Main reads only desktop-managed storage, so a picked file is copied in before it is read. The
+  // copy is saved as an attachment, so the batch's hold keeps it from a cleanup until then.
   if (picked.source.kind === "file_uri" && getIsElectron()) {
-    const bytes = await readDesktopFileBytes(picked.source.uri);
-    return new Blob([new Uint8Array(bytes)], { type: picked.mimeType });
+    const copy = await persistAttachmentFromFileUri({
+      uri: picked.source.uri,
+      mimeType: picked.mimeType,
+      fileName: picked.fileName,
+    });
+    try {
+      const store = await getAttachmentStore();
+      const bytes = base64ToUint8Array(await store.encodeBase64({ attachment: copy }));
+      return new Blob([new Uint8Array(bytes)], { type: picked.mimeType });
+    } finally {
+      await deleteAttachments([copy]);
+    }
   }
   const url = picked.source.kind === "data_url" ? picked.source.dataUrl : picked.source.uri;
   return await (await fetch(url)).blob();
