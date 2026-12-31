@@ -7,6 +7,7 @@ import { Effect } from "effect"
 import { LayerNode } from "@opencode/util/effect/layer-node"
 import {
   allocateBattleBaseRef,
+  finalize,
   importResultRef,
   importResultRefs,
   importWinnerRef,
@@ -229,6 +230,84 @@ test("a batch imports every ref from each of its sources, all of them or none", 
   ).rejects.toThrow(blocking)
   expect(await listed()).toBe(`${before}\n${taken}\n${blocking}`.split("\n").sort().join("\n"))
 })
+
+// A project with files never committed: only the snapshot holds them, and the result's own history does
+// not reach it, so Git sent every file back on each save. One the side's copy had lost then failed the
+// save although the side had not touched it.
+for (const commits of [false, true]) {
+  const project = `an uncommitted project${commits ? " the side committed" : ""}`
+  test(`a save sends back only what a side changed in ${project}`, async () => {
+    for (let i = 0; i < 40; i++) await writeFile(join(canonical, `file-${i}.txt`), `file ${i}\n`)
+    const baseRef = "refs/battles/save/base"
+    const base = await run(snapshotBase({ canonical, permanentRef: baseRef }))
+    const side = join(parent, "side")
+    await $`cp -R ${canonical} ${side}`.quiet()
+    await writeFile(join(side, "file-1.txt"), "changed\n")
+    if (commits) await $`git add -A && git commit -qm side`.cwd(side).quiet()
+    const permanentRef = "refs/battles/save/a"
+    const result = await run(
+      finalize({
+        worktree: side,
+        canonical,
+        baseSHA: base.baseCommit,
+        frozenHead: base.frozenHead,
+        baseRef,
+        permanentRef,
+      }),
+    )
+    const lost = await revision(side, `${base.baseTree}:file-30.txt`)
+    await rm(join(side, ".git/objects", lost.slice(0, 2), lost.slice(2)), { force: true })
+    const format = "--batch-check=%(objectname) %(objecttype)"
+    const objects = async () =>
+      new Set((await $`git cat-file --batch-all-objects ${format}`.cwd(canonical).quiet().text()).split("\n"))
+    const save = () =>
+      run(
+        importResultRefs({
+          canonical,
+          base: base.baseCommit,
+          refs: [
+            {
+              kind: "result",
+              sourceRepository: side,
+              sourceRef: permanentRef,
+              destinationRef: permanentRef,
+              expectedCommit: result.finalCommit,
+            },
+            {
+              kind: "result",
+              sourceRepository: side,
+              sourceRef: result.finalIndexRef,
+              destinationRef: result.finalIndexRef,
+              expectedCommit: result.finalIndexTree,
+              objectType: "tree",
+            },
+            {
+              kind: "winner",
+              sourceRepository: side,
+              sourceRef: "HEAD",
+              destinationRef: `${permanentRef}-head`,
+              expected: result.rawHead,
+            },
+          ],
+        }),
+      )
+    // Commits the side never had, as other chats' battles leave, must not crowd the snapshot out of
+    // what Git is told the project has. Git gives up after a few hundred the side does not know.
+    const later = Array.from(
+      { length: 600 },
+      (_, i) => `commit refs/later/${i}\ncommitter a <a> ${1_000_000_000 + i} +0000\ndata 0\nfrom ${base.canonicalHead}\n`,
+    )
+    await $`git fast-import --quiet < ${Buffer.from(later.join("\n"))}`.cwd(canonical).quiet()
+    const before = await objects()
+    expect(await save()).toEqual([result.finalCommit, result.finalIndexTree, result.rawHead])
+    const added = [...(await objects())].filter((object) => !before.has(object))
+    expect(added.filter((object) => object.endsWith(" blob"))).toEqual([
+      `${await revision(side, `${result.finalCommit}:file-1.txt`)} blob`,
+    ])
+    await $`git fsck --connectivity-only --no-dangling`.cwd(canonical).quiet()
+    expect(await $`git show ${result.finalCommit}:file-30.txt`.cwd(canonical).quiet().text()).toBe("file 30\n")
+  })
+}
 
 test("the next unclaimed turn index is one past every turn namespace of the chat", async () => {
   expect(await run(nextUnclaimedTurnIndex({ canonical, chatID: "chat" }))).toBe(0)

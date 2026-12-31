@@ -1,7 +1,7 @@
 import { spawn } from "node:child_process"
 import { createHash } from "node:crypto"
 import path from "node:path"
-import { processDirectories } from "./process-directories"
+import { darwinTable, processDirectories } from "./process-directories"
 import type { ArenaPortAlias, CapturedService } from "./records"
 import {
   commandListeners,
@@ -748,7 +748,13 @@ export function sessionShellPids(rows: readonly TerminalProcessRow[]): ReadonlyS
   return shells
 }
 
-async function listRealProcesses(): Promise<readonly ProcessSnapshot[]> {
+/**
+ * Periodic discovery asks macOS itself, and `ps` only when that fails. What stops or pauses something, or
+ * looks for an open terminal first, always reads through `ps`. That runs as root, so it also sees an owner
+ * marker in another user's arguments, or on a setuid program the user started. Nothing here sees the
+ * environment of a process `sudo` started, or of a program macOS protects, such as its own.
+ */
+async function listRealProcesses(discovery = false): Promise<readonly ProcessSnapshot[]> {
   if (process.platform === "win32") return windowsSnapshots(await readWindowsProcesses())
   // No limit: giving up would read as "no terminal is open here", and what runs under one would be stopped.
   const directories = (await processDirectories({ timeout: 0 })) ?? []
@@ -756,11 +762,14 @@ async function listRealProcesses(): Promise<readonly ProcessSnapshot[]> {
   // The shell hook stamps child environments before launch. Reading only the
   // ownership marker lets a service remain discoverable after it changes cwd.
   // The complete process environment is neither logged nor persisted.
-  const owners = parseOwnerProcesses(await commandOutput("ps", ["axeww", "-o", "pid=,command="]))
+  const native = discovery && process.platform === "darwin" ? await darwinTable() : null
+  const owners = parseOwnerProcesses(native?.owners ?? (await commandOutput("ps", ["axeww", "-o", "pid=,command="])))
   // The engine is always listed, even with no cwd to show: its row says which group is its own.
   const pids = [...new Set([process.pid, ...cwds.keys(), ...owners.keys()])].sort((a, b) => a - b)
   // Every process, not only `pids`: a terminal's shell is told apart by its parent, which may not be one of them.
-  const table = parseProcessTable(await commandOutput("ps", ["axww", "-o", "pid=,ppid=,pgid=,tty=,lstart=,command="]))
+  const table = parseProcessTable(
+    native?.table ?? (await commandOutput("ps", ["axww", "-o", "pid=,ppid=,pgid=,tty=,lstart=,command="])),
+  )
   const shells = sessionShellPids(table)
   const byPid = new Map(table.map((row) => [row.pid, row] as const))
   return pids.flatMap((pid) => {
@@ -823,7 +832,7 @@ export async function terminalOpenUnder(roots: readonly string[], adapter: Servi
 }
 
 export const defaultServiceAdapter: ServiceAdapter = {
-  listProcesses: listRealProcesses,
+  listProcesses: () => listRealProcesses(),
   listTerminals: () => [],
   stopProcessGroup: (processGroupID, signal) => {
     // Windows has no signals to ask with: both steps terminate the group's members.
@@ -885,7 +894,7 @@ export function processTableSnapshot(): ServiceAdapter {
       listenersForCommand: async (pid) => commandListeners(await rows(), await listeners(), pid),
     }
   }
-  const processes = once(listRealProcesses)
+  const processes = once(() => listRealProcesses(true))
   const byGroup = new Map<number, Promise<readonly ServiceListener[]>>()
   return {
     listProcesses: processes,

@@ -3242,7 +3242,7 @@ function ActiveAgentComposer({
           submitLabel={composerPresentation.submitLabel}
           placeholder={composerPresentation.placeholder}
           maxImages={composerMaxImages}
-          leftContent={battleReplyComposer.leftContent}
+          replyTargetContent={battleReplyComposer.targetControl}
           isSubmitLoading={
             isSubmitLoading ||
             arenaStart.isPending ||

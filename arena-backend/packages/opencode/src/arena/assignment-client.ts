@@ -2,6 +2,7 @@ import { battleLimit, type FollowUpTarget } from "./spending-limit"
 import { randomBytes } from "crypto"
 import { REPLAY_PATH } from "@agent-duel/arena-service/stream-recovery"
 import { ArenaCredentialsError, arenaCredentials } from "./credentials"
+import type { ArenaBackend } from "./backend"
 import { backend } from "./runtime"
 import {
   isAssignmentDecision,
@@ -22,9 +23,26 @@ export type RevealedAssignment = {
   readonly metrics: readonly GenerationMetrics[]
 }
 
-async function request(input: Readonly<Record<string, unknown>>) {
-  const target = backend()
-  if (!target) throw new ArenaCredentialsError()
+type AssignmentRequest = Readonly<Record<string, unknown>>
+
+type AssignmentPayload = {
+  readonly assignments?: readonly unknown[]
+  readonly decision?: unknown
+  readonly decided?: unknown
+  readonly decisionEpoch?: unknown
+  readonly code?: unknown
+  readonly error?: string
+}
+
+// Safe to send twice. A draw is saved under its scope, so the second answer is the same pair. The reply
+// check decides nothing: at most it settles charges that a later check would settle. A vote's token is
+// spent once, and `verifyChoice` settles a lost vote or discard, so neither is sent again here.
+const repeatableActions: ReadonlySet<unknown> = new Set(["create", "check_follow_up"])
+const RETRY_DELAY_MS = 500
+// A network that is down takes the daemon ten seconds to report. The user waits for that once.
+const RETRY_WITHIN_MS = 5_000
+
+async function send(target: ArenaBackend, input: AssignmentRequest) {
   const response = await target.fetch(`${target.url}/api/arena/assignments`, {
     method: "POST",
     headers: {
@@ -33,14 +51,32 @@ async function request(input: Readonly<Record<string, unknown>>) {
     },
     body: JSON.stringify(input),
   })
-  const payload = (await response.json()) as {
-    readonly assignments?: readonly unknown[]
-    readonly decision?: unknown
-    readonly decided?: unknown
-    readonly decisionEpoch?: unknown
-    readonly code?: unknown
-    readonly error?: string
+  return { response, payload: (await response.json()) as AssignmentPayload }
+}
+
+/**
+ * Sends a repeatable request once more after a failure that may have passed: a 5xx or a lost answer. A
+ * 4xx is a refusal, and a second request gets the same one. A BYOK service runs in this process, so its
+ * requests cross no network.
+ */
+async function answer(target: ArenaBackend, input: AssignmentRequest) {
+  const startedAt = performance.now()
+  const repeatable = repeatableActions.has(input.action) && arenaCredentials()?.mode === "hosted"
+  const repeats = () => repeatable && performance.now() - startedAt < RETRY_WITHIN_MS
+  try {
+    const first = await send(target, input)
+    if (first.response.status < 500 || !repeats()) return first
+  } catch (error) {
+    if (!repeats()) throw error
   }
+  await Bun.sleep(RETRY_DELAY_MS)
+  return send(target, input)
+}
+
+async function request(input: AssignmentRequest) {
+  const target = backend()
+  if (!target) throw new ArenaCredentialsError()
+  const { response, payload } = await answer(target, input)
   const limit = response.status === 403 ? battleLimit(payload.code) : undefined
   if (limit && input.action === "check_follow_up") return { assignments: [], limit }
   if (!response.ok) throw new Error(payload.error ?? `Arena assignment request failed with status ${response.status}`)

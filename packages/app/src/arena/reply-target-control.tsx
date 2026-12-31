@@ -4,7 +4,7 @@ import { useCallback, useEffect, useMemo, type ReactNode } from "react";
 import type { ArenaReplyTarget } from "@getpaseo/protocol/arena/rpc-schemas";
 import { StyleSheet } from "react-native-unistyles";
 import { SegmentedControl, type SegmentedControlOption } from "@/components/ui/segmented-control";
-import { useCompactComposerToolbar } from "@/composer/toolbar-layout";
+import { useCompactComposerToolbar, useComposerReplyTargetLocked } from "@/composer/toolbar-layout";
 import type { MessagePayload } from "@/composer/types";
 import { tint } from "@/styles/tint";
 import { reconcileArenaReplySelection, type ArenaReplyAction } from "./reply-state";
@@ -41,6 +41,7 @@ export function ArenaReplyTargetControl({
 }) {
   const { t } = useTranslation();
   const compact = useCompactComposerToolbar();
+  const locked = useComposerReplyTargetLocked();
   const options = useMemo<SegmentedControlOption<ArenaReplyTarget>[]>(
     () =>
       TARGETS.map((target) => {
@@ -52,13 +53,13 @@ export function ArenaReplyTargetControl({
           value: target,
           label: targetLabel(target, compact, t),
           accessibilityLabel: action ? action.label : unavailableLabel(target, t),
-          disabled: !action,
+          disabled: !action || locked,
           selectedStyle,
           selectedLabelStyle: target === "both" ? undefined : styles.selectedSideLabel,
           testID: `arena-reply-target-${target}`,
         };
       }),
-    [actions, compact, t],
+    [actions, compact, locked, t],
   );
   return (
     <SegmentedControl
@@ -83,7 +84,7 @@ export function useArenaReplyComposerControls({
   actions: readonly ArenaReplyAction[];
   onSubmit: (target: ArenaReplyTarget, payload: MessagePayload) => Promise<void>;
 }): {
-  leftContent: ReactNode;
+  targetControl: ReactNode;
   submit: (payload: MessagePayload) => Promise<void>;
   selectedAction: ArenaReplyAction | undefined;
 } {
@@ -111,7 +112,7 @@ export function useArenaReplyComposerControls({
     },
     [onSubmit, selectedTarget, t],
   );
-  const leftContent = useMemo(() => {
+  const targetControl = useMemo(() => {
     if (!enabled) return undefined;
     return (
       <ArenaReplyTargetControl
@@ -123,7 +124,7 @@ export function useArenaReplyComposerControls({
   }, [actions, enabled, handleTargetChange, selectedTarget]);
 
   return {
-    leftContent,
+    targetControl,
     submit,
     selectedAction: actions.find((action) => action.target === selectedTarget),
   };

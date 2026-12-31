@@ -11,13 +11,38 @@ import { withoutArenaCredentials } from "../credentials"
 import { SnapshotSkip } from "./archive"
 import { gitBytes } from "./git-objects"
 import { safeRelativePath, sourcesDirectory, turnKey } from "./inputs-archive"
-import { deniedPathMatcher, ENVIRONMENT_PATHS, withLocalDeniedPaths, type EffectiveLimits } from "./policy"
+import { COMMITTED_ENVIRONMENT_PATHS, deniedPathMatcher, ENVIRONMENT_PATHS, withLocalDeniedPaths, type EffectiveLimits } from "./policy"
 import { captureServices, checkoutOf } from "./services"
 
 const exec = promisify(execFile)
-const envName = /^(?:\.env(?:\..*)?|\.envrc)$/i
+// `ENVIRONMENT_PATHS` in policy.ts, as one expression over a file name.
+const envName = /^(?:\.env(?:\..*)?|.+\.env|\.envrc|\.flaskenv|\.dev\.vars(?:\..+)?)$/i
 
-// Stop at unsupported shell syntax. A continuation or heredoc body can itself look like an assignment.
+/** Whether `text` opens a command, `$(...)` or backticks, that it does not close; outside quotes, any parenthesis. */
+function opensCommand(text: string, quoted: boolean) {
+  let depth = 0
+  let backtick = false
+  for (let index = 0; index < text.length; index++) {
+    if (text[index] === "`") backtick = !backtick
+    else if (text[index] === "(" && (depth > 0 || !quoted || text[index - 1] === "$")) depth++
+    else if (text[index] === ")" && depth > 0) depth--
+  }
+  return backtick || depth > 0
+}
+
+/** Whether an unquoted part of a value can run on to the next line, read as a shell would. */
+function runsOn(text: string) {
+  if (/<<|\$'|\\\s*$/.test(text)) return true
+  // A key pasted without quotes.
+  if (text.includes("-----BEGIN") && !text.includes("-----END")) return true
+  const unquoted = text.replace(/\\.|"(?:[^"\\]|\\.)*"|'[^']*'/g, "").replace(/\s+#.*$/, "")
+  return /["']/.test(unquoted) || opensCommand(unquoted, false)
+}
+
+// A name leaves this machine, so a line of a value must never be taken for one: a key's last line ends
+// in `=` and looks like an assignment. Reading stops at a line that is no assignment and after a value
+// that can run on to the next line. A value that ends on its line but cannot be read keeps its name,
+// and reading goes on.
 function readAssignments(text: string) {
   const names = new Set<string>()
   // Values never leave this process: only what `connection` derives from a URL does.
@@ -30,12 +55,14 @@ function readAssignments(text: string) {
     if (!quote) {
       if (/^\s*(?:#|$)/.test(line)) continue
       const assignment = /^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*)$/.exec(line)
-      if (!assignment) { complete = false; break }
+      // `name==` is the end of a base64 value.
+      if (!assignment || /^=\s*$/.test(assignment[2]!)) { complete = false; break }
       names.add(assignment[1]!)
       value = assignment[2]!
       if (!/^["'`]/.test(value)) {
-        if (/\\\s*$|<<|\$\(|[;`]/.test(value)) { complete = false; break }
-        values.set(assignment[1]!, value.replace(/\s+#.*$/, "").trim())
+        if (runsOn(value)) { complete = false; break }
+        // Shell syntax, such as `$(...)`, or a `;` in a connection string: the name stays, the value is not read.
+        if (!/\$\(|[;`]/.test(value)) values.set(assignment[1]!, value.replace(/\s+#.*$/, "").trim())
         continue
       }
       variable = assignment[1]!
@@ -47,9 +74,14 @@ function readAssignments(text: string) {
       if (quote !== "'" && value[i] === "\\") i++
       else if (value[i] === quote) { end = i; break }
     }
+    // Quotes inside a command do not end the value they are in, so where this one ends is unknown.
+    if (quote === '"' && opensCommand(end < 0 ? value : value.slice(0, end), true)) { complete = false; break }
     if (end >= 0) {
-      if (!/^\s*(?:#.*)?$/.test(value.slice(end + 1))) { complete = false; break }
-      if (variable) values.set(variable, value.slice(0, end))
+      const rest = value.slice(end + 1)
+      if (!/^\s*(?:#.*)?$/.test(rest)) {
+        complete = false
+        if (runsOn(rest)) break
+      } else if (variable) values.set(variable, value.slice(0, end))
       quote = ""
     }
     variable = ""
@@ -62,27 +94,71 @@ export function isEnvironmentFile(file: string) { return envName.test(path.posix
 export interface Connection {
   readonly variable: string
   readonly scheme: string
-  /** Whether the URL names this machine, such as `localhost` or a `127.x` address. */
+  /** Whether every host the URL names is this machine, such as `localhost` or a `127.x` address. */
   readonly local: boolean
   readonly port?: number
 }
 
 const LOCAL_HOSTS = /^(?:localhost|.*\.localhost|127(?:\.\d{1,3}){3}|::1|0\.0\.0\.0|host\.docker\.internal)$/i
 
+/** A URL parameter that names where to connect: `host`, `hostaddr`, `proxyHost`, `failover_server`, `redirect_uri`. */
+const PLACE_PARAMETER = /(?:hosts?|hostaddr|hostnames?|servers?|addr(?:ess(?:es)?)?|endpoints?|prox(?:y|ies)|nodes?|sentinels?|ur[il]s?)$/i
+/** A dotted name with a letter in its last part, or an IPv4 address: something that can be a host. */
+const HOST_LIKE = /(?:^|[^\w.-])(?:(?:[a-z0-9_-]+\.)+[a-z][a-z0-9-]*|\d{1,3}(?:\.\d{1,3}){3})(?![\w.-])/i
+
+/** Whether every host of a comma-separated list is this machine's, each with at most a port. */
+function localHosts(list: string) {
+  return list.split(",").every((item) => {
+    const match = /^(\[[^\]]*\]|[^:[\]]*)(?::\d{1,5})?$/.exec(item)
+    return match !== null && LOCAL_HOSTS.test(match[1]!.replace(/^\[|\]$/g, ""))
+  })
+}
+
+/** Whether a URL parameter keeps the connection on this machine. A socket path does. */
+function localParameter(text: string) {
+  const separator = text.indexOf("=")
+  let name: string
+  let value: string
+  try {
+    name = decodeURIComponent(separator < 0 ? text : text.slice(0, separator))
+    value = separator < 0 ? "" : decodeURIComponent(text.slice(separator + 1).replaceAll("+", " "))
+  } catch {
+    return false
+  }
+  // Still encoded, a URL of its own, or more than one reading: not something to vouch for.
+  if (/%[0-9a-f]{2}|:\/\/|[@\\]/i.test(value)) return false
+  if (PLACE_PARAMETER.test(name)) return value === "" || /^\/(?!\/)/.test(value) || localHosts(value)
+  return !HOST_LIKE.test(value)
+}
+
 /**
- * What a URL-valued variable connects to: its scheme, whether it stays on this machine, and the
- * port. The user, password, host name, path and query stay behind. The first host of a list
- * (`mongodb://a:1,b:2`) stands for it.
+ * Whether everything a URL can connect to is this machine: each host of its list
+ * (`mongodb://a:1,b:2`) and each one its parameters name (`?host=`). A URL that can be read in more
+ * than one way is not local, since its value would leave this machine with its password.
+ */
+function connectsLocally(scheme: string, rest: string) {
+  // An SRV name is looked up, and its answer names other hosts.
+  if (/\+srv$/i.test(scheme) || /[\s\\]/.test(rest)) return false
+  const [, authority, route, query, fragment] = /^([^/?#]*)([^?#]*)(?:\?([^#]*))?(?:#(.*))?$/.exec(rest)!
+  const user = authority!.lastIndexOf("@")
+  // A second `@` can be an unescaped password character that hides the real host.
+  if (authority!.slice(0, Math.max(user, 0)).includes("@")) return false
+  if (/@|%40|:\/\//i.test(`${route}#${fragment ?? ""}`)) return false
+  return localHosts(authority!.slice(user + 1)) && (query ?? "").split(/[&;]/).every(localParameter)
+}
+
+/**
+ * What a URL-valued variable connects to: its scheme, whether all of it stays on this machine, and
+ * the port of the first host. The user, password, host name, path and query stay behind.
  */
 export function connection(variable: string, value: string): Connection | undefined {
-  const match = /^([a-z][a-z0-9+.-]{0,19}):\/\/(?:[^@/?#]*@)?(\[[^\]]*\]|[^:/?#,]*)(?::(\d{1,5}))?/i.exec(value.trim())
+  const match = /^([a-z][a-z0-9+.-]{0,19}):\/\/((?:[^@/?#]*@)?(?:\[[^\]]*\]|[^:/?#,]*)(?::(\d{1,5}))?.*)$/is.exec(value.trim())
   if (!match) return undefined
-  const host = match[2]!.replace(/^\[|\]$/g, "")
   const port = Number(match[3])
   return {
     variable,
     scheme: match[1]!.toLowerCase(),
-    local: LOCAL_HOSTS.test(host),
+    local: connectsLocally(match[1]!, match[2]!),
     ...(Number.isInteger(port) && port > 0 && port < 65536 ? { port } : {}),
   }
 }
@@ -258,7 +334,7 @@ export async function captureEnvironment(root: string, copied: readonly string[]
     .then(({stdout}) => /^\d+(?:\.\d+)+$/.test(stdout.trim()) ? stdout.trim() : undefined, () => undefined) : undefined
   const paths = await gitBytes({ root, gitDir: hostRepoPath(root) }, "list_environment_files", [
     "--work-tree=" + root, "ls-files", "--cached", "--others", "--exclude-standard", "-z", "--",
-    ":(icase,glob)**/.env", ":(icase,glob)**/.env.*", ":(icase,glob)**/.envrc",
+    ...ENVIRONMENT_PATHS.map((pattern) => `:(icase,glob)**/${pattern}`),
   ]).catch(() => Buffer.alloc(0))
   const envFiles: { path: string; variables: string[]; connections?: Connection[]; partial?: true }[] = []
   const canonical = await realpath(root)
@@ -335,9 +411,8 @@ export async function exportEnvironment(input: {
   const text = await readFile(path.join(input.source, ENVIRONMENT_RECORD_NAME), "utf8").catch(() => undefined)
   if (text === undefined) throw new SnapshotSkip("environment_not_captured", "no machine record was written at the freeze")
   const record = JSON.parse(text) as Partial<BattleEnvironment> & Pick<BattleEnvironment, "os" | "processor" | "tools" | "envFiles"> & { readonly capturedAt: string }
-  const denied = deniedPathMatcher(
-    withLocalDeniedPaths(input.limits).deniedPaths.filter((pattern) => !ENVIRONMENT_PATHS.includes(pattern as (typeof ENVIRONMENT_PATHS)[number])),
-  )
+  const dotenv: readonly string[] = [...ENVIRONMENT_PATHS, COMMITTED_ENVIRONMENT_PATHS]
+  const denied = deniedPathMatcher(withLocalDeniedPaths(input.limits).deniedPaths.filter((pattern) => !dotenv.includes(pattern)))
   const document = {
     format: "agent-duel-environment",
     formatVersion: ENVIRONMENT_FORMAT_VERSION,

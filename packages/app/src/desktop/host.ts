@@ -133,6 +133,14 @@ export interface DesktopEventsBridge {
   on?: (event: string, handler: (payload: unknown) => void) => Promise<() => void> | (() => void);
 }
 
+/** The update the desktop installs while it opens (`launch-update.ts` in desktop). */
+export interface DesktopLaunchUpdateBridge {
+  /** The version being installed, or null when the running one opens. */
+  version(): Promise<string | null>;
+  /** Resolves when the running version should open. */
+  finished(): Promise<void>;
+}
+
 export interface DesktopAgentNavigationBridge {
   ready?: () => Promise<{ serverId: string; agentId: string } | null>;
 }
@@ -178,6 +186,7 @@ export interface DesktopHostBridge {
   windowChromeMode?: string;
   invoke?: DesktopInvokeBridge["invoke"];
   getPendingOpenProject?: () => Promise<string | null>;
+  launchUpdate?: DesktopLaunchUpdateBridge;
   agentNavigation?: DesktopAgentNavigationBridge;
   events?: DesktopEventsBridge;
   window?: DesktopWindowModuleBridge;

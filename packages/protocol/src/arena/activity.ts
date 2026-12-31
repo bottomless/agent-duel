@@ -9,6 +9,8 @@ export const ArenaRunActivitySchema = z.object({
   completedAt: z.string().nullable().default(null),
   needsInput: z.boolean(),
   diff: z.object({ files: z.number(), additions: z.number(), deletions: z.number() }).optional(),
+  /** For the daemon's proxy: where a working side's preview names lead, listener or not. */
+  previewRoutes: z.array(z.object({ hostname: z.string(), port: z.number() })).optional(),
 });
 
 export const ArenaSessionActivitySchema = z.object({
@@ -111,6 +113,19 @@ export function arenaActivityStatus(activity: ArenaActivity) {
     return { bucket: "running", label: "Preparing agents", icon: "running" } as const;
   }
   return arenaRunStatus(activity);
+}
+
+/**
+ * Whether stopping the daemon would interrupt this battle: a side working or waiting on the user's
+ * answer, or the engine still applying or discarding after the decision. Navigation shows the latter
+ * as done, so it is checked here. A result parked for the user (a conflict, a review) is
+ * `application_failed` and keeps until the next launch.
+ */
+export function isArenaActivityInterruptible(activity: ArenaActivity): boolean {
+  const { bucket } = arenaActivityStatus(activity);
+  if (bucket === "running" || activity.runs.some((run) => run.needsInput)) return true;
+  if (activity.stale || !activity.resolved || bucket === "failed") return false;
+  return activity.state !== null && activity.state !== "complete" && activity.state !== "discarded";
 }
 
 function arenaRunStatus(activity: ArenaActivity) {

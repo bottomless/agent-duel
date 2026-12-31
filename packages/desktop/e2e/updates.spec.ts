@@ -44,6 +44,7 @@ test.describe("Desktop updates", () => {
     await gotoAppShell(page);
 
     await expectUpdateBanner(page, "1.2.3");
+    await expect(page.getByTestId("update-callout-dismiss")).toHaveCount(0);
     await clickInstallUpdate(page);
     await expectInstallInProgress(page);
   });

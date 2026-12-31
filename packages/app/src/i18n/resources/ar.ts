@@ -253,6 +253,7 @@ export const ar: TranslationResources = {
     compacted: "ضُغط السياق",
     compactionInterrupted: "قوطع ضغط السياق",
     compacting: "جارٍ ضغط السياق…",
+    mergeLeftOpen: "ترك هذا الوكيل عملية دمج مفتوحة. الملفات ذات التعارضات غير المحلولة: {{files}}",
     earlierTooLarge: "النشاط السابق في هذا التشغيل أكبر من أن يُعرض.",
     rateFrontier: "قيّم هذه الاستجابة المتقدمة",
     rateResponse: "هل تقيّم هذه الاستجابة؟",
@@ -1001,6 +1002,8 @@ export const ar: TranslationResources = {
       insertAndSend: "أدخل النسخ وأرسل",
       failed: "فشل الإملاء:{{error}}",
       failedRetry: "فشل الإملاء. اضغط على إعادة المحاولة.",
+      listening: "جارٍ الاستماع…",
+      processing: "جارٍ النسخ…",
     },
     question: {
       responseFailed: "تعذر إرسال ردك. حاول مرة أخرى.",
@@ -2144,6 +2147,10 @@ export const ar: TranslationResources = {
       maximize: "تكبير النافذة",
       restore: "استعادة النافذة",
       close: "إغلاق النافذة",
+    },
+    launchUpdate: {
+      title: "جارٍ التحديث إلى {{version}}",
+      detail: "سيُعاد فتح Agent Duel عند الانتهاء.",
     },
     quitting: {
       title: "جارٍ إنهاء Agent Duel...",

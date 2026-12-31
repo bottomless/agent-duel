@@ -258,6 +258,7 @@ export const ko: TranslationResources = {
     compacted: "컨텍스트 압축됨",
     compactionInterrupted: "컨텍스트 압축 중단됨",
     compacting: "컨텍스트 압축 중…",
+    mergeLeftOpen: "이 에이전트는 병합을 완료하지 않았습니다. 충돌이 해결되지 않은 파일: {{files}}",
     earlierTooLarge: "이 실행의 이전 활동이 너무 커서 표시할 수 없습니다.",
     rateFrontier: "이 frontier 응답 평가",
     rateResponse: "이 응답을 평가하시겠어요?",
@@ -1013,6 +1014,8 @@ export const ko: TranslationResources = {
       insertAndSend: "전사 삽입 후 보내기",
       failed: "받아쓰기 실패: {{error}}",
       failedRetry: "받아쓰기에 실패했습니다. 다시 시도하려면 누르세요.",
+      listening: "듣는 중…",
+      processing: "변환 중…",
     },
     question: {
       responseFailed: "응답을 보내지 못했습니다. 다시 시도해 주세요.",
@@ -2162,6 +2165,10 @@ export const ko: TranslationResources = {
       maximize: "창 최대화",
       restore: "창 복원",
       close: "창 닫기",
+    },
+    launchUpdate: {
+      title: "{{version}}(으)로 업데이트 중",
+      detail: "완료되면 Agent Duel이 다시 열립니다.",
     },
     quitting: {
       title: "Agent Duel 종료 중...",

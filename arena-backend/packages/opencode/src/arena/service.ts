@@ -110,6 +110,7 @@ import { ignoreForFileProviderSync } from "@/util/file-provider-ignore"
 import { isRecord } from "@/util/record"
 import { generate as generateComparison, skip as skipComparison } from "./comparison"
 import { expireCopiedReasoning } from "./reasoning"
+import { copyRewindTrees } from "./rewind-trees"
 import { canonicalizeTranscriptPaths } from "./canonical-path"
 import { captureLoadedSetup, turnInstructions, withTurnInstructions } from "./loaded-setup"
 import { LocationServiceMap } from "@opencode/core/location-service-map"
@@ -315,7 +316,9 @@ import {
   differentlyLeftOut,
   fingerprintCopiedContent,
   ignoredRootsMismatch,
+  isOSMetadata,
   listIgnoredRoots,
+  matchCopiedContent,
   matchesIgnoredContentSnapshot,
   planIgnoredResync,
   treeDigest,
@@ -324,6 +327,7 @@ import {
   type RootObservation,
   type SlotRootRecord,
 } from "./copy-snapshot"
+import { carryWinnerDotenvFiles } from "./dotenv-carry"
 import {
   assignProxyRoutes,
   captureOwnedServices,
@@ -862,6 +866,9 @@ type SpareTarget = {
 
 /** `wait` deletes a chat's trash before returning instead of in the background. */
 type SlotTrashOptions = { readonly wait?: boolean }
+
+/** A worktree of a pair whose sync just ended, and what that sync left out (`matchCopiedContent`). */
+type PairSide = { readonly directory: string; readonly leftOut: readonly string[] }
 
 /** A kept worktree's last sync, as this process saw it. */
 type SlotState = {
@@ -4389,7 +4396,9 @@ export const layer: Layer.Layer<
       if (!mismatch || mismatch.extra.length > 0 || mismatch.missing.length > 0) {
         return `${basename(directory)} holds ignored content the checkout does not`
       }
-      const files = manifest.entries.filter((entry) => entry.state === "copied" && entry.type !== "directory")
+      const files = manifest.entries.filter(
+        (entry) => entry.state === "copied" && entry.type !== "directory" && !isOSMetadata(entry.relativePath),
+      )
       const moved = yield* Effect.forEach(
         files,
         (entry) =>
@@ -4411,6 +4420,56 @@ export const layer: Layer.Layer<
         { concurrency: "unbounded" },
       )
       return moved.some(Boolean) ? `an ignored file in ${basename(directory)} changed since warm-up` : undefined
+    })
+
+    /**
+     * Prove both worktrees of a freshly synced pair hold the same copied content, evening out
+     * whatever a write to the checkout between their two syncs left different, and return the
+     * fingerprint they share. Runs before anything opens either worktree.
+     */
+    const matchPairContent = Effect.fnUntraced(function* (input: {
+      readonly context: { readonly chatID: string; readonly turnID?: string }
+      readonly sides: readonly [PairSide, PairSide]
+      readonly manifest: CopyManifest
+      readonly signal?: AbortSignal
+    }) {
+      const keys = input.sides.map((side) => slotKey(side.directory))
+      const synced = (index: 0 | 1) => ({
+        targetRoot: input.sides[index].directory,
+        records: slotStates.get(keys[index]!)?.ignored ?? new Map(),
+        leftOut: input.sides[index].leftOut,
+      })
+      const matched = yield* promise(() =>
+        matchCopiedContent({
+          manifest: input.manifest,
+          sides: [synced(0), synced(1)],
+          ...(input.signal ? { signal: input.signal } : {}),
+        }),
+      ).pipe(
+        // As a stopped sync does: with no record, the next one clones everything again.
+        Effect.tapError(() =>
+          Effect.sync(() => {
+            if (input.signal?.aborted) for (const key of keys) slotStates.delete(key)
+          }),
+        ),
+      )
+      if (matched.recopied.size === 0) return matched.fingerprint
+      for (const [index, key] of keys.entries()) {
+        const state = slotStates.get(key)
+        if (!state) continue
+        const ignored = new Map(state.ignored)
+        for (const [root, { to, record }] of matched.recopied) {
+          if (to !== index) continue
+          if (record) ignored.set(root, record)
+          else ignored.delete(root)
+        }
+        slotStates.set(key, { ...state, ignored })
+      }
+      yield* Effect.logInfo("Arena pair content differed between sides and was evened out", {
+        ...input.context,
+        paths: matched.paths.slice(0, 20).join(", "),
+      })
+      return matched.fingerprint
     })
 
     /** The parts of a kept worktree a seal digests, besides the records its `SlotState` holds. */
@@ -5497,6 +5556,7 @@ export const layer: Layer.Layer<
                   frozenHead: turn.baseSnapshot?.canonicalHead ?? turn.frozenBaseSHA,
                   canonical: chat.repository.root,
                   ...(turn.baseSnapshot?.permanentRef ? { baseRef: turn.baseSnapshot.permanentRef } : {}),
+                  baseIndexTree: turn.baseSnapshot?.indexTree ?? turn.frozenBaseSHA,
                   permanentRef,
                   ...(previous.commit ? { expectedPermanentCommit: previous.commit } : {}),
                   ...(previous.indexTree ? { expectedFinalIndexTree: previous.indexTree } : {}),
@@ -5535,6 +5595,7 @@ export const layer: Layer.Layer<
             yield* withGit(
               importResultRefs({
                 canonical: chat.repository.root,
+                ...(turn.frozenBaseSHA !== frozenHead ? { base: turn.frozenBaseSHA } : {}),
                 refs: [
                   {
                     kind: "result",
@@ -5624,6 +5685,9 @@ export const layer: Layer.Layer<
             finalCommit: result.finalCommit,
             finalTree: result.finalTree,
             finalIndexTree: result.finalIndexTree,
+            unmergedPaths: result.unmergedPaths,
+            openOperation: result.openOperation ?? null,
+            leftOutPaths: result.leftOutPaths,
             fullyCommitted: result.fullyCommitted,
             baseIsAncestor: result.baseIsAncestor,
             changesFrom: result.changesFrom,
@@ -7835,10 +7899,12 @@ export const layer: Layer.Layer<
       // Research snapshots: side A's staged worktree is what both sides start with. Its ignored
       // roots and its repository's refs are copied out before the side's tools open, so nothing can
       // write under the copy. The freeze is bounded, never fails the battle, and is a no-op for a
-      // turn that is not collected.
+      // turn that is not collected. Both sides reach the same Docker services, so side B waits for
+      // it too: one that was ready first could write to a database while it is being copied.
+      const startingStateFrozen = yield* Deferred.make<void>()
       const freezeStaged = (run: SideRuntime) =>
         run.side !== "a"
-          ? Effect.void
+          ? Deferred.await(startingStateFrozen)
           : Effect.promise(async () => {
               await snapshotInputs()
                 ?.freeze({
@@ -7848,7 +7914,7 @@ export const layer: Layer.Layer<
                   head: turn.baseSnapshot?.canonicalHead,
                 })
                 .catch(() => undefined)
-            })
+            }).pipe(Effect.ensuring(Deferred.succeed(startingStateFrozen, undefined)))
       const finishEnvironmentsWork = Effect.gen(function* () {
         const results = yield* Effect.forEach(
           [runA, runB],
@@ -7881,14 +7947,20 @@ export const layer: Layer.Layer<
                     }
                   }),
                 ),
-                Effect.flatMap(({ leftOut }) => sameLeftOut(run.side, leftOut)),
+                // A refreshed pair evens out what one side went without, below.
+                Effect.flatMap(({ leftOut }) => (refreshing ? Effect.void : sameLeftOut(run.side, leftOut))),
                 Effect.asVoid,
               )
               const outcome = yield* Effect.exit(trackOperation(store, turn._id, "copying_environment", complete))
               // Never left unset, should the copy not have run at all: the other side may wait on it.
               yield* Deferred.succeed(sideLeftOut[run.side], undefined)
-              if (Exit.isSuccess(outcome)) yield* freezeStaged(run)
-              if (!refreshing) yield* settleEnvironment(run, outcome)
+              // Nothing is frozen after a failed copy; the other side stops on its own.
+              if (Exit.isFailure(outcome) && run.side === "a") yield* Deferred.succeed(startingStateFrozen, undefined)
+              // A refreshed pair is frozen below: evening it out can still change side A.
+              if (!refreshing) {
+                if (Exit.isSuccess(outcome)) yield* freezeStaged(run)
+                yield* settleEnvironment(run, outcome)
+              }
               return { side: run.side, outcome }
             }),
           { concurrency: 2 },
@@ -7898,42 +7970,48 @@ export const layer: Layer.Layer<
           yield* sweepSlotTrash(chat)
           const refreshed = yield* Effect.exit(
             Effect.gen(function* () {
-              for (const { outcome } of results) {
-                if (Exit.isFailure(outcome)) return yield* Effect.failCause(outcome.cause)
-              }
-              const records = yield* Effect.forEach(
-                [runA, runB],
-                (run) =>
-                  Effect.gen(function* () {
-                    const contentFingerprint = yield* promise(() =>
-                      fingerprintCopiedContent({ targetRoot: run.worktree.directory, manifest: copyManifest }),
+              const matched = yield* Effect.exit(
+                Effect.gen(function* () {
+                  for (const { outcome } of results) {
+                    if (Exit.isFailure(outcome)) return yield* Effect.failCause(outcome.cause)
+                  }
+                  const side = (run: SideRuntime) =>
+                    Deferred.await(sideLeftOut[run.side]).pipe(
+                      Effect.map((leftOut) => ({ directory: run.worktree.directory, leftOut: leftOut ?? [] })),
                     )
-                    return {
-                      ...turn.warmPreparation?.worktrees[run.side],
-                      side: run.side,
-                      name: run.worktree.name,
-                      directory: run.worktree.directory,
-                      branch: run.worktree.branch,
-                      sourceHead: contestantSnapshot.frozenHead,
-                      sourceCommit: turn.frozenBaseSHA,
-                      sourceIndexTree: contestantSnapshot.indexTree,
-                      sourceWorkingTree: contestantSnapshot.workingTree,
-                      copyManifestID: copyManifest.manifestID,
-                      contentFingerprint,
-                      ready: true,
-                      refsMirrored: true,
-                      sync: sideTimings.get(run.side),
-                    } satisfies WarmWorktreeRecord
-                  }),
-                { concurrency: 2 },
+                  return yield* matchPairContent({
+                    context: { chatID: chat._id, turnID: turn._id },
+                    sides: [yield* side(runA), yield* side(runB)],
+                    manifest: copyManifest,
+                    signal: copyStop.signal,
+                  })
+                }),
               )
-              const [a, b] = records
-              if (!a || !b || a.contentFingerprint !== b.contentFingerprint) {
-                return yield* Effect.fail(new Error("Refreshed warm pair copied content differs between sides"))
-              }
+              // Stop can end side B's copy or the comparison, and the turn can still be kept.
+              if (Exit.isSuccess(outcomes.get("a")!)) yield* freezeStaged(runA)
+              if (Exit.isFailure(matched)) return yield* Effect.failCause(matched.cause)
+              const contentFingerprint = matched.value
+              const refreshedRecord = (run: SideRuntime) =>
+                ({
+                  ...turn.warmPreparation?.worktrees[run.side],
+                  side: run.side,
+                  name: run.worktree.name,
+                  directory: run.worktree.directory,
+                  branch: run.worktree.branch,
+                  sourceHead: contestantSnapshot.frozenHead,
+                  sourceCommit: turn.frozenBaseSHA,
+                  sourceIndexTree: contestantSnapshot.indexTree,
+                  sourceWorkingTree: contestantSnapshot.workingTree,
+                  copyManifestID: copyManifest.manifestID,
+                  contentFingerprint,
+                  ready: true,
+                  refsMirrored: true,
+                  sync: sideTimings.get(run.side),
+                }) satisfies WarmWorktreeRecord
+              const worktrees = { a: refreshedRecord(runA), b: refreshedRecord(runB) }
               yield* promise(() =>
                 store.updateTurn(turn._id, {
-                  warmPreparation: { generation: turn.turnIndex, state: "ready", worktrees: { a, b } },
+                  warmPreparation: { generation: turn.turnIndex, state: "ready", worktrees },
                 }),
               )
             }),
@@ -7965,8 +8043,8 @@ export const layer: Layer.Layer<
       const finishEnvironments = yield* Effect.cached(finishEnvironmentsWork)
       const settlePreparedSide = Effect.fnUntraced(function* (side: typeof preparedA) {
         const run = side.run
-        // A side that needs no staging this turn has no gate to hold its tools, so its worktree is
-        // frozen here, before its prompt is sent.
+        // A side that needs no staging this turn has no gate to hold its tools, so the starting state
+        // is frozen here, or waited for, before its prompt is sent.
         if (!environmentSetups.get(run.side)) yield* freezeStaged(run)
         const settled = Deferred.await(environmentSettled[run.side])
         const settle = settleSide(store, turn, run, prompt, agent, false, settled, () => stoppedBySibling.has(run.side))
@@ -9727,7 +9805,12 @@ export const layer: Layer.Layer<
       // Released while its battle waited for the vote: nothing in it is newer than its result.
       if (run.filesReleasedAt) return true
       const current = yield* Effect.exit(
-        withGit(snapshotBase({ canonical: run.worktree })).pipe(Effect.mapError(error)),
+        withGit(
+          snapshotBase({
+            canonical: run.worktree,
+            sideResult: { tree: run.finalTree, unmergedPaths: run.unmergedPaths },
+          }),
+        ).pipe(Effect.mapError(error)),
       )
       return (
         Exit.isSuccess(current) &&
@@ -11388,14 +11471,14 @@ export const layer: Layer.Layer<
           yield* sweepSlotTrash(chat)
           const [preparedA, preparedB] = prepared
           if (!preparedA || !preparedB) return yield* Effect.fail(new Error("Warm pair preparation lost a side"))
-          // The fingerprint below reads only each root, so it misses a file under one that a side
-          // went without (`sameLeftOut`).
-          const differing = differentlyLeftOut(preparedA.leftOut, preparedB.leftOut)
-          if (differing.length > 0) {
-            return yield* Effect.fail(
-              new Error(`Warm pair went without different ignored content: ${differing.slice(0, 20).join(", ")}`),
-            )
-          }
+          const contentFingerprint = yield* matchPairContent({
+            context: { chatID: chat._id, turnID },
+            sides: [
+              { directory: preparedA.info.directory, leftOut: preparedA.leftOut },
+              { directory: preparedB.info.directory, leftOut: preparedB.leftOut },
+            ],
+            manifest,
+          })
           // Both worktrees are verified, so their instances can start booting now, alongside the
           // mirror and the forks, rather than after the pair is published. A failure below retires
           // the worktrees, which stops these first.
@@ -11404,16 +11487,8 @@ export const layer: Layer.Layer<
             (slot) => prepareContestant(slot.info.directory, { chatID: chat._id, turnID, side: slot.side }),
             { discard: true },
           )
-          const fingerprints = yield* Effect.forEach(
-            prepared,
-            (side) => promise(() => fingerprintCopiedContent({ targetRoot: side.info.directory, manifest })),
-            { concurrency: 2 },
-          )
-          if (fingerprints[0] !== fingerprints[1]) {
-            return yield* Effect.fail(new Error("Warm pair copied content differs between sides"))
-          }
           const records = prepared.map(
-            (slot, index) =>
+            (slot) =>
               ({
                 side: slot.side,
                 name: basename(slot.info.directory),
@@ -11424,7 +11499,7 @@ export const layer: Layer.Layer<
                 sourceIndexTree: base.indexTree,
                 sourceWorkingTree: base.baseTree,
                 copyManifestID: manifestID,
-                contentFingerprint: fingerprints[index],
+                contentFingerprint,
                 ready: true,
                 sync: slot.sync,
               }) satisfies WarmWorktreeRecord,
@@ -13327,6 +13402,16 @@ export const layer: Layer.Layer<
       // history keeps the summary but loses the verbatim tail, which is the whole compacted turn.
       const unanswered = winner.spendingEnded ? unansweredLimitedReply(source, turn._id, boundary) : undefined
       const messages = messagesToGraft(source, boundary)
+      // The vote stands without them: only rewinding this turn's files would fail.
+      const rewindTrees = yield* withGit(
+        copyRewindTrees({ locations, worktree: winner.worktree, canonical: chat.repository.root, messages }),
+      ).pipe(
+        Effect.timeout(Duration.millis(gitTimeoutMs())),
+        Effect.catchCause((cause) =>
+          Effect.logWarning("Arena could not copy the trees a rewind restores from", { turnID: turn._id, cause }),
+        ),
+        Effect.forkChild,
+      )
       const last = yield* copyKeepingReferences({
         sessions,
         sourceSessionID: winnerRoot,
@@ -13371,6 +13456,7 @@ export const layer: Layer.Layer<
             ),
         })
       }
+      yield* Fiber.join(rewindTrees)
       yield* promise(() =>
         store.updateTurn(turn._id, {
           canonicalGraftedAt: new Date(),
@@ -13451,7 +13537,7 @@ export const layer: Layer.Layer<
       const frozenHead = turn.baseSnapshot?.canonicalHead ?? turn.frozenBaseSHA
       const permanentRef = winner.permanentRef ?? `${refRoot(turn)}/${winner.side}`
       const refChangesPrefix = winner.refChangesPrefix ?? `${permanentRef}-refs`
-      const canonical = yield* withGit(inspectCanonical(root)).pipe(Effect.mapError(error))
+      const canonical = yield* withGit(inspectCanonical(root, { newFiles: false })).pipe(Effect.mapError(error))
       // A run finalized before the real HEAD was imported may have no commit to move a branch to.
       // Its files alone are measured against the chat branch, which loses what the winner moved
       // between branches, so a switch without the commit stops for the developer instead.
@@ -14081,7 +14167,10 @@ export const layer: Layer.Layer<
         turn.gitApplication?.state === "applied" && turn.resultingCanonicalSHA !== undefined
       const resumeResolvedConflict = turn.gitApplication?.state === "conflicted"
       const parkedConflicts = resumeResolvedConflict ? [...(turn.gitApplication?.conflicts ?? [])] : []
-      const currentCanonical = yield* withGit(inspectCanonical(chat.repository.root)).pipe(Effect.mapError(error))
+      // A retry can settle the last attempt's conflicts before anything takes a snapshot, so it gets the full look.
+      const currentCanonical = yield* withGit(
+        inspectCanonical(chat.repository.root, { newFiles: turn.gitApplication !== undefined }),
+      ).pipe(Effect.mapError(error))
       // A winner that switched branches leaves the trunk on another branch once applied, so a retry
       // may find it there; the branch the promotion starts from is the chat's own.
       const switching = winner.branchChanged === true
@@ -14415,6 +14504,24 @@ export const layer: Layer.Layer<
           promise(() => store.transitionTurn(turn._id, "canonicalization_failed")).pipe(Effect.ignore),
         ),
       )
+      // The checkout now holds the winner's tracked files; carry its ignored `.env` files too, so the
+      // next turn reaches the services it wired up. Best effort: the vote has already landed.
+      if (winner.worktree) {
+        const manifest = yield* copyManifestForTurn(store, turn).pipe(Effect.option)
+        const carried = yield* Effect.tryPromise(() =>
+          carryWinnerDotenvFiles({
+            worktree: winner.worktree!,
+            checkout: chat.repository.root,
+            ...(Option.isSome(manifest) ? { manifest: manifest.value } : {}),
+          }),
+        ).pipe(Effect.option)
+        if (Option.isSome(carried) && (carried.value.written.length || carried.value.kept.length))
+          yield* Effect.logInfo("Arena carried the winner's ignored .env files into the checkout", {
+            turnID: turn._id,
+            written: carried.value.written,
+            kept: carried.value.kept,
+          })
+      }
       const rootID = SessionID.make(winner.rootSessionID)
       const canonicalID = SessionID.make(chat.canonicalSessionID)
       yield* Fiber.join(grafting)
@@ -14444,7 +14551,9 @@ export const layer: Layer.Layer<
       yield* promise(() => store.transitionTurn(turn._id, "cleanup_pending"))
       const loser = yield* Fiber.join(retaining)
       yield* recordCanonicalTranscript(store, chat._id, messages)
-      const completedCanonical = yield* withGit(inspectCanonical(chat.repository.root)).pipe(Effect.mapError(error))
+      const completedCanonical = yield* withGit(inspectCanonical(chat.repository.root, { newFiles: false })).pipe(
+        Effect.mapError(error),
+      )
       yield* promise(() => store.transitionTurn(turn._id, "complete"))
       yield* promise(() =>
         store.completeTurn({

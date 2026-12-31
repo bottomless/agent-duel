@@ -6,3 +6,10 @@ export const CompactComposerToolbarContext = createContext(false);
 export function useCompactComposerToolbar(): boolean {
   return useContext(CompactComposerToolbarContext);
 }
+
+// True once a dictated message is on its way: who it goes to can no longer change.
+export const ComposerReplyTargetLockedContext = createContext(false);
+
+export function useComposerReplyTargetLocked(): boolean {
+  return useContext(ComposerReplyTargetLockedContext);
+}

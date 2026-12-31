@@ -8,6 +8,7 @@ import { mkdir, readFile, readdir, rm, rmdir, stat } from "node:fs/promises"
 import path from "node:path"
 import { exportTreeArchive, SnapshotSkip } from "./archive"
 import { environmentSearch, environmentSource, exportEnvironment } from "./environment"
+import { exportServices, SERVICES_FORMAT_VERSION, servicesSource } from "./service-data"
 import { startedContainers } from "./services"
 import { gitText, MissingObjectError, type SnapshotRepository } from "./git-objects"
 import {
@@ -20,7 +21,7 @@ import {
   sourcesDirectory,
   turnKey,
 } from "./inputs-archive"
-import { baseJobID, uploadRank, type SnapshotJob, type SnapshotJobs } from "./jobs"
+import { baseJobID, pacedUpload, uploadRank, type SnapshotJob, type SnapshotJobs } from "./jobs"
 import { rememberHistoryProjection } from "./history-checkpoint"
 import { makeGitDelta, makePinnedRepoDelta, rememberGit } from "./incremental-git"
 import { CONTENT_INDEX_PAGE_SIZE, knownSupplementalObjects, supplementalEncoder, rememberInputs, uploadedContentHashes } from "./incremental-inputs"
@@ -75,9 +76,17 @@ function stagingName(job: SnapshotJob) {
   return `${hash}-e${job.epoch}.${job.kind === "side" ? "patch" : job.kind === "environment" ? "json.gz" : "tar.zst"}`
 }
 
-/** The staged inputs, machine record, history bundle and external reads, which only a control plane that names their format takes. */
-function extended(job: Pick<SnapshotJob, "kind">): job is { readonly kind: "inputs" | "reads" | "repo" | "environment" } {
-  return job.kind === "inputs" || job.kind === "reads" || job.kind === "repo" || job.kind === "environment"
+/**
+ * The staged inputs, machine record, service data, history bundle and external reads, which only a
+ * control plane that names their format takes.
+ */
+function extended(job: Pick<SnapshotJob, "kind">): job is { readonly kind: "inputs" | "reads" | "repo" | "environment" | "services" } {
+  return job.kind === "inputs" || job.kind === "reads" || job.kind === "repo" || job.kind === "environment" || job.kind === "services"
+}
+
+/** One whole object per turn: no file list goes ahead of it and it is never a delta. */
+function single(job: Pick<SnapshotJob, "kind">) {
+  return job.kind === "environment" || job.kind === "services"
 }
 
 function accepts(policy: CollectionPolicy, job: Pick<SnapshotJob, "kind" | "formatVersion">) {
@@ -151,6 +160,11 @@ export class SnapshotCollector {
     this.primary = new SnapshotProcessor(options, this.shutdown, (job) => this.shouldYieldUpload(job))
     this.sources.set(options.jobs, this.primary)
     this.wake()
+  }
+
+  /** Whether this account's collection policy takes the services record; see {@link SnapshotProcessor.acceptsServices}. */
+  acceptsServices() {
+    return this.primary.acceptsServices()
   }
 
   /** Each source carries its own authorization and cache. None has its own timer or drain loop. */
@@ -415,8 +429,10 @@ class SnapshotProcessor {
     if (job.kind === "side" && job.recovery && job.side) {
       await rm(storedPatchSource(this.options.directory, job.turnID, job.side), { force: true }).catch(() => undefined)
     }
-    if (job.kind !== "inputs" && job.kind !== "repo" && job.kind !== "environment") return
-    const source = (job.kind === "inputs" ? inputsSource : job.kind === "repo" ? repoSource : environmentSource)(this.options.directory, job.turnID)
+    if (job.kind !== "inputs" && job.kind !== "repo" && job.kind !== "environment" && job.kind !== "services") return
+    const source = (
+      job.kind === "inputs" ? inputsSource : job.kind === "repo" ? repoSource : job.kind === "services" ? servicesSource : environmentSource
+    )(this.options.directory, job.turnID)
     await rm(source, { recursive: true, force: true }).catch(() => undefined)
   }
 
@@ -442,6 +458,16 @@ class SnapshotProcessor {
       nextAttempt: this.now(),
     })) return
     if (!job.captureID) void this.removeStaged(job.stagedPath)
+  }
+
+  /**
+   * Whether the control plane takes service data, from the policy already at hand: a battle's start
+   * never waits for the network. A stale or missing policy is refreshed for the next battle.
+   */
+  acceptsServices() {
+    const cached = this.policy
+    if (!cached || this.now() - cached.at >= POLICY_TTL_MS) void this.currentPolicy().catch(() => undefined)
+    return cached?.value.enabled === true && cached.value.formatVersions?.services === SERVICES_FORMAT_VERSION
   }
 
   private async currentPolicy(): Promise<CollectionPolicy> {
@@ -526,8 +552,8 @@ class SnapshotProcessor {
         if (policy.incrementalVersion !== 1 || staged.policyDigest !== policyDigest) return await this.markDone(job)
         return await this.publishContentIndex(job, staged.contentIndex)
       }
-      // The machine record is one small JSON document: it has no file list to send ahead of it.
-      if (policy.inventoryVersion && job.kind !== "environment" && (!job.inventorySha256 || job.inventoryPolicyDigest !== policyDigest) &&
+      // The machine record and the service data are each one object: no file list goes ahead of them.
+      if (policy.inventoryVersion && job.kind !== "environment" && job.kind !== "services" && (!job.inventorySha256 || job.inventoryPolicyDigest !== policyDigest) &&
           (job.kind === "base" || this.options.jobs.get(baseJobID(job.turnID))?.state === "done")) {
         const freezeDeadline = job.admittedAt + INITIAL_FREEZE_WAIT_MS
         if (job.kind === "base" && policy.formatVersions?.inputs && this.now() < freezeDeadline &&
@@ -553,7 +579,7 @@ class SnapshotProcessor {
         })
         if (begin.status !== "ready") {
           const parts = await this.options.transfer.uploadParts({ finishWhenStored: policy.finishWhenStored, captureID: begin.captureID, file: plan.file, bytes: plan.bytes,
-            partBytes: begin.partBytes, done: begin.parts, onPart: () => {}, signal: this.shutdown.signal })
+            partBytes: begin.partBytes, done: begin.parts, background: pacedUpload(job.kind), onPart: () => {}, signal: this.shutdown.signal })
           await this.options.transfer.complete({ captureID: begin.captureID, parts })
         }
         this.options.jobs.update(job.jobID, job.epoch, { inventorySha256: plan.sha256, inventoryPolicyDigest: policyDigest })
@@ -704,6 +730,23 @@ class SnapshotProcessor {
           objectFormat: job.baseTree.length === 64 ? "sha256" : "sha1",
           exportMs: staged.exportMs,
           admissionToStagedMs: this.now() - job.admittedAt,
+        }
+        if (!this.stageRecorded(job, staged.path, staged.bytes, staged.sha256, { ...meta, policyDigest })) await this.removeStaged(staged.path)
+        return
+      }
+      if (job.kind === "services") {
+        const staged = await exportServices({
+          source: servicesSource(this.options.directory, job.turnID),
+          baseTree: job.baseTree,
+          limits,
+          destination,
+          engine,
+        })
+        const meta = {
+          objectFormat: job.baseTree.length === 64 ? "sha256" : "sha1",
+          exportMs: staged.exportMs,
+          admissionToStagedMs: this.now() - job.admittedAt,
+          ...staged.diagnostics,
         }
         if (!this.stageRecorded(job, staged.path, staged.bytes, staged.sha256, { ...meta, policyDigest })) await this.removeStaged(staged.path)
         return
@@ -891,7 +934,7 @@ class SnapshotProcessor {
     const id = donor?.roundReceipt ?? donor?.captureID
     if (!donor || !id || !donor.stagedSha256 || typeof policyDigest !== "string") return
     const meta = stagedMetadata(donor)
-    if (meta.policyDigest !== policyDigest || donor.kind === "environment") return
+    if (meta.policyDigest !== policyDigest || donor.kind === "environment" || donor.kind === "services") return
     const retained = donor.kind === "side" ? meta.retainedEndTree ?? donor.endTree : meta.retainedBaseTree ?? donor.baseTree
     const cacheDirectory = path.join(this.options.directory, "incremental", createHash("sha256")
       .update(JSON.stringify([donor.partition, this.options.sourceID])).digest("hex"))
@@ -1085,7 +1128,7 @@ class SnapshotProcessor {
             bytes: frame.bytes,
             partBytes: begin.partBytes,
             done: begin.parts,
-            background: job.kind === "inputs",
+            background: pacedUpload(job.kind),
             signal: this.shutdown.signal,
             onPart: () => {},
             yieldAfterPart: () => this.shouldYieldUpload(job),
@@ -1137,7 +1180,7 @@ class SnapshotProcessor {
       bytes: job.stagedBytes,
       partBytes: begun.partBytes,
       done: begun.parts,
-      background: job.kind === "inputs",
+      background: pacedUpload(job.kind),
       // Yield only to work ranked strictly ahead: in this partition, or a live engine waiting for the
       // shared lock. A job that only polls for its base does not count.
       yieldAfterPart: ()=>this.shouldYieldUpload(job),
@@ -1154,8 +1197,8 @@ class SnapshotProcessor {
 
   private async finish(job: SnapshotJob, policy: CollectionPolicy, objectID?: string) {
     if (objectID) this.options.jobs.update(job.jobID, job.epoch, { roundReceipt: objectID })
-    // The machine record is stored whole and never a delta donor: nothing to remember locally.
-    if (job.kind === "environment") return this.markDone(job)
+    // The machine record and the service data are stored whole and never a delta donor: nothing to remember locally.
+    if (single(job)) return this.markDone(job)
     if (objectID && job.stagedPath && (stagedMetadata(job).roundInputsIndex || !(job.stagedPath.endsWith(".project") && (job.kind === "inputs" || job.kind === "reads")))) {
       const fullPath = job.stagedPath.replace(/\.(?:delta|project)$/, "")
       const supplemental = job.kind === "inputs" || job.kind === "reads"

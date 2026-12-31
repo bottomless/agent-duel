@@ -263,6 +263,8 @@ export const ptBR: TranslationResources = {
     compacted: "Contexto compactado",
     compactionInterrupted: "Compactação do contexto interrompida",
     compacting: "Compactando contexto…",
+    mergeLeftOpen:
+      "Este agente deixou um merge em aberto. Arquivos com conflitos não resolvidos: {{files}}",
     earlierTooLarge: "A atividade anterior desta execução é grande demais para exibir.",
     rateFrontier: "Avalie esta resposta frontier",
     rateResponse: "Avaliar esta resposta?",
@@ -1033,6 +1035,8 @@ export const ptBR: TranslationResources = {
       insertAndSend: "Inserir transcrição e enviar",
       failed: "Falha no ditado: {{error}}",
       failedRetry: "Falha no ditado. Toque para tentar novamente.",
+      listening: "Ouvindo…",
+      processing: "Transcrevendo…",
     },
     question: {
       responseFailed: "Não foi possível enviar sua resposta. Tente novamente.",
@@ -2198,6 +2202,10 @@ export const ptBR: TranslationResources = {
       maximize: "Maximizar janela",
       restore: "Restaurar janela",
       close: "Fechar janela",
+    },
+    launchUpdate: {
+      title: "Atualizando para {{version}}",
+      detail: "O Agent Duel será reaberto ao terminar.",
     },
     quitting: {
       title: "Saindo do Agent Duel...",

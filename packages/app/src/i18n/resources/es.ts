@@ -263,6 +263,8 @@ export const es: TranslationResources = {
     compacted: "Contexto compactado",
     compactionInterrupted: "Compactación del contexto interrumpida",
     compacting: "Compactando contexto…",
+    mergeLeftOpen:
+      "Este agente dejó una fusión sin terminar. Archivos con conflictos sin resolver: {{files}}",
     earlierTooLarge: "La actividad anterior de esta ejecución es demasiado grande para mostrarse.",
     rateFrontier: "Califica esta respuesta frontier",
     rateResponse: "¿Calificar esta respuesta?",
@@ -1033,6 +1035,8 @@ export const es: TranslationResources = {
       insertAndSend: "Insertar transcripción y enviar",
       failed: "Fallo en el dictado:{{error}}",
       failedRetry: "El dictado falló. Toca reintentar.",
+      listening: "Escuchando…",
+      processing: "Transcribiendo…",
     },
     question: {
       responseFailed: "No se pudo enviar tu respuesta. Inténtalo de nuevo.",
@@ -2208,6 +2212,10 @@ export const es: TranslationResources = {
       maximize: "Maximizar ventana",
       restore: "Restaurar ventana",
       close: "Cerrar ventana",
+    },
+    launchUpdate: {
+      title: "Actualizando a {{version}}",
+      detail: "Agent Duel se volverá a abrir al terminar.",
     },
     quitting: {
       title: "Saliendo de Agent Duel...",

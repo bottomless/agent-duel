@@ -259,6 +259,8 @@ export const ja: TranslationResources = {
     compacted: "コンテキスト圧縮済み",
     compactionInterrupted: "コンテキスト圧縮が中断",
     compacting: "コンテキスト圧縮中…",
+    mergeLeftOpen:
+      "このエージェントはマージを未完了のまま残しました。未解決の競合があるファイル: {{files}}",
     earlierTooLarge: "この実行の以前のアクティビティは大きすぎて表示できません。",
     rateFrontier: "このfrontierの応答を評価",
     rateResponse: "この応答を評価しますか？",
@@ -1026,6 +1028,8 @@ export const ja: TranslationResources = {
       insertAndSend: "文字起こしを挿入して送信",
       failed: "音声入力に失敗しました: {{error}}",
       failedRetry: "音声入力に失敗しました。再試行をタップしてください。",
+      listening: "聞き取り中…",
+      processing: "文字起こし中…",
     },
     question: {
       responseFailed: "回答を送信できませんでした。もう一度お試しください。",
@@ -2181,6 +2185,10 @@ export const ja: TranslationResources = {
       maximize: "ウィンドウを最大化",
       restore: "ウィンドウを元に戻す",
       close: "ウィンドウを閉じる",
+    },
+    launchUpdate: {
+      title: "{{version}} に更新中",
+      detail: "完了すると Agent Duel が再び開きます。",
     },
     quitting: {
       title: "Agent Duelを終了中...",

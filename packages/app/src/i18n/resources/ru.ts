@@ -257,6 +257,7 @@ export const ru: TranslationResources = {
     compacted: "Контекст сжат",
     compactionInterrupted: "Сжатие контекста прервано",
     compacting: "Сжатие контекста…",
+    mergeLeftOpen: "Агент не завершил слияние. Файлы с неразрешёнными конфликтами: {{files}}",
     earlierTooLarge: "Предыдущая активность запуска слишком велика для отображения.",
     rateFrontier: "Оцените этот передовой ответ",
     rateResponse: "Оценить ответ?",
@@ -1023,6 +1024,8 @@ export const ru: TranslationResources = {
       insertAndSend: "Вставить транскрипцию и отправить",
       failed: "Диктовка не удалась: {{error}}",
       failedRetry: "Диктовка не удалась. Нажмите «Повторить».",
+      listening: "Слушаю…",
+      processing: "Расшифровка…",
     },
     question: {
       responseFailed: "Не удалось отправить ответ. Попробуйте ещё раз.",
@@ -2181,6 +2184,10 @@ export const ru: TranslationResources = {
       maximize: "Развернуть окно",
       restore: "Восстановить окно",
       close: "Закрыть окно",
+    },
+    launchUpdate: {
+      title: "Обновление до {{version}}",
+      detail: "Agent Duel откроется снова после завершения.",
     },
     quitting: {
       title: "Завершение работы Agent Duel...",

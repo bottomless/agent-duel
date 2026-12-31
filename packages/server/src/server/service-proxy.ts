@@ -491,6 +491,7 @@ export class ServiceProxyRouteRegistry {
   private workspaceHostnames = new Map<string, Set<string>>();
   private configuredPublicBaseHostnames = new Set<string>();
   private publicBaseHostnames = new Set<string>();
+  private reservedArenaRoutes = new Map<string, ServiceProxyRoute>();
 
   constructor(publicBaseUrl?: string | null) {
     if (publicBaseUrl) {
@@ -538,6 +539,17 @@ export class ServiceProxyRouteRegistry {
     };
     this.registerRoute(entry);
     return { ...entry, hostAliases: hostAliases.length > 0 ? hostAliases : undefined };
+  }
+
+  /**
+   * Where the preview names of contestants at work lead while no listener is registered for them.
+   * Replaces the last set, so a name goes when its contestant ends. Kept apart from `routes`, which
+   * also feed health checks and the live previews: nothing may listen here yet.
+   */
+  setReservedArenaRoutes(routes: readonly ServiceProxyRoute[]): void {
+    this.reservedArenaRoutes = new Map(
+      routes.map((route) => [normalizeHostHeader(route.hostname), route]),
+    );
   }
 
   registerRoute(entry: ServiceProxyRouteEntry): void {
@@ -727,7 +739,7 @@ export class ServiceProxyRouteRegistry {
       return { type: "daemon" };
     }
     const hostname = normalizeHostHeader(host);
-    const exactRoute = this.getRouteByHostname(hostname);
+    const exactRoute = this.getRouteByHostname(hostname) ?? this.reservedArenaRoutes.get(hostname);
     if (exactRoute) {
       return {
         type: "registered-service",
@@ -904,6 +916,7 @@ export function createScriptProxyUpgradeHandler({
 export interface ServiceProxySubsystem {
   registerWorkspaceService(input: RegisterWorkspaceServiceInput): ServiceProxyRouteEntry;
   registerArenaPreviewRoute(input: RegisterArenaPreviewRouteInput): ServiceProxyRouteEntry;
+  setReservedArenaRoutes(routes: readonly ServiceProxyRoute[]): void;
   removeWorkspaceService(params: { workspaceId: string; scriptName: string }): void;
   removeArenaPreviewRoutes(ownerId: string): void;
   removeArenaPreviewRoute(params: { ownerId: string; hostname: string }): void;
@@ -973,6 +986,10 @@ class NodeServiceProxySubsystem implements ServiceProxySubsystem {
 
   registerArenaPreviewRoute(input: RegisterArenaPreviewRouteInput): ServiceProxyRouteEntry {
     return this.routes.registerArenaPreviewRoute(input);
+  }
+
+  setReservedArenaRoutes(routes: readonly ServiceProxyRoute[]): void {
+    this.routes.setReservedArenaRoutes(routes);
   }
 
   removeWorkspaceService(params: { workspaceId: string; scriptName: string }): void {

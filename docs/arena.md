@@ -114,12 +114,15 @@ again. Older battles without a recorded
 account use the chat owner for admission.
 
 Before export, project both contestants' Git trees through the same path exclusions. Environment
-files stay out even if a project overrides its exclusions. The recorded tree IDs identify the
+files (`ENVIRONMENT_PATHS` in `research-snapshot/policy.ts`, such as `prod.env` and `.dev.vars`) stay out even if a project overrides its exclusions, except a `.env.example` in the tree or
+history: a repository commits that template for others to copy. The base capture names the paths the
+standard rules left out, because the history is rewritten without them and a restore could not tell.
+It only counts the ones a project excluded itself. The recorded tree IDs identify the
 battle; the retained tree IDs verify what can be restored. Build each binary patch from the retained
 trees so a deletion cannot expose an excluded file. All three exports read pinned Git objects and
 ignore checkout filters and `export-ignore`. The battle proceeds even if collection fails.
 
-Four more artifacts cover what a contestant starts with and is handed beyond that tree. Each waits
+Five more artifacts cover what a contestant starts with and is handed beyond that tree. Each waits
 for the base and is skipped with it, and a control plane that does not name its format gets none.
 
 - **`inputs`**, one per battle: the ignored roots both sides were staged with, with modes and
@@ -139,6 +142,38 @@ for the base and is skipped with it, and a control plane that does not name its 
   up. It is taken in the same gated step as `inputs` but kept apart, so a failed copy or an
   `inputs` upload that never fits cannot lose it. Historical recovery has no machine record. A
   side's capture also lists containers created since the battle began.
+- **`services`**, one per battle whose project runs Docker services: the data of each container
+  the project's compose file started, or a contestant's worktree started in an earlier turn
+  (`service-data.ts`). It is taken in the same gated step, on side A, and side B waits for it too:
+  both sides reach the same services, so neither may write to a database before its starting state
+  is copied. The containers are paused only while each volume and each Git-ignored bind mount
+  inside the project is copied into a fresh Docker volume, then resume. A read-only one is copied
+  too, and recorded as read-only: it can be the volume another service writes, or data that lives
+  only in Docker. One the rules leave out is not named, since a read-only mount of a config file or
+  `/etc/localtime` holds nothing a container changed. A volume or folder several containers mount
+  is copied once, and every one of them names that copy, so services that shared a file share it
+  again after a restore, a reader still read-only; the copies leave Docker in the background. A container the person had paused stays
+  paused. Each pause is noted in `research-snapshots/paused-services` before it is sent, and the
+  next copy or engine start resumes whatever a crash left there. The copy runs in a container of the
+  service's own image with no network, so nothing is pulled. Dependency mounts such as
+  `node_modules`, tracked folders and anything outside the project are named and left out. The files
+  inside a bind mount follow the same denied paths as `inputs`, read from its tar when it is
+  packaged, and the record counts the ones left out. A named volume is taken whole: no path in the
+  project leads to its files, and a database may not start without its own keys. Each
+  container's name is recorded, since agents find the service by it, and its published host ports are
+  recorded as Docker bound them, because a contestant's container got its port from its worktree's
+  `.env` and the compose file alone gives another. Its compose project is recorded too. Every running
+  service of the project is recorded, also one that holds no data, such as a background worker or a
+  mail catcher, and in a project where none holds any, so a restore starts together what ran
+  together. A container the person had paused is recorded as
+  paused, and a restore pauses it again; Docker cannot start a container paused, so it runs for a
+  moment first. Each
+  volume is compressed on its own, and one that would take the upload past the control plane's
+  services limit is named and left out; the copy's size on disk is no guide, since databases
+  reserve space they have not written. A service's unsaved memory, such as Redis writes since its
+  last save, is not captured. A desktop
+  pauses nothing unless the cached policy names the `services` format: the copy holds whatever the
+  person's local databases hold, and the control plane turns it on.
 - **`repo`**, one per battle: a shallow Git bundle covering the year before the newest commit
   at the frozen ref tips, including HEAD. If that commit is future-dated, count back from capture
   time. Annotated tree tags use the same cutoff, or one year before capture if no ref names a commit. The
@@ -172,9 +207,11 @@ finishes, it sends an inventory of that result before its bytes. The `environmen
 inventory. One desktop worker schedules uploads across accounts. It rotates through due research batches
 and gives ready Git captures and the `environment` record priority over observed reads and other
 ignored inputs. A single cleanup pass checks staging files against jobs from every account.
-An ignored workspace file opened by the read tool also travels with that side's reads. The
-last tier starts at 256 KB/s until an upload measures throughput, then uses 35% of that
-measurement. Slow transfers reduce the estimate. After five minutes without a fresh measurement,
+An ignored workspace file opened by the read tool also travels with that side's reads. Only the
+starting archive and each side's patch, with their inventories, upload at full speed. Everything
+else, Git history, the `environment` record, reads, ignored inputs and service data, is paced
+(`pacedUpload` in `research-snapshot/jobs.ts`): it starts at 256 KB/s until an upload measures
+throughput, then uses 35% of that measurement. Slow transfers reduce the estimate. After five minutes without a fresh measurement,
 the cap falls back to the lower of the last estimate's share and the starting rate. A
 multipart upload yields after an acknowledged part for a due research batch or higher-priority
 capture. Engines sharing a desktop store use one upload lock: a waiting engine renews a short lease with
@@ -1081,6 +1118,11 @@ is what a host must never reach. So do not point a host at the checkout's object
 `alternates`: a side's result is imported into the checkout while the other side still runs, and
 `git fsck` in the other side would show it.
 
+The import must leave out the files the checkout already has (`snapshotFetch` in `arena/git.ts`). Git
+skips the files of a commit both repositories hold only when a commit being sent has it as a parent,
+and no result descends from the snapshot of the developer's uncommitted files. Without the extra
+commits that function asks for, a project with nothing committed is sent back whole on every save.
+
 The slot's files are then brought to the frozen base and checked (`syncContestantState` and
 `verifyContestantState` in `arena/git.ts`): HEAD and branch identity, index flags (a leftover
 skip-worktree or assume-unchanged bit hides a missing file from every other check), index tree,
@@ -1168,6 +1210,12 @@ that nothing opens again. The engine deletes a released run's repository once no
 at startup. It hashes only run worktrees, so a standalone OpenCode's data in the same directory is
 never matched.
 
+A step names the files it started from by a tree ID, and the tree is in the repository of the folder
+the step ran in. The graft moves the winner's messages to the chat, so it also copies the trees they
+name into the checkout's repository (`arena/rewind-trees.ts`). "Rewind conversation and files" reads
+them there after the winner's own repository is gone. A battle voted before that copy existed can be
+rewound with its files only when the checkout's Git holds the same trees.
+
 A chat's pool directory carries Time Machine's sticky exclusion attribute (`arena/backup-exclusion.ts`):
 its slots are copies the next battle can build again. Spotlight already skips `.agent-duel`, whose
 name is hidden. Worktrees the user works in, under `.agent-duel/worktrees/<id>`, stay in backups.
@@ -1232,7 +1280,8 @@ the checkout's HEAD, branch, index and working tree, its ignored content, the gi
 copies once (config, hooks, `info`, and the stash, notes and replace refs the ref mirror skips), and
 both slots. Otherwise it adopts the same two slots again in place, which rebuilds their hosts and
 rewrites only the difference. The watches answer whether the ignored content moved
-(`warmPairIsUsable`). Without a watcher backend (Windows) the digests a scanned sync records for each
+(`warmPairIsUsable`). A `.DS_Store` or other file-manager metadata at an ignored root never counts as
+a move. Without a watcher backend (Windows) the digests a scanned sync records for each
 copied directory root, in the checkout and in the copy, answer it instead (`scannedPairIsUsable`):
 the pair is reused while both still match, which took a second message from 4.0 s to 0.7 s. A copy
 records the checkout's digest from the walk that measured the root for the copy manifest
@@ -1267,6 +1316,20 @@ reservation would treat it as a directory without git. A refreshed pair keeps
 both guards in place until its environments pass the pair comparison. Result finalization waits for
 preparation too, because it writes Git state even when the model used no tools. A fully matching
 warm pair needs no guard.
+
+The two sides of a pair copy the checkout at different moments, and one can keep a file the other
+copies again. A log, local database or build output written, locked or removed meanwhile then reaches
+them in two versions, or only one of them. The pair comparison (`matchCopiedContent`) never reads the
+checkout again, which would race the same program: it copies what differs from the side that holds a
+complete copy, as its sync left it, to the other, side A first. The engine log names the paths. Setup
+fails, naming them, only when neither side holds such a copy. The research snapshot of side A is
+frozen after this, since evening out can change side A. File-manager metadata is never compared.
+
+A copied file is compared by its content. Inside a copied folder, two files of one size and
+modification time count as equal, and only the others are read, because reading a dependency tree on
+every refresh costs seconds. `treeDigest` cannot answer this: it covers inodes and change times, which
+two copies never share. A cold send is compared only by what each copy left out, since its sides open
+their tools independently, so it can still start with two versions of a file that is being written.
 
 Stop does not wait for the copy. It aborts the clone between two `clonefile(2)` calls, the worktree
 loses its sync record so its next sync clones every root again, and both sides finalize at once as
@@ -1386,7 +1449,8 @@ resume first writes the side again from its recorded result and the checkout's i
 (`restoreReleasedRun`), and restores the result refs its next finalize advances. Ignored files the
 contestant wrote, such as installed packages or a build, and its running servers are gone. After a
 vote, the released slots are adopted for the next pair like any free slot. A side that did not
-record its whole result keeps its files, and so does one whose reply or Retry was not saved.
+record its whole result keeps its files, and so does one whose reply or Retry was not saved, or one
+whose worktree has what the result does not: an unfinished merge, or files the system refused to read.
 
 Servers the agents left running stop sooner, since each can hold hundreds of megabytes. Once a chat
 has gone unwatched for an hour (`unwatchedServersMs` in `arena/service.ts`), the engine stops both
@@ -1525,6 +1589,9 @@ its pool; which one lands on side A is part of the draw. It stores the private m
 in `arenaAssignmentSets` and returns one opaque assignment id per side. The set is account- and
 turn-scoped and idempotent for retries. The local turn and run records contain those opaque ids, not
 model names or slugs, until resolution. Changing a pool does not change assignments already stored.
+A hosted engine sends a draw or reply check once more after a 5xx or a lost answer
+(`arena/assignment-client.ts`). Never add a vote, a discard or an invalidation to that. A vote token is
+spent once, and the engine settles a lost decision [its own way](#the-reveal).
 
 In hosted mode the control plane draws from its active model set.
 Development is the default and uses `defaultPool` (`arena-service/src/default-pool.ts`). Production
@@ -1961,7 +2028,37 @@ apply it with the win (`DEPENDENCY_FOLDERS` in `src/worktree/index.ts`). A name 
 already holds is not excluded: a committed `node_modules`, or an untracked `__pycache__` the
 checkout does not ignore. The contestant is checked against the base, and in a committed
 `node_modules` the exclude would drop a new package's files while its edits to tracked ones still
-apply. When both are in, the
+apply.
+
+Two states a side can leave behind have no snapshot in Git, and a save that failed on them failed on
+every Retry too. A file the system refuses to read, or a folder it refuses to open, stays
+out of the result and is named in the engine log. A file of the battle base among them keeps the
+version the side staged, or else the one the battle started with, the developer's unstaged edits
+included: a missing or older one reads as the side's change, and the vote would take it from the
+developer's checkout. An entry the side brought back to `HEAD` by unstaging does not count as staged.
+Edits the side made to it without staging them are only in its worktree. Unreadable ignore rules
+(`.gitignore`, `info/exclude`, a `core.excludesFile` in the project) still fail the save: without them
+Git lists ignored files such as `.env` as new. Each Git command that reads the rules is checked, since a
+process of the side can lock them during the save.
+
+Windows also refuses to read a file another program has open, and Git reports both the same way. The
+save opens the file itself, where the two have different codes (`refuses` in `arena/git.ts`). A file in
+use is never left out, since its edit would be lost: the save waits two seconds for it, then fails, and
+Retry works once that program lets go. Git for Windows also stages the tracked files of a folder it
+cannot open as deleted, from its cache of folder listings, so the save turns that cache off once it sees
+such a folder.
+
+A merge, rebase or cherry-pick left in conflict is saved with its files as they are on disk, markers
+included, while the index tree gets `HEAD`'s version of each conflicted file: the winner's markers
+arrive as unstaged edits, not staged as if resolved. The run records the files (`unmergedPaths`) and
+the pane names them. The merge itself is not part of the result. It stays open in the worktree for a
+reply, and the checkout gets no `MERGE_HEAD`, which would hold up the next battle. Both rules are for
+contestants' worktrees only (`unreadable`, `sideResult` in `arena/git.ts`): the developer's
+checkout still refuses a battle in either state. A kept winner's worktree with something unreadable,
+or a file in conflict only since the save, never counts as matching its result, so an idle cleanup leaves
+it alone. The next send still releases it, and what the result left out goes with it.
+
+When both are in, the
 turn becomes `awaiting_vote` and the comparison starts in the background
 (`startUtility` in `arena/service.ts`). A failed side skips comparison generation; see [review behavior](#what-this-is-for). A failed
 comparison never blocks a vote.
@@ -2297,6 +2394,17 @@ report; ordinary background preparation stays silent while failures remain visib
 Apply the Git state captured at [Finalize](#a-turn). Include every branch, tag, and remote-tracking
 ref the winner moved, its own branch included; the run's permanent ref holds its real `HEAD`.
 
+Git leaves ignored files behind, so after the promotion the vote copies the winner's ignored `.env`
+and `.env.*` files into the checkout (`arena/dotenv-carry.ts`). A contestant that wires up a service
+writes its address there, and without the copy the next pair started without it ("MONGODB_URI is
+not set"). A file the checkout lacks is written, unless the developer deleted it during the turn.
+One it has takes the winner's changes only while it matches the turn's copy record, so an edit the
+developer made during the turn stays, and only variable by variable: a contestant that wrote the
+file from scratch with one line would otherwise erase every other setting. A variable the winner
+dropped stays. `.envrc` never moves:
+direnv runs it as a shell script nobody reviewed. Other ignored files stay in the winner's
+worktree.
+
 ### The review
 
 Plan every Git change before writing the checkout or refs (`planWinner` in `arena/service.ts`). Each
@@ -2379,7 +2487,10 @@ a path out is not enough, an ignored file where the result needs a folder or a f
 has a file, the apply stops before it writes anything (`write_over_ignored_files`).
 
 The checkout branch and the switch target are never in the locked set,
-which is what lets the checkout be written while the locks are held. A promotion that stops for any
+which is what lets the checkout be written while the locks are held. Neither is the branch the trunk
+is on when the winner moved or deleted it and then switched to another: Git locks `HEAD` along with
+the branch it names, so that lock made every such vote and Retry fail on Arena's own `HEAD.lock`. It is
+checked up front, and `commit` writes it with the other refs once `HEAD` has left it. A promotion that stops for any
 other reason offers an agent too, with the reason in its prompt.
 
 Copy the winner's transcript and retain its environment alongside Git application
@@ -2898,9 +3009,13 @@ sees why. It logs `[arena-service] OpenRouter refused a contestant request` with
 (`scopeID`), assignment, generation, model, status and OpenRouter's answer. For a hosted build that
 line is in the control plane's Vercel runtime logs, which keep about a day:
 `vercel logs --query '"<battleID>"' --since 1d`. A BYOK build writes it to the daemon log.
-An assignment request that answers 400 or 500 logs `[arena-service] Arena assignment request failed` in
-the same place, with the battle ID, action, kind, status and error. A 400 is a request the caller got
-wrong, a 500 is the service's own failure. The 404, 409 and 503 answers don't write this line.
+An assignment request the service refuses logs `[arena-service] Arena assignment request failed` in
+the same place, with the status, the error, and the action, kind and scope ID the request had. A 400 is
+a request the caller got wrong, a 500 is the service's own failure. A refusal given while the caller is
+identified doesn't write this line. On the user's machine, the daemon of a hosted build logs `Arena
+control plane refused an assignment` with the same request fields, the status and the first 500
+characters of the answer. It covers both kinds of refusal, except any 401 and those the app names
+itself: a terms, update, payment or allowance refusal.
 
 `No recent activity` means the run has had no event and no part of its model stream for 90 seconds;
 it is not proof of a stalled process. Count every stream part, as the engine's idle deadline does

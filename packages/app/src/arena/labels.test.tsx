@@ -33,7 +33,6 @@ vi.mock("@/components/message", () => ({
 const cancelledTasks: ArenaTask[] = [{ content: "keep-this-task-text", status: "cancelled" }];
 
 vi.stubGlobal("React", React);
-vi.mock("@/composer/toolbar-layout", () => ({ useCompactComposerToolbar: () => false }));
 
 vi.mock("@/components/ui/dropdown-menu", () => {
   function Container({ children }: { children?: React.ReactNode }) {

@@ -882,6 +882,55 @@ describe("Arena runtime proxy", () => {
     expect(arenaTermsRefusals()).toBe(termsBefore + 1);
   });
 
+  it("logs which assignment request the control plane refused, also when the answer has no text", async () => {
+    installArenaCredentials({
+      mode: "hosted",
+      researchPartition: "test-research-partition",
+      researchAccountID: "test-account",
+      token: "account-session-token",
+      controlPlaneUrl: "https://control.agentduel.test",
+    });
+    const runtime = issueRuntimeCapability();
+    const refuse = async (body: string, status: number) => {
+      warn.mockClear();
+      upstream.mockResolvedValueOnce(new Response(null, { status }));
+      const refused = await fetch(`${baseUrl}/api/arena-runtime/api/arena/assignments`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${runtime.token}`, "Content-Type": "application/json" },
+        body,
+      });
+      expect(refused.status).toBe(status);
+      return warn.mock.calls;
+    };
+    const message = "Arena control plane refused an assignment";
+    const path = "/api/arena/assignments";
+
+    const vote = {
+      action: "resolve",
+      kind: "battle",
+      scopeID: "turn-1",
+      decision: "select:a",
+      token: "opaque-vote-token",
+    };
+    expect(await refuse(JSON.stringify(vote), 409)).toEqual([
+      [
+        { path, status: 409, body: "", action: "resolve", kind: "battle", scopeID: "turn-1" },
+        message,
+      ],
+    ]);
+    const reply = { action: "check_follow_up", scopeID: "turn-1", target: "one" };
+    expect(await refuse(JSON.stringify(reply), 404)).toEqual([
+      [{ path, status: 404, body: "", action: "check_follow_up", scopeID: "turn-1" }, message],
+    ]);
+    const odd = { action: "a".repeat(1_000), kind: { nested: "opaque-vote-token" }, scopeID: 7 };
+    expect(await refuse(JSON.stringify(odd), 400)).toEqual([
+      [{ path, status: 400, body: "", action: "a".repeat(200) }, message],
+    ]);
+    for (const unreadable of ['{"action":"cre', "", "null", '["opaque-vote-token"]']) {
+      expect(await refuse(unreadable, 400)).toEqual([[{ path, status: 400, body: "" }, message]]);
+    }
+  });
+
   it("tells a contestant the machine is offline when the connection to the control plane times out", async () => {
     installArenaCredentials({
       mode: "hosted",
