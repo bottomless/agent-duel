@@ -2772,12 +2772,14 @@ steers are answered.
 The desktop lets Core budget up to 256,000 output tokens for either contestant. OpenRouter
 filters endpoints by requested output length even when the call succeeds. Using the top provider's
 limit alone can silently drop a cheaper or faster provider. Save the model ceiling privately at
-the draw. For each attempt, use the largest output shared by the endpoints that can serve the
-previous budget under that attempt's routing rules. A Gemini signature can narrow the choice to
-one provider. A retry can remove that pin or exclude a busy host, so start from the caller's
-budget each time and fit it to the remaining context. A previous answer from a provider alone
-does not pin the next request to it. Missing catalog data and older draws keep the previous
-budget of 32,000 or less on a small window. Title and other utility calls keep their smaller budget.
+the draw. The catalog has listed a wrong ceiling of 4,096, so a draw saves 256,000 for any ceiling
+below 32,000 and the endpoints set the budget. For each attempt, use the largest output shared by
+the endpoints that can serve the previous budget under that attempt's routing rules. A Gemini
+signature can narrow the choice to one provider. A retry can remove that pin or exclude a busy
+host, so start from the caller's budget each time and fit it to the remaining context. A previous
+answer from a provider alone does not pin the next request to it. Missing catalog data and older
+draws keep the previous budget of 32,000 or less on a small window. Title and other utility calls
+keep their smaller budget.
 
 Endpoints can change after the draw. If OpenRouter reports that no endpoint accepts the requested
 parameters before generation starts, the service retries a larger request once at 32,000 with
