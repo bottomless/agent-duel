@@ -24,6 +24,7 @@ import { environment as previewForDirectory } from "../preview"
 import { scratchDirectory, tmpDirectory } from "../contestant"
 import { contestantGitEnvironment } from "../winner-push"
 import { COMMAND_ID_ENV } from "../windows-processes"
+import { gitCeiling } from "@/worktree/layout"
 import { ArenaEngineAssignment, type ArenaAssignmentRegistry } from "./assignment"
 import { ArenaEngineModels, CONTESTANT_IDENTITY, PROVIDER_ID, modelReference } from "./models"
 import { DEFAULT_MODEL_OUTPUT_LIMIT } from "@agent-duel/arena-service/pool"
@@ -735,6 +736,16 @@ function install(context: Context, options: InstalledOptions) {
         // The side's worktree is one the engine made. On a drive that records no owner (FAT32, exFAT)
         // git refuses it as "dubious ownership", and the contestant's own `git status` fails there.
         Object.assign(event.env, safeDirectoryEnv(worktree, event.env))
+        // A side whose folder is deleted while it runs must not reach the developer's checkout with Git.
+        const ceiling = gitCeiling(worktree)
+        if (ceiling) {
+          event.env.GIT_CEILING_DIRECTORIES = [
+            ceiling,
+            event.env.GIT_CEILING_DIRECTORIES ?? process.env.GIT_CEILING_DIRECTORIES,
+          ]
+            .filter(Boolean)
+            .join(path.delimiter)
+        }
         if (assignment?.telemetry) {
           event.outputDirectory = tmpDirectory(owner)
           const gitEnv = yield* Effect.tryPromise(() =>

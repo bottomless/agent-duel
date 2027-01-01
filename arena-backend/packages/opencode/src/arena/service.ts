@@ -174,6 +174,7 @@ import {
   type DiscardReason,
   type DiscardStage,
   RESULT_NOT_SAVED_MESSAGE,
+  SIDE_FILES_DELETED_MESSAGE,
   type StopResolution,
   type Vote,
 } from "./domain"
@@ -190,6 +191,7 @@ import {
   diffHostRefs,
   finalize,
   finishWinnerPromotion,
+  hasOwnCheckout,
   importResultRefs,
   inspectCanonical,
   readCanonicalBranch,
@@ -1308,6 +1310,10 @@ function listedIndexEntries(listing: string) {
     if (tab < 0) return []
     return [{ fields: line.slice(0, tab).split(" "), path: line.slice(tab + 1) }]
   })
+}
+
+function filesDeleted(side: Side) {
+  return new Error(`Agent ${side.toUpperCase()}’s files were deleted, so it can’t continue.`)
 }
 
 /** How a Retry continues one side (`battleRetries`), with what the side needs to be told. */
@@ -8992,6 +8998,10 @@ export const layer: Layer.Layer<
       const { message: failureMessage, ...failureContext } = input.failure
       let restoring = true
       const resumedRuns = yield* Effect.gen(function* () {
+        // An agent in a deleted folder would work in the developer's checkout.
+        for (const { run } of sides) {
+          if (!(yield* Effect.promise(() => hasOwnCheckout(run.worktree)))) yield* Effect.fail(filesDeleted(run.side))
+        }
         // Every released side gets its files back before any run is reset: a reset deletes the run's
         // transcripts and takes it out of the finished set, so a restore that fails after it would
         // leave a battle that can neither resume nor be retried.
@@ -9437,8 +9447,27 @@ export const layer: Layer.Layer<
       if (!turn) return yield* Effect.fail(new Error(`Arena turn not found: ${turnID}`))
       // Retry continues the same contestant assignment. The proxy checks paid follow-up calls,
       // while an original answer or a local save can still finish.
-      const retries = battleRetries(turn, yield* promise(() => store.runsForTurn(turn._id)))
-      if (retries.length === 0) return yield* Effect.fail(new Error("This battle cannot be retried"))
+      const runs = yield* promise(() => store.runsForTurn(turn._id))
+      const deleted = new Set<Side>()
+      for (const { run } of battleRetries(turn, runs)) {
+        if (!(yield* Effect.promise(() => hasOwnCheckout(run.worktree)))) deleted.add(run.side)
+      }
+      // A side without files has failed for good. The other one goes on, or can be chosen, without it.
+      const current = yield* Effect.forEach(runs, (run) =>
+        deleted.has(run.side)
+          ? promise(() =>
+              store.updateRun(run._id, {
+                runState: "error",
+                error: [run.error, SIDE_FILES_DELETED_MESSAGE].filter(Boolean).join("\n"),
+              }),
+            )
+          : Effect.succeed(run),
+      )
+      const retries = battleRetries(turn, current)
+      if (retries.length === 0) {
+        const [side] = deleted
+        return yield* Effect.fail(side ? filesDeleted(side) : new Error("This battle cannot be retried"))
+      }
       const chat = yield* promise(() => store.chat(turn.chatID))
       if (!chat) return yield* Effect.fail(new Error(`Arena chat not found: ${turn.chatID}`))
       const source = yield* sessions.get(SessionID.make(turn.sourceCanonicalSessionID)).pipe(Effect.mapError(error))

@@ -25,6 +25,7 @@ import {
   runFailure,
   requireTransition,
   RESULT_NOT_SAVED_MESSAGE,
+  SIDE_FILES_DELETED_MESSAGE,
   stoppedResolution,
   turnID,
   isParkedPromotion,
@@ -195,6 +196,12 @@ describe("retryAction", () => {
     const unsaved = { ...failed, failure: undefined, error: `${RESULT_NOT_SAVED_MESSAGE}\nGit timed out` }
     expect(retryAction(unsaved)).toBe("save")
     expect(retryAction({ ...unsaved, failure: "external" })).toBe("continue")
+  })
+
+  test("offers nothing for a side whose files were deleted", () => {
+    const deleted = { ...failed, failure: undefined, error: `${RESULT_NOT_SAVED_MESSAGE}\n${SIDE_FILES_DELETED_MESSAGE}` }
+    expect(retryAction(deleted)).toBeUndefined()
+    expect(retryAction({ ...deleted, failure: "external" })).toBeUndefined()
   })
 
   test("resumes a side the restart cut off", () => {

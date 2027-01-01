@@ -2884,6 +2884,13 @@ side only that side runs again:
 | Failed for any other reason            | Continues from its last finished step (`prompts.loop`)                     |
 | Cut off by an engine restart           | Continues its cut-off response, only with every other cut-off side (above) |
 | Answered, but its result was not saved | Saves it again with no model call (`prompts.join`)                         |
+| Its folder was deleted                 | Never: the pane says its files were deleted                                |
+
+A side's folder is inside the project, so Git run in one that lost its `.git` finds the developer's
+checkout and reads or changes that. Deleting `.agent-duel` while an agent works leaves that folder
+behind, empty, on Windows. Check `hasOwnCheckout` (`arena/git.ts`) before Git or an agent works in a
+side's folder again. A side's own commands get `.agent-duel` as `GIT_CEILING_DIRECTORIES`
+(`gitCeiling`), so an agent still running then gets "not a git repository" instead.
 
 Retry adds no visible message, so the battle stays blind. The pane and the applied turn's
 **Worked for** footer show the winner's active time across attempts, excluding the wait before

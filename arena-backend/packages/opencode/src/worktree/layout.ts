@@ -23,6 +23,17 @@ export function isolatedRoot(checkout: string) {
 }
 
 /**
+ * The folder Git must not look above for a repository when it runs in `directory`, for
+ * `GIT_CEILING_DIRECTORIES`. Nothing outside an isolated worktree.
+ *
+ * An isolated worktree is inside the checkout, so Git run in one that lost its `.git` would find
+ * the checkout and change that.
+ */
+export function gitCeiling(directory: string) {
+  return /^(.*[\\/]\.agent-duel)[\\/]/s.exec(directory)?.[1];
+}
+
+/**
  * The bare repository that owns an isolated worktree, beside the tree it serves.
  *
  * One definition, because both the code that creates the repository and the code that

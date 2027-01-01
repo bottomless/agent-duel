@@ -13,6 +13,7 @@ import {
   identitiesRevealed,
   INTERRUPTED_RUN_MESSAGE,
   RESULT_NOT_SAVED_MESSAGE,
+  SIDE_FILES_DELETED_MESSAGE,
   type Resolution,
   type Side,
 } from "./domain"
@@ -297,6 +298,7 @@ const ACTIVE_TURN_STATES = new Set([
 
 /** Why a save failed, where the voter can act on it. Its other diagnostics stay out of the panes. */
 function saveErrorMessage(detail: string) {
+  if (detail.includes(SIDE_FILES_DELETED_MESSAGE)) return SIDE_FILES_DELETED_MESSAGE
   if (ArenaDiskSpace.isDiskFull(detail)) {
     return "The disk filled up while saving this side’s changes. Free some space and try again."
   }
@@ -345,6 +347,7 @@ function ownErrorMessage(message: string, revealed: boolean, byok: boolean) {
     providerUnavailableMessage,
     requestTooLargeMessage,
     ArenaResponseRecovery.COMPACTION_EMPTY,
+    SIDE_FILES_DELETED_MESSAGE,
   ]) {
     if (message.includes(safe)) return safe
   }

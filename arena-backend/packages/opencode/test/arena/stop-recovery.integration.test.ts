@@ -598,6 +598,12 @@ async function createRepo() {
   }
 }
 
+/** What deleting a side's folder on Windows leaves while a program works in it: the folder itself, empty. */
+async function emptySide(worktree: string) {
+  for (const name of await readdir(worktree)) await rm(path.join(worktree, name), { recursive: true, force: true })
+  await rm(hostRepoPath(worktree), { recursive: true, force: true })
+}
+
 async function waitForRun(store: Store, turnID: string, predicate: (run: RunDocument) => boolean, label: string) {
   const deadline = Date.now() + 15_000
   while (Date.now() < deadline) {
@@ -2690,4 +2696,126 @@ describe("Arena restart while a battle is being set up", () => {
     },
     60_000,
   )
+})
+
+describe("a side whose folder was deleted", () => {
+  test("never gets the project's files as its result, and the other side can be kept", async () => {
+    const { repo, dataDir, cleanup } = await createRepo()
+    const store = await connectLocalStore({ directory: dataDir })
+    const router = installOpenRouterStub()
+    process.env.OPENCODE_ARENA = "1"
+    setStoreForTest(store)
+    const canonicalID = nextSessionID()
+    const fixture = createFixtureLayer(repo, canonicalID, "completes")
+    fixture.runFirst(async (sessionID) => {
+      await waitForToolExecution(sessionID, { toolID: "bash", args: { command: "echo" } })
+      const turn = (await store.turns.findOne({}))!
+      const run = (await store.runsForTurn(turn._id)).find((candidate) => candidate.rootSessionID === sessionID)!
+      await writeFile(path.join(run.worktree, `agent-${run.side}.txt`), "agent\n")
+      if (run.side === "b") return
+      await writeFile(path.join(repo, "developer.txt"), "developer\n")
+      await emptySide(run.worktree)
+    })
+
+    try {
+      await Effect.runPromise(
+        Effect.scoped(
+          Effect.gen(function* () {
+            const arena = yield* ArenaService.Service
+            const resolved = yield* arena.session(canonicalID)
+            const turnID = (yield* arena.startTurn(resolved.chat.id, "Delete one side's folder.")).turn!.id
+            yield* Effect.promise(() => waitForTurn(store, turnID, "awaiting_stop_resolution"))
+
+            const lost = (yield* Effect.promise(() => store.runsForTurn(turnID))).find((run) => run.side === "a")!
+            expect(lost.runState).toBe("error")
+            expect(lost.selectable).toBe(false)
+            expect(lost.finalCommit).toBeUndefined()
+            const refs = yield* Effect.promise(() => $`git for-each-ref "--format=%(refname)"`.cwd(repo).quiet().text())
+            expect(refs).toMatch(/^refs\/battles\/.*\/b$/m)
+            expect(refs).not.toMatch(/^refs\/battles\/.*\/a(-|$)/m)
+            const shown = yield* arena.session(canonicalID)
+            expect(shown.turn?.canRetry).toBe(false)
+            expect(shown.runs.find((run) => run.side === "a")?.error).toBe("This side’s files were deleted.")
+
+            yield* arena.resolveStop(turnID, "apply_b", 0)
+            yield* Effect.promise(() => waitForTurn(store, turnID, "complete"))
+            expect((yield* Effect.promise(() => readFile(path.join(repo, "agent-b.txt"), "utf8"))).trim()).toBe("agent")
+            expect((yield* Effect.promise(() => readFile(path.join(repo, "developer.txt"), "utf8"))).trim()).toBe(
+              "developer",
+            )
+          }),
+        ).pipe(Effect.provide(fixture.layer)),
+      )
+    } finally {
+      router.restore()
+      await store.close()
+      await cleanup()
+    }
+  }, 60_000)
+
+  test("cannot resume after a restart, and the finished side can be chosen", async () => {
+    const { repo, dataDir, cleanup } = await createRepo()
+    let store = await connectLocalStore({ directory: dataDir })
+    const router = installOpenRouterStub()
+    process.env.OPENCODE_ARENA = "1"
+    setStoreForTest(store)
+    const canonicalID = nextSessionID()
+    const before = createFixtureLayer(repo, canonicalID, "stuck")
+    let turnID = ""
+
+    try {
+      await Effect.runPromise(
+        Effect.scoped(
+          Effect.gen(function* () {
+            const arena = yield* ArenaService.Service
+            const resolved = yield* arena.session(canonicalID)
+            turnID = (yield* arena.startTurn(resolved.chat.id, "Restart, then delete a folder.")).turn!.id
+            yield* Effect.promise(() =>
+              waitForRun(store, turnID, (run) => run.runState === "complete" && !!run.finalizedAt, "first side"),
+            )
+          }),
+        ).pipe(Effect.provide(before.layer)),
+      )
+      await store.close()
+      store = await connectLocalStore({ directory: dataDir })
+      setStoreForTest(store)
+      const after = createFixtureLayer(repo, canonicalID, "completes")
+      const runs = await store.runsForTurn(turnID)
+      for (const run of runs) {
+        const id = SessionID.make(run.rootSessionID)
+        after.sessions.set(id, {
+          info: makeSessionInfo(id, run.worktree, `Side ${run.side}`),
+          messages: inProgressMessages(id, run.worktree, "Restart, then delete a folder."),
+        })
+      }
+      const finished = runs.find((run) => run.runState === "complete")!
+      const working = runs.find((run) => run._id !== finished._id)!
+
+      await Effect.runPromise(
+        Effect.scoped(
+          Effect.gen(function* () {
+            const arena = yield* ArenaService.Service
+            yield* arena.session(canonicalID)
+            yield* Effect.promise(() => waitForTurn(store, turnID, "awaiting_vote"))
+            expect((yield* arena.session(canonicalID)).turn?.canRetry).toBe(true)
+            yield* Effect.promise(() => emptySide(working.worktree))
+            const refused = yield* Effect.exit(arena.retryBattle(turnID))
+            expect(Exit.isFailure(refused) && String(refused.cause)).toContain("files were deleted")
+
+            const shown = yield* arena.session(canonicalID)
+            expect(shown.turn?.canRetry).toBe(false)
+            expect(shown.runs.find((run) => run.id === working._id)?.error).toBe("This side’s files were deleted.")
+            const revision = (yield* Effect.promise(() => store.turn(turnID)))?.decisionRevision ?? 0
+            yield* arena.vote(turnID, finished.side, undefined, undefined, undefined, { revision })
+            const voted = yield* Effect.promise(() => waitForTurn(store, turnID, "complete"))
+            expect(voted.appliedSide).toBe(finished.side)
+          }),
+        ).pipe(Effect.provide(after.layer)),
+      )
+    } finally {
+      router.restore()
+      await store.close()
+      await cleanup()
+    }
+  }, 60_000)
 })

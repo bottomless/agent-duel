@@ -1,3 +1,4 @@
+import { $ } from "bun"
 import { describe, expect, it } from "bun:test"
 import {
   existsSync,
@@ -364,6 +365,43 @@ describe("side paths and descendants", () => {
         expect(h.cards).toEqual([])
       }),
     )
+  })
+  it.each([rootID, childID])("keeps Git of %s out of the project once the side's folder is deleted", async (id) => {
+    using f = fixture()
+    const file = path.join(f.checkout, "app.txt")
+    const git = (cwd: string, env: Record<string, string | undefined>, ...args: string[]) =>
+      $`git -c user.name=t -c user.email=t@example.com ${args}`
+        .cwd(cwd)
+        .env({ ...process.env, ...env })
+        .quiet()
+        .nothrow()
+    writeFileSync(file, "committed")
+    await git(f.checkout, {}, "init", "-q")
+    await git(f.checkout, {}, "add", "app.txt")
+    await git(f.checkout, {}, "commit", "-qm", "base")
+    await git(f.side, {}, "init", "-q")
+    mkdirSync(path.join(f.side, "src"))
+    const h = harness(f)
+    await run(
+      h,
+      Effect.gen(function* () {
+        yield* h.execute("shell", { command: "git status" }, id)
+        yield* h.execute("shell", { command: "git status", workdir: path.join(f.side, "src") }, id)
+      }),
+    )
+    expect(h.executions).toHaveLength(2)
+    for (const { cwd, env } of h.executions) {
+      const root = await git(cwd, env, "rev-parse", "--show-toplevel")
+      expect(path.resolve(root.stdout.toString().trim())).toBe(f.side)
+    }
+    rmSync(path.join(f.side, ".git"), { recursive: true })
+    for (const { cwd, env } of h.executions) {
+      writeFileSync(file, "not saved")
+      expect((await git(cwd, env, "reset", "--hard")).stderr.toString()).toContain("not a git repository")
+      expect((await git(cwd, env, "commit", "-qam", "side")).exitCode).not.toBe(0)
+      expect(readFileSync(file, "utf8")).toBe("not saved")
+    }
+    expect((await git(f.checkout, {}, "rev-list", "--count", "HEAD")).stdout.toString().trim()).toBe("1")
   })
   it("keeps checkout reads, copy sources, and side writes available", async () => {
     using f = fixture()
