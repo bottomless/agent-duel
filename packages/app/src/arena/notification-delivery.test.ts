@@ -13,18 +13,34 @@ const notification: ArenaNotification = {
 
 describe("battle notification preferences", () => {
   it.each([
-    { agentFinished: true, battleReady: true, expected: ["delivered", "delivered", "delivered"] },
-    { agentFinished: true, battleReady: false, expected: ["delivered", "suppressed", "delivered"] },
-    { agentFinished: false, battleReady: true, expected: ["suppressed", "delivered", "delivered"] },
+    {
+      agentFinished: true,
+      battleReady: true,
+      needsInput: true,
+      expected: ["delivered", "delivered", "delivered", "delivered"],
+    },
+    {
+      agentFinished: true,
+      battleReady: false,
+      needsInput: true,
+      expected: ["delivered", "suppressed", "delivered", "delivered"],
+    },
+    {
+      agentFinished: false,
+      battleReady: true,
+      needsInput: true,
+      expected: ["suppressed", "delivered", "delivered", "delivered"],
+    },
     {
       agentFinished: false,
       battleReady: false,
-      expected: ["suppressed", "suppressed", "delivered"],
+      needsInput: false,
+      expected: ["suppressed", "suppressed", "delivered", "suppressed"],
     },
   ])("filters only completion categories for $agentFinished/$battleReady", async (preferences) => {
     const sent: string[] = [];
     const results: string[] = [];
-    for (const kind of ["agent_finished", "battle_ready", "agent_error"] as const) {
+    for (const kind of ["agent_finished", "battle_ready", "agent_error", "needs_input"] as const) {
       results.push(
         await deliverArenaNotification(
           { notification: { ...notification, kind, title: kind }, serverId: "server" },
@@ -48,7 +64,7 @@ describe("battle notification preferences", () => {
     let agentFinished = false;
     const sent: unknown[] = [];
     const ports = {
-      loadPreferences: async () => ({ agentFinished, battleReady: true }),
+      loadPreferences: async () => ({ agentFinished, battleReady: true, needsInput: true }),
       send: async (payload: unknown) => {
         sent.push(payload);
         return true;
@@ -92,7 +108,11 @@ describe("battle notification preferences", () => {
       await deliverArenaNotification(
         { notification, serverId: "server" },
         {
-          loadPreferences: async () => ({ agentFinished: true, battleReady: true }),
+          loadPreferences: async () => ({
+            agentFinished: true,
+            battleReady: true,
+            needsInput: true,
+          }),
           send: async () => false,
         },
       ),

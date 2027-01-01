@@ -23,6 +23,7 @@ import {
   UserMessage,
 } from "@/components/message";
 import { QuestionFormCard } from "@/components/question-form-card";
+import { WaitingCard, WaitingThread } from "./waiting-card";
 import { MarkdownRenderer } from "@/components/markdown/renderer";
 import { ArenaAssistantMessage } from "./assistant-message";
 import { arenaReplyFiles, type ArenaReplyFiles } from "./reply-files";
@@ -196,6 +197,7 @@ const ArenaPart = memo(function ArenaPart({
   replyFiles,
   question,
   permission,
+  fadesThread,
   questionResponding,
   permissionResponding,
   onQuestionResponse,
@@ -209,6 +211,8 @@ const ArenaPart = memo(function ArenaPart({
   replyFiles: ArenaReplyFiles;
   question?: ArenaPendingQuestion;
   permission?: ArenaPendingPermission;
+  /** The thread before this part fades while it waits; the first waiting part does it for all. */
+  fadesThread: boolean;
   questionResponding: boolean;
   permissionResponding: boolean;
   onQuestionResponse?: (question: ArenaPendingQuestion, response: AgentPermissionResponse) => void;
@@ -239,18 +243,22 @@ const ArenaPart = memo(function ArenaPart({
   }
   if (type === "tool" && question && onQuestionResponse) {
     return (
-      <QuestionFormCard
-        permission={question.permission}
-        isResponding={questionResponding}
-        responseError={null}
-        onRespond={handleQuestionResponse}
-      />
+      <WaitingCard fadesThread={fadesThread}>
+        <QuestionFormCard
+          permission={question.permission}
+          isResponding={questionResponding}
+          responseError={null}
+          onRespond={handleQuestionResponse}
+          framed={false}
+        />
+      </WaitingCard>
     );
   }
   if (type === "tool" && permission && onPermissionResponse) {
     return (
       <ArenaPermissionCard
         permission={permission}
+        fadesThread={fadesThread}
         responding={permissionResponding}
         onRespond={onPermissionResponse}
       />
@@ -390,6 +398,8 @@ interface AssistantPartsContext {
   sessionPath: string[];
   pendingQuestions: ArenaPendingQuestion[];
   pendingPermissions: ArenaPendingPermission[];
+  /** The first part waiting on an answer; undefined while none waits. */
+  firstWaitingPart: unknown;
   respondingQuestionId: string | null;
   respondingPermissionId: string | null;
   onQuestionResponse?: (question: ArenaPendingQuestion, response: AgentPermissionResponse) => void;
@@ -470,6 +480,7 @@ function ArenaActivityPartView({
       replyFiles={context.replyFiles}
       question={question}
       permission={permission}
+      fadesThread={entry.part === context.firstWaitingPart}
       questionResponding={question?.id === respondingQuestionId}
       permissionResponding={permission?.id === respondingPermissionId}
       // The pane binds these handlers to its run, so each packet brings new ones. Only the part
@@ -1059,6 +1070,19 @@ export const ArenaRunThread = memo(function ArenaRunThread({
   );
   const pendingQuestions = useMemo(() => arenaPendingQuestions(run), [run]);
   const pendingPermissions = useMemo(() => arenaPendingPermissions(run), [run]);
+  const firstWaitingPart = useMemo(() => {
+    if (pendingQuestions.length === 0 && pendingPermissions.length === 0) return undefined;
+    for (const message of visibleMessages) {
+      const parts = run.parts?.[messageId(message) ?? ""] ?? [];
+      const waiting = parts.find(
+        (part) =>
+          pendingQuestionForPart(part, pendingQuestions) ??
+          pendingPermissionForPart(part, pendingPermissions),
+      );
+      if (waiting) return waiting;
+    }
+    return undefined;
+  }, [pendingPermissions, pendingQuestions, run.parts, visibleMessages]);
   const pending = run.runState === "pending";
   const tasks = useMemo(() => (pending ? [] : arenaRunTasks(run)), [pending, run]);
   const errorToShow = arenaRunErrorToShow({ error: run.error, stoppedByEarlyPick });
@@ -1074,6 +1098,7 @@ export const ArenaRunThread = memo(function ArenaRunThread({
       sessionPath: [sessions.root.id],
       pendingQuestions,
       pendingPermissions,
+      firstWaitingPart,
       respondingQuestionId,
       respondingPermissionId,
       onQuestionResponse,
@@ -1085,6 +1110,7 @@ export const ArenaRunThread = memo(function ArenaRunThread({
       sessions,
       pendingQuestions,
       pendingPermissions,
+      firstWaitingPart,
       respondingQuestionId,
       respondingPermissionId,
       onQuestionResponse,
@@ -1093,7 +1119,7 @@ export const ArenaRunThread = memo(function ArenaRunThread({
   );
 
   return (
-    <View style={styles.thread}>
+    <WaitingThread style={styles.thread}>
       <ArenaSessionMessages
         context={assistantPartsContext}
         leading={
@@ -1126,7 +1152,7 @@ export const ArenaRunThread = memo(function ArenaRunThread({
           {t("arena.mergeLeftOpen", { files: fewPaths(run.unmergedPaths) })}
         </Text>
       ) : null}
-    </View>
+    </WaitingThread>
   );
 });
 

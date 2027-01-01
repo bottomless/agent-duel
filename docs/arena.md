@@ -842,7 +842,9 @@ choice while the battle runs sits there too. While neither result is selectable,
 button. When one result becomes selectable, the row becomes the same gray pill as the vote, with
 `Stop` in the middle and each side's place holding what applies to it: `Choose A early` or
 `Choose B early` on the finished side, and the working side's status (`Agent A is still working`,
-with its colour dot) on the other, as the pill's quiet part, where `Tie` sits at the vote. The
+with its colour dot) on the other, as the pill's quiet part, where `Tie` sits at the vote. A working
+side stopped for a question or permission says so there instead, and pressing it brings that pane's
+question into view, both in its thread and in the chat. The
 running row and the vote then read as one control in two states. In every such pill both sides
 share a width, the wider side's (`ArenaBalancedChoiceGroup`), so its middle, `Stop`, then `Tie`,
 then `Tie` with the models' names around it, sits at the exact centre and never moves. A hint line above the buttons
@@ -951,9 +953,15 @@ Product decisions that are settled, so they do not get relitigated per feature:
   Keep the exchange outside folded activity and between the work before and after it, including
   in archived battles and the applied winner's conversation. Interrupted questions remain visible
   as unanswered.
-- Completion notifications are for a voter who is elsewhere. Announce each completed agent and
-  the pair once its summary settles. Desktop notification settings let the voter disable either
-  category independently; sound has its own setting. Sidebar and Dock readiness do not wait for
+- An open question or permission stands out by depth, not colour: its card is raised like the
+  composer, the thread before it fades until the pointer is on it, and the waiting status reads at
+  full strength (`packages/app/src/arena/waiting-card.tsx`). Blue, amber, green, red and violet each
+  name something in a battle already; an amber card read as Agent B's. The sidebar dot stays amber,
+  since there it means waiting in every row.
+- Battle notifications are for a voter who is elsewhere. Announce each completed agent, the pair
+  once its summary settles, and an agent each time it stops for a question or permission, since it
+  does nothing until answered. Requests open at the same time are one stop. Desktop notification
+  settings let the voter disable each category independently; sound has its own setting. Sidebar and Dock readiness do not wait for
   the summary or depend on these preferences. Watching that chat suppresses the alerts.
 - Focusing an app window clears Dock attention. Keep the sidebar's pending decision until the
   vote, and show the last known decision when disconnected rather than treating it as complete.

@@ -10,8 +10,9 @@ export function createMarkdownStyles(
   {
     compact = false,
     muted = false,
+    medium = false,
     blockGap,
-  }: { compact?: boolean; muted?: boolean; blockGap: number },
+  }: { compact?: boolean; muted?: boolean; medium?: boolean; blockGap: number },
 ): { markdownStyle: MarkdownStyle; selectionColor: string; containerStyle?: typeof WEB_CONTAINER } {
   const fontSize = compact ? theme.fontSize.base : theme.fontSize.content;
   // Every block is followed by the same gap; the library drops it after the last block.
@@ -21,6 +22,7 @@ export function createMarkdownStyles(
     fontFamily: theme.fontFamily.ui,
     lineHeight: Math.round(fontSize * 1.4),
     color: muted ? theme.colors.foregroundMuted : theme.colors.foreground,
+    ...(medium ? { fontWeight: theme.fontWeight.medium } : null),
     ...block,
   };
   const heading = (scale: number) => ({

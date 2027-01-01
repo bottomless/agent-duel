@@ -2810,7 +2810,7 @@ export const layer: Layer.Layer<
         records,
         (record) =>
           Effect.gen(function* () {
-            const inputRunIDs = new Set<string>()
+            const inputRequests = new Map<string, string[]>()
             if (record.chat.status === "battle_active" && !record.turn?.resolution) {
               for (const run of record.runs) {
                 // A side that is not ready yet has asked nothing, and reading it would start its folder's
@@ -2824,11 +2824,17 @@ export const layer: Layer.Layer<
                     questions: questions.list(),
                   }),
                 )
-                const requests = [...waiting.permissions, ...waiting.questions]
-                if (requests.some((request) => sessionIDs.has(request.sessionID))) inputRunIDs.add(run._id)
+                const requests = [...waiting.permissions, ...waiting.questions].filter((request) =>
+                  sessionIDs.has(request.sessionID),
+                )
+                if (requests.length > 0)
+                  inputRequests.set(
+                    run._id,
+                    requests.map((request) => request.id),
+                  )
               }
             }
-            return ArenaActivity.project(record, inputRunIDs, yield* chatDiff(record))
+            return ArenaActivity.project(record, inputRequests, yield* chatDiff(record))
           }),
         { concurrency: 4 },
       )

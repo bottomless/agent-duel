@@ -368,6 +368,7 @@ describe("WorkspaceDirectory", () => {
           startedAt: "2026-03-03T12:00:00.000Z",
           completedAt: null,
           needsInput: false,
+          inputRequestIDs: [],
         },
         {
           id: "b",
@@ -376,6 +377,7 @@ describe("WorkspaceDirectory", () => {
           startedAt: null,
           completedAt: null,
           needsInput: false,
+          inputRequestIDs: [],
         },
       ],
     });

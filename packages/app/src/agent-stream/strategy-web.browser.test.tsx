@@ -5,7 +5,7 @@ import { DEFAULT_CONTENT_MAX_WIDTH } from "@/styles/theme";
 import type { StreamItem } from "@/types/stream";
 import type { DisclosureTriggerEdge, StreamRenderInput, StreamViewportHandle } from "./strategy";
 import { createWebStreamStrategy } from "./strategy-web";
-import { useRevealInStream, type RevealInStream } from "./reveal-position";
+import { useRevealInStream, type RevealOptions, type RevealInStream } from "./reveal-position";
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
@@ -115,10 +115,14 @@ function mountTimeline(
   const rowElement = (id: string) => element(`[data-history-row-id="${id}"]`);
   const topOf = (target: HTMLElement) =>
     target.getBoundingClientRect().top - scrollContainer.getBoundingClientRect().top;
-  const reveal = (target: HTMLElement, how: keyof RevealInStream = "reveal", clearance = 0) => {
+  const reveal = (
+    target: HTMLElement,
+    how: keyof RevealInStream = "reveal",
+    options: RevealOptions = {},
+  ) => {
     const revealIn = revealInStream;
     if (!revealIn) throw new Error("Expected the transcript to provide a reveal");
-    act(() => revealIn[how](target, clearance));
+    act(() => revealIn[how](target, options));
   };
   const panes = () => element('[data-testid="battle-panes"]');
   // The panes' headings stick over the panes' top, so a reveal keeps clear of them.
@@ -139,8 +143,8 @@ function mountTimeline(
     hold: (rowId: string, apply: () => void, triggerEdge: DisclosureTriggerEdge = "top") =>
       act(() => viewportRef.current!.holdRow(rowId, apply, triggerEdge)),
     reveal: (id: string) => reveal(rowElement(id)),
-    revealPanes: () => reveal(panes(), "reveal", paneHeadersHeight()),
-    revealPanesAgain: () => reveal(panes(), "revealAgain", paneHeadersHeight()),
+    revealPanes: () => reveal(panes(), "reveal", { coveredTop: paneHeadersHeight() }),
+    revealPanesAgain: () => reveal(panes(), "revealAgain", { coveredTop: paneHeadersHeight() }),
     rowTop: (id: string) => topOf(rowElement(id)),
     panesTop: () => topOf(panes()),
     paneHeadersTop: () => topOf(element('[data-testid="battle-pane-headers"]')),
