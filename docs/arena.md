@@ -2889,7 +2889,8 @@ side only that side runs again:
 A side's folder is inside the project, so Git run in one that lost its `.git` finds the developer's
 checkout and reads or changes that. Deleting `.agent-duel` while an agent works leaves that folder
 behind, empty, on Windows. Check `hasOwnCheckout` (`arena/git.ts`) before Git or an agent works in a
-side's folder again.
+side's folder again. A side's own commands get `.agent-duel` as `GIT_CEILING_DIRECTORIES`
+(`gitCeiling`), so an agent still running then gets "not a git repository" instead.
 
 Retry adds no visible message, so the battle stays blind. The pane and the applied turn's
 **Worked for** footer show the winner's active time across attempts, excluding the wait before
