@@ -40,10 +40,13 @@ import {
   type LinkDependencyOptions,
 } from "@/util/copy-tree"
 import {
+  ensureDisjointPairLanes,
+  fastLinkedTreeDigest,
   healKeptDependencyTarget,
   prepareDependencyLane,
   recordPatchedDependencyTarget,
   seedDependencyFromStore,
+  targetHoldsExpectedLane,
 } from "./dependency-store"
 import { discardTree, TRASH_DIRNAME } from "@/util/discard-tree"
 import { ignoreForFileProviderSync } from "@/util/file-provider-ignore"
@@ -127,6 +130,11 @@ export type IgnoredContentSnapshotInput = {
   readonly clone?: Clone
   /** Override dependency hardlinking in tests. */
   readonly link?: LinkDependency
+  /**
+   * False for user-owned Paseo worktrees (`seedWorktreeIgnoredContent`), which must not share
+   * store lanes with battle contestants.
+   */
+  readonly allowHardlink?: boolean
   /**
    * Digest each copied directory (`treeDigest`) so a resync can keep a root no watch covered.
    * For where no filesystem watch runs; a watch names what was written and costs no walk.
@@ -584,7 +592,8 @@ export async function treeDigest(root: string, skip: ReadonlySet<string> = new S
 
 /** Digest a copied directory root according to the copy method that produced it. */
 export function copiedRootDigest(root: string, method?: CopyMethod): Promise<string> {
-  return treeDigest(root, new Set(), method === "hardlink")
+  if (method === "hardlink") return fastLinkedTreeDigest(root)
+  return treeDigest(root, new Set(), false)
 }
 
 /** Walks of a checkout's roots under way, by method and path: both sides of a send resync at once. */
@@ -655,7 +664,10 @@ async function treeBytes(root: string, limit: number) {
         if (total > limit) return
         const path = join(directory, entry.name)
         if (entry.isDirectory()) return walk(path)
-        if (entry.isFile()) total += Number((await lstat(path).catch(() => undefined))?.size ?? 0)
+        if (entry.isFile()) {
+          const size = Number((await lstat(path).catch(() => undefined))?.size ?? 0)
+          total += size
+        }
       }),
     )
   }
@@ -708,7 +720,10 @@ export async function createIgnoredContentSnapshot(input: IgnoredContentSnapshot
   const nested = await nestedWorktreeRoots(canonical, roots)
   const cloneable = roots.length > 0 && (await probeClone(canonical, input.clone))
   const hardlinkable =
-    !cloneable && roots.some(isLinkableDependencyRoot) && (await probeHardlink(canonical, input.link))
+    input.allowHardlink !== false &&
+    !cloneable &&
+    roots.some(isLinkableDependencyRoot) &&
+    (await probeHardlink(canonical, input.link))
   const method = cloneable ? expectedCloneMethod() : "copy"
   const entries: CopyManifestEntry[] = []
   let copiedBytes = 0
@@ -992,6 +1007,7 @@ async function seedEntry(
         targetRoot: linkOptions.targetRoot,
         target,
         staging,
+        ...(entry.sourceIdentity ? { sourceStamp: entry.sourceIdentity } : {}),
         ...(signal ? { signal } : {}),
       })
       if (seededFromStore) return { kind: "cloned", omitted: [] }
@@ -1389,6 +1405,29 @@ export async function matchCopiedContent(input: MatchCopiedContentInput): Promis
   const clone = input.clone ?? cloneTree
   const trash = input.trash ?? seedTrash(manifest.canonicalRoot)
   const entries = copiedEntries(manifest).filter((entry) => !isOSMetadata(entry.relativePath, entry.type))
+  const recopied = new Map<string, { to: 0 | 1; record?: SlotRootRecord }>()
+  for (const entry of entries) {
+    if (entry.method !== "hardlink" || entry.type !== "directory") continue
+    const separated = await ensureDisjointPairLanes({
+      canonicalRoot: manifest.canonicalRoot,
+      relativePath: entry.relativePath,
+      leftWorktree: roots[0]!,
+      rightWorktree: roots[1]!,
+      staging: join(dirname(trash), STAGING_DIRNAME),
+      trash,
+      ...(signal ? { signal } : {}),
+    })
+    if (separated) {
+      const target = join(roots[1]!, entry.relativePath)
+      const updatedStats = await lstat(target).catch(() => undefined)
+      const previousRecord = sides[1].records.get(entry.relativePath)
+      const updatedRecord =
+        updatedStats && entryType(updatedStats) === "directory"
+          ? await slotRootRecord(entry, updatedStats, target, previousRecord?.sourceTree)
+          : undefined
+      recopied.set(entry.relativePath, { to: 1, ...(updatedRecord ? { record: updatedRecord } : {}) })
+    }
+  }
   /** What differs at each root; `among` limits which folders are walked. */
   const omitted = differentlyLeftOut(sides[0].leftOut, sides[1].leftOut)
   const compare = async (among = entries) => {
@@ -1424,11 +1463,10 @@ export async function matchCopiedContent(input: MatchCopiedContentInput): Promis
 
   const before = await compare()
   const repair = entries.filter((entry) => before.differing.has(entry.relativePath))
-  if (repair.length === 0) return { fingerprint: before.fingerprint, recopied: new Map(), paths: [] }
+  if (repair.length === 0) return { fingerprint: before.fingerprint, recopied, paths: [] }
 
   const pathsOf = (differing: ReadonlyMap<string, readonly Differing[]>) =>
     [...differing.values()].flatMap((found) => found.map(({ path }) => path)).sort()
-  const recopied = new Map<string, { to: 0 | 1; record?: SlotRootRecord }>()
   for (const entry of repair) {
     const root = entry.relativePath
     const differing = before.differing.get(root)!
@@ -2076,11 +2114,16 @@ async function patchRoot(input: {
   }
   const useStore = input.method === "hardlink" && !input.customLink
   if (useStore) {
+    const holdsExpected = await targetHoldsExpectedLane(input.canonical, input.relativePath, input.targetRoot)
+    if (!holdsExpected) {
+      throw new Error("dependency lane changed after slot rename")
+    }
     await healKeptDependencyTarget({
       canonicalRoot: input.canonical,
       relativePath: input.relativePath,
       targetRoot: input.targetRoot,
       target: targetRoot,
+      canonicalKnownClean: false,
       ...(input.signal ? { signal: input.signal } : {}),
     })
   }
@@ -2089,6 +2132,7 @@ async function patchRoot(input: {
         canonicalRoot: input.canonical,
         relativePath: input.relativePath,
         targetRoot: input.targetRoot,
+        canonicalKnownClean: false,
         ...(input.signal ? { signal: input.signal } : {}),
       })
     : undefined
@@ -2209,6 +2253,11 @@ export async function applyIgnoredResync(input: IgnoredResyncApplyInput): Promis
               relativePath,
               targetRoot,
               target,
+              canonicalKnownClean: true,
+              targetVerifiedByScan: input.manifest.scan === true && record.targetTree !== undefined,
+              ...(entry.sourceIdentity ? { sourceStamp: entry.sourceIdentity } : {}),
+              staging: join(dirname(trash), STAGING_DIRNAME),
+              trash,
               ...(input.signal ? { signal: input.signal } : {}),
             })
         const retargeted = await retargetMovedWorkspaceLinks(target, canonical, targetRoot).catch(() => false)
@@ -2357,8 +2406,20 @@ export async function seedWorktreeIgnoredContent(input: {
   const policy = await Bun.file(join(input.source, "paseo.json"))
     .json()
     .catch(() => undefined)
-  const manifest = await createIgnoredContentSnapshot({ canonical: input.source, policy })
-  return await copyIgnoredSeed({ targetRoot: input.target, manifest })
+  const manifest = await createIgnoredContentSnapshot({
+    canonical: input.source,
+    policy,
+    allowHardlink: false,
+  })
+  const seeded = await copyIgnoredSeed({ targetRoot: input.target, manifest })
+  for (const entry of manifest.entries) {
+    if (entry.state === "copied" && entry.type === "directory" && isLinkableDependencyRoot(entry.relativePath)) {
+      await retargetMovedWorkspaceLinks(join(input.target, entry.relativePath), input.source, input.target).catch(
+        () => false,
+      )
+    }
+  }
+  return seeded
 }
 
 export * as ArenaCopySnapshot from "./copy-snapshot"

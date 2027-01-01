@@ -32,10 +32,12 @@ import {
   PATCH_PATH_LIMIT,
   planIgnoredResync,
   recordIgnoredSeed,
+  seedWorktreeIgnoredContent,
   type CopyManifest,
   type RootObservation,
   type SlotRootRecord,
 } from "@/arena/copy-snapshot"
+import { dependencyStorePath, evictDependencyStore } from "@/arena/dependency-store"
 import { canCloneDirectory, copyDirectory } from "@/util/copy-tree"
 
 const canClone = await canCloneDirectory(tmpdir())
@@ -489,6 +491,77 @@ describe("Arena ignored-content snapshot", () => {
     expect(await readFile(join(sideAfterUserRebuild, "node_modules", "lodash", "lodash.js"), "utf8")).toBe(
       "export const v = 'user-rebuilt'\n",
     )
+
+    // Multi-turn rename (`loser` -> generation-4-a, same-lane `spare` -> generation-4-b) moves `-b`
+    // onto lane 1 so opponents never share files in later turns.
+    const turn3A = join(chat1, "generation-3-side-a")
+    const turn3B = join(chat1, "generation-3-side-b")
+    const chatSpare = join(chat1, "spare-cccc3333")
+    await Promise.all([
+      $`git clone -q ${root} ${turn3A}`,
+      $`git clone -q ${root} ${turn3B}`,
+      $`git clone -q ${root} ${chatSpare}`,
+    ])
+    const scannedManifest = await createIgnoredContentSnapshot({ canonical: root, clone: noCowClone, scan: true })
+    await copyIgnoredSeed({ targetRoot: turn3A, manifest: scannedManifest, clone: noCowClone })
+    const rec3A = await recordIgnoredSeed({ targetRoot: turn3A, manifest: scannedManifest })
+    await copyIgnoredSeed({ targetRoot: turn3B, manifest: scannedManifest, clone: noCowClone })
+    await copyIgnoredSeed({ targetRoot: chatSpare, manifest: scannedManifest, clone: noCowClone })
+    const recSpare = await recordIgnoredSeed({ targetRoot: chatSpare, manifest: scannedManifest })
+
+    const turn4A = join(chat1, "generation-4-a")
+    const turn4B = join(chat1, "generation-4-b")
+    await rename(turn3A, turn4A)
+    await rename(chatSpare, turn4B)
+    const unseen: RootObservation = { complete: false, changed: new Set(), reason: "scan only" }
+    const plan4A = await planIgnoredResync({
+      targetRoot: turn4A,
+      manifest: scannedManifest,
+      slotRoots: await listIgnoredRoots(turn4A),
+      records: rec3A,
+      canonical: unseen,
+      slot: unseen,
+    })
+    const plan4B = await planIgnoredResync({
+      targetRoot: turn4B,
+      manifest: scannedManifest,
+      slotRoots: await listIgnoredRoots(turn4B),
+      records: recSpare,
+      canonical: unseen,
+      slot: unseen,
+    })
+    await applyIgnoredResync({ targetRoot: turn4A, manifest: scannedManifest, plan: plan4A, clone: noCowClone })
+    await applyIgnoredResync({ targetRoot: turn4B, manifest: scannedManifest, plan: plan4B, clone: noCowClone })
+    expect((await lstat(join(turn4A, "node_modules", "lodash", "lodash.js"))).ino).not.toBe(
+      (await lstat(join(turn4B, "node_modules", "lodash", "lodash.js"))).ino,
+    )
+    await writeFile(join(turn4A, "node_modules", "lodash", "lodash.js"), "export const v = 'turn4-a-only'\n")
+    expect(await readFile(join(turn4B, "node_modules", "lodash", "lodash.js"), "utf8")).toBe(
+      "export const v = 'user-rebuilt'\n",
+    )
+
+    // User-owned Paseo worktrees (`seedWorktreeIgnoredContent`) receive plain copies on non-CoW volumes,
+    // never sharing inodes with battle lanes.
+    if (!canClone) {
+      const userWt = join(await mkdtemp(join(tmpdir(), "arena-user-wt-")), "my-feature")
+      await $`git clone -q ${root} ${userWt}`
+      await seedWorktreeIgnoredContent({ source: root, target: userWt })
+      const battleA = join(chat1, "generation-5-a")
+      const battleB = join(chat1, "generation-5-b")
+      await Promise.all([$`git clone -q ${root} ${battleA}`, $`git clone -q ${root} ${battleB}`])
+      await copyIgnoredSeed({ targetRoot: battleA, manifest: scannedManifest, clone: noCowClone })
+      await copyIgnoredSeed({ targetRoot: battleB, manifest: scannedManifest, clone: noCowClone })
+      await writeFile(join(battleA, "node_modules", "lodash", "lodash.js"), "export const v = 'battle-5-a'\n")
+      await writeFile(join(battleB, "node_modules", "lodash", "lodash.js"), "export const v = 'battle-5-b'\n")
+      expect(await readFile(join(userWt, "node_modules", "lodash", "lodash.js"), "utf8")).toBe(
+        "export const v = 'user-rebuilt'\n",
+      )
+    }
+
+    // Evicting the checkout cleans up `.agent-duel/dependency-store`.
+    expect(await exists(dependencyStorePath(root))).toBe(true)
+    await evictDependencyStore(root)
+    expect(await exists(dependencyStorePath(root))).toBe(false)
   })
 
   test("retargets workspace junctions inside a kept hardlinked node_modules when a spare or slot is renamed", async () => {

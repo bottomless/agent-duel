@@ -102,6 +102,7 @@ import { TRASH_DIRNAME } from "@/util/discard-tree"
 import { ArenaOrphanPools } from "./orphan-pools"
 import { ArenaUnvotedRelease } from "./unvoted-release"
 import { arenaDirectory } from "./database-upgrade"
+import { evictDependencyStore } from "./dependency-store"
 import { ArenaDiskSpace } from "./disk-space"
 import { ArenaGitCorruption } from "./git-corruption"
 import { ArenaMemorySpace } from "./memory-space"
@@ -10037,6 +10038,7 @@ export const layer: Layer.Layer<
             }
             // Released worktrees nobody adopted yet, spares, and anything else each chat left.
             yield* Effect.forEach(claimed.claimedChats, (chat) => retireSlotPool(store, chat), { discard: true })
+            yield* promise(() => evictDependencyStore(worktreeRoot))
             yield* promise(() =>
               store.chats.updateMany(checkoutChatFilter(claimed.claimedChats), {
                 $set: { checkoutEvicted: true },

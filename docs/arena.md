@@ -1160,10 +1160,11 @@ mutable lock manifests and native `.node` addons are plain-copied, and transient
 (`.cache`, `.tmp`, `.vite`, `.turbo`, `.parcel-cache`) stay out (`linkDependencyTree` in
 `util/copy-tree.ts`). Core's file write and append tools replace a file whose link count exceeds
 one (`core/src/environment/local.ts`), so a contestant tool write never mutates a shared file in
-place. Hardlinked roots count zero bytes toward the plain-copy limits (`ARENA_COPY_DEFAULTS` in
-`arena/copy-policy.ts`: 64 MiB per file, 256 MiB total, configurable under `worktree.arenaCopy` in
-`paseo.json`), and their scan digests omit regular files' `ctimeNs` so link-count updates from
-seeding or trashing sibling slots do not mark an untouched root stale.
+place. User-owned Paseo worktrees (`seedWorktreeIgnoredContent`) use plain copies on those volumes
+instead of the battle store. Hardlinked roots count zero bytes toward the plain-copy limits
+(`ARENA_COPY_DEFAULTS` in `arena/copy-policy.ts`: 64 MiB per file, 512 MiB total, configurable
+under `worktree.arenaCopy` in `paseo.json`), and their scan digests omit regular files' `ctimeNs`
+so link-count updates from seeding or trashing sibling slots do not mark an untouched root stale.
 
 The per-slot records, journal marks and tracked-file keys live only in the engine process. After an
 engine restart the first sync of each kept slot re-clones every copied root, file roots included,
