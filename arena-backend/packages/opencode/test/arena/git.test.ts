@@ -3331,6 +3331,116 @@ describe("ArenaGit", () => {
     }),
   )
 
+  for (const mode of [["--cone"], ["--no-cone"], ["--cone", "--sparse-index"]]) {
+    it.live(`snapshots files outside the folders of a sparse checkout (${mode.join(" ")})`, () =>
+      Effect.gen(function* () {
+        const { path: root } = yield* scopedTmpdir({ git: true })
+        const write = (file: string, content: string) => Effect.promise(() => Bun.write(path.join(root, file), content))
+        yield* write(".gitignore", ".env\n")
+        yield* write("docs/.gitignore", "*.key\n")
+        const files = ["app/a.ts", "app/gone.ts", "docs/edited.md", "docs/gone.md", "docs/hidden.md", "docs/liba"]
+        for (const file of [...files, "more/hidden.md"]) yield* write(file, "old\n")
+        yield* git(root, "add", "-A")
+        yield* git(root, "commit", "-qm", "files")
+        yield* git(root, "sparse-checkout", "set", ...mode, "app")
+        const folded = (yield* git(root, "ls-files", "--sparse")).split("\n").includes("more/")
+        expect(folded).toBe(mode.includes("--sparse-index"))
+        // What a winner that worked on the whole project leaves behind, plus an iCloud copy of a secret.
+        yield* write("docs/edited.md", "new\n")
+        yield* write("docs/added.md", "added\n")
+        yield* write("docs/.env", "SECRET=1\n")
+        yield* write("docs/.env 2", "SECRET=1\n")
+        // The folder's own `.gitignore` is off the disk, so Git reads it from the index.
+        yield* write("docs/new.key", "SECRET=1\n")
+        expect(yield* Effect.promise(() => fs.exists(path.join(root, "docs/.gitignore")))).toBe(false)
+        yield* write("docs/gone.md", "old\n")
+        yield* git(root, "update-index", "--no-skip-worktree", "docs/gone.md")
+        for (const file of ["app/gone.ts", "docs/gone.md"]) yield* Effect.promise(() => fs.rm(path.join(root, file)))
+        const index = yield* git(root, "ls-files", "-s", "-v")
+        const status = yield* git(root, "status", "--porcelain")
+
+        // Another repository can appear outside the folders after Arena looked for them. As a pattern its
+        // name matches `docs/liba`.
+        const nested = "docs/lib[ab]"
+        const repository = Effect.promise(async () => {
+          await $`git init -q ${nested} && git -C ${nested} -c user.name=a -c user.email=a@b -c commit.gpgsign=false commit -q --allow-empty -m nested`.cwd(root).quiet()
+        })
+        const real = yield* Git.Service
+        const racing: Git.Interface = {
+          ...real,
+          run: (args, opts) =>
+            args[0] === "add" ? Effect.andThen(repository, real.run(args, opts)) : real.run(args, opts),
+        }
+        const base = yield* snapshotBase({ canonical: root }).pipe(Effect.provideService(Git.Service, racing))
+        const changes = (tree: string) => git(root, "diff", "--name-status", "--no-renames", "HEAD", tree)
+        expect(yield* changes(base.baseTree)).toBe(
+          "D\tapp/gone.ts\nA\tdocs/added.md\nM\tdocs/edited.md\nD\tdocs/gone.md",
+        )
+        expect(yield* changes(base.indexTree)).toBe("")
+        // The checkout itself stays sparse and unstaged.
+        yield* Effect.promise(() => fs.rm(path.join(root, nested), { recursive: true }))
+        expect(yield* git(root, "ls-files", "-s", "-v")).toBe(index)
+        expect(yield* git(root, "status", "--porcelain")).toBe(status)
+        expect(yield* Effect.promise(() => fs.exists(path.join(root, "docs/hidden.md")))).toBe(false)
+
+        // Without an index nothing marks the hidden files, which must not read as deleted, nor the hidden
+        // `.gitignore`, so a new file outside the folders is refused rather than saved with a secret beside it.
+        yield* Effect.promise(() => fs.rm(path.join(root, ".git/index")))
+        expect(Exit.isFailure(yield* Effect.exit(snapshotBase({ canonical: root })))).toBe(true)
+        for (const file of ["added.md", "new.key", ".env", ".env 2"])
+          yield* Effect.promise(() => fs.rm(path.join(root, "docs", file)))
+        expect(yield* changes((yield* snapshotBase({ canonical: root })).baseTree)).toBe("D\tapp/gone.ts")
+      }),
+    )
+  }
+
+  unreadableModeTest("saves a side that made its worktree sparse and left a merge open outside the folders", () =>
+    Effect.gen(function* () {
+      const { path: cwd } = yield* scopedTmpdir({ git: true })
+      const write = (file: string, content: string) => Effect.promise(() => Bun.write(path.join(cwd, file), content))
+      const commit = (content: string) =>
+        Effect.gen(function* () {
+          yield* write("docs/both.md", `${content}\n`)
+          yield* git(cwd, "add", "-A")
+          yield* git(cwd, "commit", "-qm", content)
+        })
+      yield* write("app/a.ts", "a\n")
+      yield* write("docs/hidden.md", "hidden\n")
+      const caches = ["cache.txt", "zcache.txt", "a[1].log"]
+      for (const file of [...caches, "a1.log", "lib/a"]) yield* write(`docs/${file}`, "cache\n")
+      yield* commit("base")
+      const baseSHA = yield* git(cwd, "rev-parse", "HEAD")
+      yield* git(cwd, "checkout", "-qb", "other")
+      yield* commit("theirs")
+      yield* git(cwd, "checkout", "-q", "-")
+      yield* git(cwd, "--literal-pathspecs", "rm", "-q", "--cached", ...caches.map((file) => `docs/${file}`))
+      yield* write(".gitignore", "*.log\n")
+      yield* write("docs/.gitignore", "*cache.txt\n")
+      // It also makes a folder a repository of its own. Git refuses to check the ignore rules in there, and then
+      // doesn't answer for the files after it either.
+      yield* git(cwd, "rm", "-q", "--cached", "docs/lib/a")
+      yield* git(cwd, "init", "-q", "docs/lib")
+      const identity = ["-c", "user.name=a", "-c", "user.email=a@b", "-c", "commit.gpgsign=false"]
+      yield* git(cwd, "-C", "docs/lib", ...identity, "commit", "-q", "--allow-empty", "-m", "lib")
+      yield* commit("ours")
+      yield* git(cwd, "sparse-checkout", "set", "--cone", "app")
+      yield* Effect.promise(() => $`git merge other`.cwd(cwd).quiet().nothrow())
+      // The rule for the first two is off the disk now. The last reads as `a1.log`, which is still tracked.
+      expect(yield* Effect.promise(() => fs.exists(path.join(cwd, "docs/.gitignore")))).toBe(false)
+      for (const file of caches) yield* write(`docs/${file}`, "cache\n")
+      yield* write("docs/added.md", "added\n")
+      yield* write("docs/locked.md", "locked\n")
+      yield* lock(path.join(cwd, "docs/locked.md"), 0)
+
+      const result = yield* finalize({ worktree: cwd, baseSHA, permanentRef: "refs/battles/sparse-side/a" })
+      expect(result.unmergedPaths).toEqual(["docs/both.md"])
+      expect(result.leftOutPaths).toEqual(["docs/locked.md"])
+      expect(yield* git(cwd, "diff", "--name-status", baseSHA, result.finalCommit)).toBe(
+        "A\t.gitignore\nA\tdocs/.gitignore\nA\tdocs/added.md\nM\tdocs/both.md\nA\tdocs/lib\nD\tdocs/lib/a",
+      )
+    }),
+  )
+
   it.live("snapshots an untracked embedded repository's files as plain files, without its .git", () =>
     Effect.gen(function* () {
       const canonical = yield* scopedTmpdir({ git: true })
@@ -8774,7 +8884,7 @@ describe("ArenaGit restore of a cut-off apply by its record", () => {
       })
       if (winnerBranch) yield* sh(candidate.path, `git switch -q --detach && git branch -q -D ${winnerBranch}`)
       yield* write(`${root}/notes.txt`, "notes\n")
-      const promote = promoteWinnerState({
+      const promotion = {
         canonical: root,
         expectedBranch: branch,
         frozenHead,
@@ -8786,14 +8896,15 @@ describe("ArenaGit restore of a cut-off apply by its record", () => {
         retainSafetyRef: true,
         ...(winnerBranch ? { targetBranch: winnerBranch } : {}),
         ...(winnerCommits ? { checkoutAction: { action: "agent" as const, agent: result.agentCommit! } } : {}),
-      })
+      }
+      const promote = promoteWinnerState(promotion)
       const restore = recoverFailedPromotion({
         canonical: root,
         safetyRef,
         expectedBranch: branch,
         ...(winnerBranch ? { targetBranch: winnerBranch } : {}),
       })
-      return { root, branch, frozenHead, promote, restore }
+      return { root, worktree: candidate.path, branch, frozenHead, promotion, promote, restore }
     })
 
   it.live("records what the apply writes, and a finished apply leaves no record", () =>
@@ -8805,6 +8916,124 @@ describe("ArenaGit restore of a cut-off apply by its record", () => {
       expect(yield* sh(root, `git show ${safetyRef}-applied:notes.txt`)).toBe("notes")
       expect(yield* sh(root, `git rev-parse ${safetyRef}-applied-index^{tree}`)).toBe(yield* sh(root, "git write-tree"))
       yield* finishWinnerPromotion({ canonical: root, safetyRef, chatFolders: Effect.succeed([root]) })
+      expect(yield* refs(root)).toBe("")
+    }),
+  )
+
+  // `shared.txt`, which the winner edits, is outside the developer's sparse checkout, as `later.txt` will be.
+  const hideShared = (root: string) => sh(root, "git sparse-checkout set --no-cone '*' '!shared.txt' '!later.txt'")
+
+  it.live("starts the next battle from what a winner wrote outside the folders of a sparse checkout", () =>
+    Effect.gen(function* () {
+      const { root, promote } = yield* apply()
+      yield* hideShared(root)
+      expect(yield* exists(`${root}/shared.txt`)).toBe(false)
+      yield* promote
+      yield* finishWinnerPromotion({ canonical: root, safetyRef })
+      const next = yield* snapshotBase({ canonical: root })
+      expect(yield* sh(root, `git show ${next.baseTree}:shared.txt`)).toBe("shared, winner")
+      expect(yield* sh(root, "git sparse-checkout list")).toBe("*\n!shared.txt\n!later.txt")
+    }),
+  )
+
+  for (const mode of ["--no-sparse-index", "--sparse-index"]) {
+    it.live(`keeps what a winner moved or deleted outside the folders of a sparse checkout (${mode})`, () =>
+      Effect.gen(function* () {
+        const { root, worktree, promotion } = yield* apply()
+        yield* sh(worktree, "mv sub/gone.txt sub/moved.txt")
+        const result = yield* finalize({
+          worktree,
+          baseSHA: promotion.frozenHead,
+          permanentRef: "refs/battles/record/moved",
+        })
+        yield* sh(root, `git sparse-checkout set --cone ${mode} app`)
+        expect(yield* exists(`${root}/sub/gone.txt`)).toBe(false)
+        yield* promoteWinnerState({
+          ...promotion,
+          resultCommit: result.finalCommit,
+          finalIndexTree: result.finalIndexTree,
+        })
+        yield* finishWinnerPromotion({ canonical: root, safetyRef })
+        expect((yield* sh(root, "git status --porcelain -uall")).split("\n")).toEqual(
+          expect.arrayContaining(["D  sub/gone.txt", "?? sub/moved.txt"]),
+        )
+        const next = yield* snapshotBase({ canonical: root })
+        expect(yield* sh(root, `git ls-tree -r --name-only ${next.baseTree} sub/`)).toBe("sub/moved.txt")
+      }),
+    )
+  }
+
+  // Git reads this one as unchanged because the developer said so, not because it is outside the folders.
+  it.live("stages no deletion of a file the developer hid by hand in a full checkout", () =>
+    Effect.gen(function* () {
+      const { root, worktree, promotion } = yield* apply()
+      yield* sh(worktree, "rm sub/gone.txt")
+      const result = yield* finalize({
+        worktree,
+        baseSHA: promotion.frozenHead,
+        permanentRef: "refs/battles/record/hidden",
+      })
+      yield* sh(root, "git update-index --skip-worktree sub/gone.txt")
+      yield* promoteWinnerState({
+        ...promotion,
+        resultCommit: result.finalCommit,
+        finalIndexTree: result.finalIndexTree,
+      })
+      yield* finishWinnerPromotion({ canonical: root, safetyRef })
+      expect(yield* exists(`${root}/sub/gone.txt`)).toBe(false)
+      expect(yield* sh(root, "git diff --cached --name-status")).toBe("")
+    }),
+  )
+
+  it.live("keeps a staged copy outside the folders of a sparse checkout when the winner deleted that file", () =>
+    Effect.gen(function* () {
+      const { root, worktree, promotion } = yield* apply()
+      // Staged before the battle, so each side starts with it too. Nothing else of the developer's holds this text.
+      const stage = "echo staged > sub/gone.txt && git add sub/gone.txt"
+      yield* sh(root, `${stage} && git sparse-checkout set --cone app`)
+      const base = yield* snapshotBase({ canonical: root })
+      yield* sh(worktree, `${stage} && rm sub/gone.txt`)
+      const result = yield* finalize({
+        worktree,
+        baseSHA: promotion.frozenHead,
+        permanentRef: "refs/battles/record/deleted",
+      })
+      yield* promoteWinnerState({
+        ...promotion,
+        baseWorkingTree: base.baseTree,
+        baseIndexTree: base.indexTree,
+        resultCommit: result.finalCommit,
+        finalIndexTree: result.finalIndexTree,
+      })
+      yield* finishWinnerPromotion({ canonical: root, safetyRef })
+      expect(yield* sh(root, "git show :sub/gone.txt")).toBe("staged")
+    }),
+  )
+
+  it.live("never writes a winner over the developer's own edit outside the folders of a sparse checkout", () =>
+    Effect.gen(function* () {
+      const { root, promotion } = yield* apply()
+      yield* hideShared(root)
+      yield* write(`${root}/shared.txt`, "shared, developer\n")
+      // The vote's own first step, which leaves a conflict for the developer to settle.
+      expect((yield* promoteWinnerState({ ...promotion, dryRun: true })).conflicts).toEqual(["shared.txt"])
+      expect(yield* read(`${root}/shared.txt`)).toBe("shared, developer\n")
+    }),
+  )
+
+  it.live("restores a sparse checkout, and keeps what was done since outside its folders", () =>
+    Effect.gen(function* () {
+      const { root, promote, restore } = yield* apply(true)
+      yield* hideShared(root)
+      yield* promote
+      yield* write(`${root}/shared.txt`, "shared, edited since\n")
+      yield* write(`${root}/later.txt`, "new since\n")
+      expect((yield* restore.pipe(Effect.flip)).message).toContain("shared.txt changed")
+      expect(yield* read(`${root}/shared.txt`)).toBe("shared, edited since\n")
+      // The developer can also delete what the apply wrote. In a full checkout that would stop the restore.
+      yield* sh(root, "rm shared.txt")
+      expect(yield* restore).toBe(true)
+      expect(yield* sh(root, "git status --porcelain")).toBe("?? later.txt\n?? notes.txt")
       expect(yield* refs(root)).toBe("")
     }),
   )
