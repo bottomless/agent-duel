@@ -1,6 +1,7 @@
 import type { DesktopSettingsStore } from "./desktop-settings.js";
 
-export type DesktopCommandHandler = (args?: Record<string, unknown>) => unknown;
+/** `windowId` is the web contents id of the window that asks. */
+export type DesktopCommandHandler = (args?: Record<string, unknown>, windowId?: number) => unknown;
 
 export function createDesktopSettingsCommandHandlers({
   settingsStore,

@@ -53,7 +53,8 @@ import {
   ArenaPastDecision,
   STUCK_STOPPING_DISCARD_DELAY_MS,
 } from "./decision-bar";
-import { ArenaDecisionPill } from "./decision-pill";
+import { ArenaDecisionPill, runningSideMaxWidth } from "./decision-pill";
+import { subscribeArenaJumpToPane } from "./jump-to-pane";
 import { PaneFocusProvider, createPaneFocusContextValue } from "@/panels/pane-context";
 
 const noop = () => {};
@@ -278,6 +279,42 @@ describe("ArenaDecisionPill", () => {
     expect(row.queryByTestId("arena-stop-battle")).not.toBeNull();
     expect(row.queryByTestId("arena-working-b")).toBeNull();
     expect(view.queryByTestId("arena-stopped-discard")).toBeNull();
+  });
+
+  it("names a side's open question or permission instead of still working, and presses to it", () => {
+    const view = render(
+      <ArenaDecisionPill
+        serverId="server"
+        agentId="agent"
+        snapshot={awaitingVote(
+          [
+            run({}),
+            run({
+              id: "run-b",
+              side: "b",
+              runState: "pending",
+              selectable: false,
+              questions: [{ id: "q1" }],
+            }),
+          ],
+          { canTie: false, canDiscardBattle: false, state: "running" },
+        )}
+        onHeightChange={noop}
+      />,
+    );
+    expect(view.getByText("Agent B is waiting for your answer")).toBeTruthy();
+    expect(view.queryByText("Agent B is still working")).toBeNull();
+    const jumped = vi.fn();
+    const unsubscribe = subscribeArenaJumpToPane("turn-1", jumped);
+    fireEvent.click(view.getByTestId("arena-working-b"));
+    expect(jumped).toHaveBeenCalledTimes(1);
+    unsubscribe();
+  });
+
+  it("gives a running side half the chat beside Stop, and never less than its button needs", () => {
+    expect(runningSideMaxWidth(880)).toBe(360);
+    expect(runningSideMaxWidth(600)).toBe(220);
+    expect(runningSideMaxWidth(300)).toBe(160);
   });
 
   it("names no failure while running when the failed side cannot be retried", () => {

@@ -11,6 +11,7 @@ import { connectLocalStore } from "@/arena/local-store"
 import type { TurnDocument } from "@/arena/records"
 import { registry, setStoreForTest } from "@/arena/runtime"
 import { Git } from "@/git"
+import { Server } from "@/server/server"
 import { arenaRequest, installOpenRouterStub, json, type PublicSnapshot, waitForTurn } from "./harness"
 
 afterEach(() => {
@@ -1808,3 +1809,78 @@ test.each([
   },
   60_000,
 )
+
+// The winner of a chat opened in `web` deletes that folder. The chat couldn't load after a restart once
+// the apply removed the empty folder. `late` gets its chat while the vote finishes. `old` has none and goes.
+// `db` has none either, but the winner left an ignored `.env.local` there, which the vote brings along.
+test("a chat takes the next message after a restart when its winner deleted the folder it is open in", async () => {
+  const root = await repository()
+  const folder = path.join(root, "web")
+  await writeFile(path.join(root, ".gitignore"), ".env*\n")
+  for (const name of ["web", "late", "old", "db"]) {
+    await mkdir(path.join(root, name))
+    await writeFile(path.join(root, name, "file.txt"), "text\n")
+  }
+  await $`git add -A && git commit -qm folders`.cwd(root).quiet()
+  const dataDir = await mkdtemp(path.join(os.tmpdir(), "arena-apply-restart-data-"))
+  let store = await connectLocalStore({ directory: dataDir })
+  const router = installOpenRouterStub({
+    promptCommands: () =>
+      'cd "$(git rev-parse --show-toplevel)" && rm -rf web late old db/file.txt && echo KEY=1 > db/.env.local',
+  })
+  process.env.OPENCODE_ARENA = "1"
+  setStoreForTest(store)
+  // The engine's own database is in memory in tests, and this one has to outlive it.
+  const start = () =>
+    Server.listen({ hostname: "127.0.0.1", port: 0, database: { path: path.join(dataDir, "engine.db") } })
+  let engine = await start()
+  const send = async (chatID: string, prompt: string) => {
+    const body = JSON.stringify({ prompt })
+    const sent = await arenaRequest(inProject(`/arena/chats/${chatID}/turns`, folder), {
+      method: "POST",
+      headers,
+      body,
+    })
+    const { turn } = await json<PublicSnapshot>(sent)
+    await waitForTurn(store, turn!.id, "awaiting_vote")
+    return turn!.id
+  }
+  try {
+    const chatID = await openChat(folder, "Subfolder")
+    const turnID = await send(chatID, "Delete the folders.")
+    const [move, update] = [store.transitionTurn.bind(store), store.updateTurn.bind(store)]
+    let finishing = false
+    store.transitionTurn = (async (...args: Parameters<Store["transitionTurn"]>) => {
+      const moved = await move(...args)
+      finishing = args[1] === "canonicalizing"
+      return moved
+    }) as Store["transitionTurn"]
+    store.updateTurn = (async (...args: Parameters<Store["updateTurn"]>) => {
+      if (finishing) {
+        finishing = false
+        await openChat(path.join(root, "late"), "Late")
+      }
+      return update(...args)
+    }) as Store["updateTurn"]
+    const body = JSON.stringify({ vote: "a" })
+    await json(await arenaRequest(inProject(`/arena/turns/${turnID}/vote`, folder), { method: "POST", headers, body }))
+    await waitForTurn(store, turnID, "complete")
+    expect(await exists(path.join(folder, "file.txt"))).toBe(false)
+    expect(await exists(path.join(root, "late"))).toBe(true)
+    expect(await readFile(path.join(root, "db", ".env.local"), "utf8")).toBe("KEY=1\n")
+    expect(await exists(path.join(root, "old"))).toBe(false)
+
+    await engine.stop(true)
+    await store.close()
+    store = await connectLocalStore({ directory: dataDir })
+    setStoreForTest(store)
+    engine = await start()
+    await send(chatID, "And the next message.")
+  } finally {
+    await engine.stop(true)
+    router.restore()
+    await store.close()
+    await rm(root, { recursive: true, force: true })
+    await rm(dataDir, { recursive: true, force: true })
+  }
+}, 60_000)

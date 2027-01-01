@@ -704,12 +704,14 @@ export function createDaemonCommandHandlers(): Record<string, DesktopCommandHand
     desktop_get_system_idle_time: () => powerMonitor.getSystemIdleTime() * 1000,
     desktop_get_system_sleeps: () => listSystemSleeps(),
     cli_daemon_status: () => getCliDaemonStatus(),
-    write_attachment_base64: (args) => writeAttachmentBase64(args ?? {}),
-    write_attachment_bytes: (args) => writeAttachmentBytes(args ?? {}),
-    copy_attachment_file: (args) => copyAttachmentFileToManagedStorage(args ?? {}),
-    read_file_base64: (args) => readManagedFileBase64(args ?? {}),
-    delete_attachment_file: (args) => deleteManagedAttachmentFile(args ?? {}),
-    garbage_collect_attachment_files: (args) => garbageCollectManagedAttachmentFiles(args ?? {}),
+    write_attachment_base64: (args, windowId) => writeAttachmentBase64(args ?? {}, windowId),
+    write_attachment_bytes: (args, windowId) => writeAttachmentBytes(args ?? {}, windowId),
+    copy_attachment_file: (args, windowId) =>
+      copyAttachmentFileToManagedStorage(args ?? {}, windowId),
+    read_file_base64: (args, windowId) => readManagedFileBase64(args ?? {}, windowId),
+    delete_attachment_file: (args, windowId) => deleteManagedAttachmentFile(args ?? {}, windowId),
+    garbage_collect_attachment_files: (args, windowId) =>
+      garbageCollectManagedAttachmentFiles(args ?? {}, windowId),
     open_local_daemon_transport: async (args) => await openLocalTransportSession(args),
     send_local_daemon_transport_message: async (args) => {
       await sendLocalTransportMessage(
@@ -752,14 +754,11 @@ export function createDaemonCommandHandlers(): Record<string, DesktopCommandHand
 export function registerDaemonManager(): void {
   const handlers = createDaemonCommandHandlers();
 
-  ipcMain.handle(
-    "paseo:invoke",
-    async (_event, command: string, args?: Record<string, unknown>) => {
-      const handler = handlers[command];
-      if (!handler) {
-        throw new Error(`Unknown desktop command: ${command}`);
-      }
-      return await handler(args);
-    },
-  );
+  ipcMain.handle("paseo:invoke", async (event, command: string, args?: Record<string, unknown>) => {
+    const handler = handlers[command];
+    if (!handler) {
+      throw new Error(`Unknown desktop command: ${command}`);
+    }
+    return await handler(args, event.sender.id);
+  });
 }

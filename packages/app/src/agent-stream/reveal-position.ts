@@ -9,12 +9,21 @@ import { createContext, useContext } from "react";
  * `revealAgain` brings an element back the same way, and the transcript returns to following its
  * output if the revealed element leaves. Once the reader has moved, both leave the transcript alone.
  *
- * `clearance` is the height of what sticks to the transcript's top over the element, such as the
- * battle's pane headings, so the element comes into view under it.
+ * The element comes into view between what covers the transcript's edges, `coveredTop` and
+ * `coveredBottom`.
  */
 export interface RevealInStream {
-  reveal: (element: HTMLElement, clearance?: number) => void;
-  revealAgain: (element: HTMLElement, clearance?: number) => void;
+  reveal: (element: HTMLElement, options?: RevealOptions) => void;
+  revealAgain: (element: HTMLElement, options?: RevealOptions) => void;
+}
+
+export interface RevealOptions {
+  /** The height of what sticks to the top, such as the battle's pane headings. */
+  coveredTop?: number;
+  /** The height of what floats over the bottom, such as the battle's decision row. */
+  coveredBottom?: number;
+  /** Shows the end of an element too tall to fit, as a waiting question's buttons are there. */
+  preferEnd?: boolean;
 }
 
 const RevealInStreamContext = createContext<RevealInStream | null>(null);
@@ -37,13 +46,17 @@ export interface RevealBounds {
 export interface RevealGeometry {
   viewport: RevealBounds;
   element: RevealBounds;
+  preferEnd?: boolean;
 }
 
 /**
  * How far to scroll so the element starts under the viewport's top; zero while all of it shows.
- * An element that covers the viewport counts as showing: no offset shows more of it.
+ * An element that covers the viewport counts as showing: no offset shows more of it. With
+ * `preferEnd`, an element too tall to fit ends at the viewport's bottom instead.
  */
-export function revealScrollDelta({ viewport, element }: RevealGeometry): number {
+export function revealScrollDelta({ viewport, element, preferEnd }: RevealGeometry): number {
+  const room = viewport.bottom - viewport.top - REVEAL_TOP_INSET_PX;
+  if (preferEnd && element.bottom - element.top > room) return element.bottom - viewport.bottom;
   const cutOffAbove = element.top < viewport.top;
   const cutOffBelow = element.bottom > viewport.bottom;
   if (cutOffAbove === cutOffBelow) return 0;

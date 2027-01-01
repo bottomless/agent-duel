@@ -1,7 +1,9 @@
-import { and, desc, eq } from "drizzle-orm"
+import path from "node:path"
+import { and, desc, eq, gt, inArray, lt, or } from "drizzle-orm"
 import { Clock, Context, DateTime, Effect, Layer, Schema } from "effect"
 import { Bus } from "@opencode/core/bus"
 import { Database } from "@opencode/core/database/database"
+import { V1Migration } from "@opencode/core/database/v1-migration"
 import { Form } from "@opencode/core/form"
 import { Permission as CorePermission } from "@opencode/core/permission"
 import { Job } from "@opencode/core/job"
@@ -14,7 +16,7 @@ import { Session as CoreSession } from "@opencode/core/session"
 import { InstructionEntry } from "@opencode/core/session/instruction-entry"
 import { SessionMove } from "@opencode/core/session/move"
 import { SessionInbox } from "@opencode/core/session/inbox"
-import { SessionMessageTable, SessionPartTable } from "@opencode/core/session/sql"
+import { SessionMessageTable, SessionPartTable, SessionTable } from "@opencode/core/session/sql"
 import { StepFailedError } from "@opencode/core/session/error"
 import { SubagentHold } from "@opencode/core/session/subagent-hold"
 import { toSessionError } from "@opencode/core/session/to-session-error"
@@ -24,6 +26,8 @@ import { SessionMessage } from "@opencode/schema/session-message"
 import { Session as SessionSchema } from "@opencode/schema/session"
 import { Model } from "@opencode/schema/model"
 import { Agent } from "@opencode/schema/agent"
+import { WorktreeTable } from "@opencode/core/worktree/sql"
+import { FSUtil } from "@opencode/util/fs-util"
 import { ID as WorkspaceID } from "@opencode/schema/workspace"
 import { Money } from "@opencode/schema/money"
 import { ID as FormID } from "@opencode/schema/form"
@@ -89,6 +93,12 @@ export interface SessionInterface {
   readonly get: (sessionID: SessionSchema.ID) => Effect.Effect<SessionV1.SessionInfo, Error>
   readonly create: (input?: SessionCreateInput) => Effect.Effect<SessionV1.SessionInfo, Error>
   readonly children: (parentID: SessionSchema.ID) => Effect.Effect<SessionV1.SessionInfo[], Error>
+  /**
+   * The folders of the repository at `root` that sessions are open in, archived ones included. Without a file
+   * read, as a session of another project can be on a drive that doesn't answer. A folder of another checkout
+   * comes back as the same folder in this one. Empty while an older database is still being imported.
+   */
+  readonly foldersIn: (root: string) => Effect.Effect<readonly string[], Error>
   /**
    * `from` reads the transcript from that message on. A contestant root is a fork of the whole chat,
    * and a run's thread starts at its prompt, so the forked rows before it need not be read. A message
@@ -853,6 +863,40 @@ const layer: Layer.Layer<Session, never, SessionDeps> =
           ),
         children: (parentID) =>
           normalizeError(sessions.list({ parentID }).pipe(Effect.map((result) => result.data.map(projectSession)))),
+        foldersIn: Effect.fnUntraced(function* (root) {
+          const imported = yield* V1Migration.status().pipe(Effect.provideService(Database.Service, database))
+          if (imported.status !== "completed") return []
+          return yield* normalizeError(
+            database.db
+              .selectDistinct({ directory: SessionTable.directory, path: SessionTable.path })
+              .from(SessionTable)
+              .where(
+                or(
+                  // By every id the project has had: a new remote changes it, and a session opened through a
+                  // link keeps the old one.
+                  inArray(
+                    SessionTable.project_id,
+                    database.db
+                      .select({ id: WorktreeTable.project_id })
+                      .from(WorktreeTable)
+                      .where(eq(WorktreeTable.directory, AbsolutePath.make(root))),
+                  ),
+                  // And by place, as a folder that once was a repository of its own keeps that id. `0` follows `/`.
+                  and(gt(SessionTable.directory, `${root}/`), lt(SessionTable.directory, `${root}0`)),
+                ),
+              )
+              .all()
+              .pipe(
+                Effect.map((rows) =>
+                  rows.flatMap((row) => {
+                    if (FSUtil.contains(root, row.directory)) return [row.directory]
+                    // Without a path it is from an older version, which had the real directory, so in another checkout.
+                    return row.path === null ? [] : [path.resolve(root, row.path)]
+                  }),
+                ),
+              ),
+          )
+        }),
         messages: (input) => normalizeError(messages(input)),
         projectMessages: (input) => normalizeError(projectMessages(input)),
         canonicalMessages: (sessionID) => normalizeError(sessions.messages({ sessionID, order: "asc" })),

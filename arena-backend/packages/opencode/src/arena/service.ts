@@ -2810,7 +2810,7 @@ export const layer: Layer.Layer<
         records,
         (record) =>
           Effect.gen(function* () {
-            const inputRunIDs = new Set<string>()
+            const inputRequests = new Map<string, string[]>()
             if (record.chat.status === "battle_active" && !record.turn?.resolution) {
               for (const run of record.runs) {
                 // A side that is not ready yet has asked nothing, and reading it would start its folder's
@@ -2824,11 +2824,17 @@ export const layer: Layer.Layer<
                     questions: questions.list(),
                   }),
                 )
-                const requests = [...waiting.permissions, ...waiting.questions]
-                if (requests.some((request) => sessionIDs.has(request.sessionID))) inputRunIDs.add(run._id)
+                const requests = [...waiting.permissions, ...waiting.questions].filter((request) =>
+                  sessionIDs.has(request.sessionID),
+                )
+                if (requests.length > 0)
+                  inputRequests.set(
+                    run._id,
+                    requests.map((request) => request.id),
+                  )
               }
             }
-            return ArenaActivity.project(record, inputRunIDs, yield* chatDiff(record))
+            return ArenaActivity.project(record, inputRequests, yield* chatDiff(record))
           }),
         { concurrency: 4 },
       )
@@ -14484,29 +14490,10 @@ export const layer: Layer.Layer<
         yield* promise(() => store.transitionTurn(turn._id, "canonicalizing"))
       }
 
-      yield* trackOperation(
-        store,
-        turn._id,
-        "applying_changes",
-        withRepositoryMutation(
-          chat.canonicalCheckout?.commonGitDir ?? chat.repository.root,
-          withGit(
-            finishWinnerPromotion({
-              canonical: chat.repository.root,
-              safetyRef,
-              ...(setAside ? { retainSafetyRef: true } : {}),
-            }),
-          ),
-        ),
-      ).pipe(
-        Effect.mapError(error),
-        Effect.tapError(() =>
-          promise(() => store.transitionTurn(turn._id, "canonicalization_failed")).pipe(Effect.ignore),
-        ),
-      )
       // The checkout now holds the winner's tracked files; carry its ignored `.env` files too, so the
       // next turn reaches the services it wired up. Best effort: the vote has already landed.
-      if (winner.worktree) {
+      const copyIgnored = Effect.gen(function* () {
+        if (!winner.worktree) return
         const manifest = yield* copyManifestForTurn(store, turn).pipe(Effect.option)
         const carried = yield* Effect.tryPromise(() =>
           carryWinnerDotenvFiles({
@@ -14521,7 +14508,29 @@ export const layer: Layer.Layer<
             written: carried.value.written,
             kept: carried.value.kept,
           })
-      }
+      })
+      yield* trackOperation(
+        store,
+        turn._id,
+        "applying_changes",
+        withRepositoryMutation(
+          chat.canonicalCheckout?.commonGitDir ?? chat.repository.root,
+          withGit(
+            finishWinnerPromotion({
+              canonical: chat.repository.root,
+              safetyRef,
+              copyIgnored,
+              chatFolders: sessions.foldersIn(chat.repository.root),
+              ...(setAside ? { retainSafetyRef: true } : {}),
+            }),
+          ),
+        ),
+      ).pipe(
+        Effect.mapError(error),
+        Effect.tapError(() =>
+          promise(() => store.transitionTurn(turn._id, "canonicalization_failed")).pipe(Effect.ignore),
+        ),
+      )
       const rootID = SessionID.make(winner.rootSessionID)
       const canonicalID = SessionID.make(chat.canonicalSessionID)
       yield* Fiber.join(grafting)

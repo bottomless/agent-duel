@@ -27,8 +27,19 @@ function activity(overrides: Partial<ArenaActivity> = {}): ArenaActivity {
       startedAt: "start-1",
       completedAt: null,
       needsInput: false,
+      inputRequestIDs: [],
     })),
     ...overrides,
+  };
+}
+function asking(value: ArenaActivity, side: "a" | "b", ...requestIDs: string[]): ArenaActivity {
+  return {
+    ...value,
+    runs: value.runs.map((run) =>
+      run.side === side
+        ? { ...run, needsInput: requestIDs.length > 0, inputRequestIDs: requestIDs }
+        : run,
+    ),
   };
 }
 function finish(value: ArenaActivity, side: "a" | "b"): ArenaActivity {
@@ -99,6 +110,30 @@ describe("battle completion notifications", () => {
       "Agent B finished",
       "Battle ready",
     ]);
+  });
+  it("announces every time a side stops to wait, and once while it waits", () => {
+    const running = activity();
+    const first = asking(running, "b", "que_1");
+    const notifications = completionNotifications(running, first);
+    expect(notifications.map((event) => event.title)).toEqual(["Agent B needs your input"]);
+    expect(completionNotifications(first, first)).toEqual([]);
+    // Another request while the first is open is part of the same wait, also once the first closes.
+    const both = asking(running, "b", "que_1", "per_2");
+    expect(completionNotifications(first, both)).toEqual([]);
+    expect(completionNotifications(both, asking(running, "b", "per_2"))).toEqual([]);
+    // Answered, then asked again in the same run, with or without a poll in between.
+    const sent = new Set(notifications.map((event) => event.id));
+    const second = asking(running, "b", "que_3");
+    expect(completionNotifications(running, second, sent).map((event) => event.title)).toEqual([
+      "Agent B needs your input",
+    ]);
+    expect(completionNotifications(first, second, sent)).toHaveLength(1);
+    expect(completionNotifications(running, first, sent)).toEqual([]);
+  });
+  it("announces requests that open together once", () => {
+    const running = activity();
+    const together = asking(running, "a", "per_1", "per_2");
+    expect(completionNotifications(running, together)).toHaveLength(1);
   });
   it("recognizes another completion after a follow-up reuses run IDs", () => {
     const old = ready(activity());
@@ -280,6 +315,20 @@ describe("global battle activity", () => {
     await h.service.refresh();
     expect(h.service.hasRunningBattle()).toBe(true);
   });
+  it("announces a second question in the same run, but not one open at startup", async () => {
+    const h = serviceHarness();
+    h.setRows([asking(activity(), "a", "que_1")]);
+    await h.service.refresh();
+    expect(h.onNotification).not.toHaveBeenCalled();
+    h.setRows([activity()]);
+    await h.service.refresh();
+    h.setRows([asking(activity(), "a", "que_2")]);
+    await h.service.refresh();
+    await h.service.refresh();
+    expect(h.onNotification.mock.calls.map(([event]) => event.title)).toEqual([
+      "Agent A needs your input",
+    ]);
+  });
   it("does not replay historical ready results at startup", async () => {
     const h = serviceHarness();
     h.setRows([ready(activity())]);
@@ -367,6 +416,12 @@ describe("summary-aware battle notifications", () => {
     first.runs[0].diff = { files: 1, additions: 8, deletions: 2 };
     expect(completionNotifications(running, first).at(-1)?.body).toBe(
       "Add tests — 1 file, +8/−2. Agent B is still working.",
+    );
+  });
+  it("says the other side needs input when that is what it waits for", () => {
+    const waiting = asking(activity(), "b", "que_1");
+    expect(completionNotifications(waiting, finish(waiting, "a")).at(-1)?.body).toBe(
+      "Add tests — Agent B needs your input.",
     );
   });
   it("coalesces two new errors but announces separately arriving errors", () => {
