@@ -443,7 +443,7 @@ function workingStatusLabel(waiting: "question" | "permission" | null, side: str
 
 /**
  * A side still working, named in its own place in the row with its colour. A side blocked on a
- * question or permission stands out in the sidebar's amber instead, and presses bring its pane's
+ * question or permission reads at full strength instead, and presses bring its pane's
  * question or permission card into view.
  */
 function WorkingStatus({
@@ -704,12 +704,12 @@ const styles = StyleSheet.create((theme) => ({
     color: theme.colors.foregroundMuted,
     fontSize: theme.fontSize.base,
   },
-  // A side blocked on a question or permission, same amber as the sidebar's needs_input.
+  // A side stopped for the user reads at full strength. Amber would name Agent B.
   workingDotWaiting: {
-    backgroundColor: theme.colors.statusDotWarning,
+    backgroundColor: theme.colors.foreground,
   },
   workingTextWaiting: {
-    color: theme.colors.statusDotWarning,
+    color: theme.colors.foreground,
     fontSize: theme.fontSize.base,
   },
 }));

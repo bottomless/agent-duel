@@ -217,7 +217,7 @@ const styles = StyleSheet.create((theme) => ({
     fontSize: theme.fontSize.base,
   },
   textWaiting: {
-    color: theme.colors.statusDotWarning,
+    color: theme.colors.foreground,
     fontSize: theme.fontSize.base,
   },
   stat: {

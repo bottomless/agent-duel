@@ -953,6 +953,11 @@ Product decisions that are settled, so they do not get relitigated per feature:
   Keep the exchange outside folded activity and between the work before and after it, including
   in archived battles and the applied winner's conversation. Interrupted questions remain visible
   as unanswered.
+- An open question or permission stands out by depth, not colour: its card is raised like the
+  composer, the thread before it fades until the pointer is on it, and the waiting status reads at
+  full strength (`packages/app/src/arena/waiting-card.tsx`). Blue, amber, green, red and violet each
+  name something in a battle already; an amber card read as Agent B's. The sidebar dot stays amber,
+  since there it means waiting in every row.
 - Battle notifications are for a voter who is elsewhere. Announce each completed agent, the pair
   once its summary settles, and an agent each time it stops for a question or permission, since it
   does nothing until answered. Requests open at the same time are one stop. Desktop notification

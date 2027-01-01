@@ -5,7 +5,7 @@ import { Text, View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
 import type { ArenaRun } from "@getpaseo/protocol/arena/rpc-schemas";
 import { Button } from "@/components/ui/button";
-import { tint } from "@/styles/tint";
+import { WaitingCard } from "./waiting-card";
 
 type UnknownRecord = Record<string, unknown>;
 
@@ -55,10 +55,12 @@ function permissionTitle(permission: string): string {
 
 export function ArenaPermissionCard({
   permission,
+  fadesThread,
   responding,
   onRespond,
 }: {
   permission: ArenaPendingPermission;
+  fadesThread: boolean;
   responding: boolean;
   onRespond: (permission: ArenaPendingPermission, response: ArenaPermissionReply) => void;
 }) {
@@ -76,61 +78,56 @@ export function ArenaPermissionCard({
   const allowAlways = useCallback(() => respond("always"), [respond]);
 
   return (
-    <View style={styles.card} testID={`arena-permission-${permission.id}`}>
-      <Text style={styles.title}>{permissionTitle(permission.permission)}</Text>
-      <Text style={styles.description}>{t("arena.waitingPermission")}</Text>
-      {permission.patterns.map((pattern) => (
-        <Text key={pattern} style={styles.pattern} selectable>
-          {pattern}
-        </Text>
-      ))}
-      <View style={styles.actions}>
-        <Button
-          size="sm"
-          variant="outline"
-          disabled={responding}
-          loading={responding && submitted === "reject"}
-          onPress={deny}
-        >
-          {t("arena.deny")}
-        </Button>
-        <Button
-          size="sm"
-          variant="outline"
-          disabled={responding}
-          loading={responding && submitted === "once"}
-          onPress={allowOnce}
-        >
-          {t("arena.allowOnce")}
-        </Button>
-        <Button
-          size="sm"
-          disabled={responding}
-          loading={responding && submitted === "always"}
-          onPress={allowAlways}
-        >
-          {t("arena.alwaysAllow")}
-        </Button>
+    <WaitingCard fadesThread={fadesThread} testID={`arena-permission-${permission.id}`}>
+      <View style={styles.content}>
+        <Text style={styles.title}>{permissionTitle(permission.permission)}</Text>
+        <Text style={styles.description}>{t("arena.waitingPermission")}</Text>
+        {permission.patterns.map((pattern) => (
+          <Text key={pattern} style={styles.pattern} selectable>
+            {pattern}
+          </Text>
+        ))}
+        <View style={styles.actions}>
+          <Button
+            size="sm"
+            variant="outline"
+            disabled={responding}
+            loading={responding && submitted === "reject"}
+            onPress={deny}
+          >
+            {t("arena.deny")}
+          </Button>
+          <Button
+            size="sm"
+            variant="outline"
+            disabled={responding}
+            loading={responding && submitted === "once"}
+            onPress={allowOnce}
+          >
+            {t("arena.allowOnce")}
+          </Button>
+          <Button
+            size="sm"
+            disabled={responding}
+            loading={responding && submitted === "always"}
+            onPress={allowAlways}
+          >
+            {t("arena.alwaysAllow")}
+          </Button>
+        </View>
       </View>
-    </View>
+    </WaitingCard>
   );
 }
 
 const styles = StyleSheet.create((theme) => ({
-  // The battle is blocked on this card, so it stands apart in the sidebar's needs_input amber
-  // (`getStatusDotColor`), at the status pill's tint and border weight.
-  card: {
+  content: {
     gap: theme.spacing[2],
-    borderWidth: 1,
-    borderColor: tint(theme.colors.statusDotWarning, 20),
-    borderRadius: theme.borderRadius.md,
-    backgroundColor: tint(theme.colors.statusDotWarning, 10),
-    padding: theme.spacing[3],
   },
   title: {
     color: theme.colors.foreground,
     fontSize: theme.fontSize.base,
-    fontWeight: theme.fontWeight.semibold,
+    fontWeight: theme.fontWeight.medium,
   },
   description: {
     color: theme.colors.foregroundMuted,

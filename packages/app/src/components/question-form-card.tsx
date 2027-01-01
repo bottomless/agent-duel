@@ -1,6 +1,5 @@
 import { Alert } from "@/components/ui/alert";
-import { LoadingSpinner } from "@/components/ui/loading-spinner";
-import { tint } from "@/styles/tint";
+import { Button } from "@/components/ui/button";
 import { useState, useCallback, useMemo, useRef, type RefObject } from "react";
 import {
   View,
@@ -11,7 +10,7 @@ import {
 } from "react-native";
 import { StyleSheet, useUnistyles } from "react-native-unistyles";
 import { useIsCompactFormFactor } from "@/constants/layout";
-import { Check, X } from "lucide-react-native";
+import { Check } from "lucide-react-native";
 import { useTranslation } from "react-i18next";
 import type { PendingPermission } from "@/types/shared";
 import type { AgentPermissionResponse } from "@getpaseo/protocol/agent-types";
@@ -38,8 +37,8 @@ interface QuestionFormCardProps {
   onRespond: (response: AgentPermissionResponse) => void;
   isResponding: boolean;
   responseError: string | null;
-  /** The battle is blocked on this card, so it stands apart in the sidebar's needs_input amber. */
-  accent?: boolean;
+  /** Off where the caller draws the card around it. */
+  framed?: boolean;
 }
 
 const IS_WEB = isWeb;
@@ -149,7 +148,7 @@ function QuestionOptionRow({
           {isSelected && !multiSelect ? <View style={radioDotStyle} /> : null}
         </View>
         <View style={styles.optionTextBlock}>
-          <MarkdownRenderer text={option.label} compact muted={!isSelected} selectable={false} />
+          <MarkdownRenderer text={option.label} compact selectable={false} />
           {option.description ? (
             <View testID="question-form-option-description">
               <MarkdownRenderer text={option.description} compact muted />
@@ -326,19 +325,12 @@ function QuestionOtherInput({
       [
         styles.otherInput,
         {
-          borderColor: value.length > 0 ? theme.colors.borderAccent : theme.colors.border,
           color: theme.colors.foreground,
           backgroundColor: theme.colors.surface2,
         },
         IS_WEB ? { outlineStyle: "none", outlineWidth: 0, outlineColor: "transparent" } : null,
       ] as const,
-    [
-      value.length,
-      theme.colors.borderAccent,
-      theme.colors.border,
-      theme.colors.foreground,
-      theme.colors.surface2,
-    ],
+    [theme.colors.foreground, theme.colors.surface2],
   );
   return (
     <TextInput
@@ -362,7 +354,7 @@ export function QuestionFormCard({
   onRespond,
   isResponding,
   responseError,
-  accent = false,
+  framed = true,
 }: QuestionFormCardProps) {
   const { theme } = useUnistyles();
   const { t } = useTranslation();
@@ -501,50 +493,18 @@ export function QuestionFormCard({
     handleSubmit();
   }, [activeQuestionAnswered, handleSubmit, isLastQuestion, isResponding, questions?.length]);
 
-  const dismissButtonStyle = useCallback(
-    ({ pressed, hovered }: PressableStateCallbackType & { hovered?: boolean }) => [
-      styles.actionButton,
-      {
-        backgroundColor: hovered ? theme.colors.surface2 : theme.colors.surface1,
-        borderColor: theme.colors.borderAccent,
-      },
-      pressed && styles.optionItemPressed,
-    ],
-    [theme.colors.surface2, theme.colors.surface1, theme.colors.borderAccent],
-  );
-
   const pendingAction = isResponding ? respondingAction : null;
   const primaryDisabled = isResponding || (isLastQuestion ? !allAnswered : !activeQuestionAnswered);
   const primaryActionLabel = isLastQuestion
     ? t("message.question.submit")
     : t("message.question.next");
-  const submitButtonStyle = useCallback(
-    ({ pressed }: PressableStateCallbackType & { hovered?: boolean }) => [
-      styles.actionButton,
-      {
-        backgroundColor: theme.colors.accent,
-        borderColor: theme.colors.accent,
-        opacity: primaryDisabled ? 0.5 : 1,
-      },
-      pressed && !primaryDisabled ? styles.optionItemPressed : null,
-    ],
-    [primaryDisabled, theme.colors.accent],
-  );
-
   const containerStyle = useMemo(
     () => [
       styles.container,
-      accent
-        ? {
-            backgroundColor: tint(theme.colors.statusDotWarning, 10),
-            borderColor: tint(theme.colors.statusDotWarning, 20),
-          }
-        : {
-            backgroundColor: theme.colors.surface1,
-            borderColor: theme.colors.border,
-          },
+      framed && styles.frame,
+      framed && { backgroundColor: theme.colors.surface1, borderColor: theme.colors.border },
     ],
-    [accent, theme.colors.surface1, theme.colors.border, theme.colors.statusDotWarning],
+    [framed, theme.colors.surface1, theme.colors.border],
   );
   // Single-select radios need a group; checkboxes are valid standalone.
   const optionsGroupAccessibility = useMemo(
@@ -561,16 +521,6 @@ export function QuestionFormCard({
     () => [styles.actionsContainer, !isMobile && styles.actionsContainerDesktop],
     [isMobile],
   );
-  const dismissActionTextStyle = useMemo(
-    () => [styles.actionText, { color: theme.colors.foregroundMuted }],
-    [theme.colors.foregroundMuted],
-  );
-  const submitActionTextColor = theme.colors.accentForeground;
-  const submitActionTextStyle = useMemo(
-    () => [styles.actionText, { color: submitActionTextColor }],
-    [submitActionTextColor],
-  );
-
   if (!questions) {
     return null;
   }
@@ -591,7 +541,7 @@ export function QuestionFormCard({
       />
       <View style={styles.questionHeader}>
         <View testID="question-form-current-question" style={styles.questionText}>
-          <MarkdownRenderer text={questions[resolvedActiveQuestionIndex].question} compact />
+          <MarkdownRenderer text={questions[resolvedActiveQuestionIndex].question} compact medium />
         </View>
       </View>
 
@@ -635,41 +585,28 @@ export function QuestionFormCard({
       {responseError ? <Alert variant="error" description={responseError} size="sm" /> : null}
 
       <View style={actionsContainerStyle}>
-        <Pressable
-          style={dismissButtonStyle}
-          onPress={handleDeny}
+        <Button
+          size="sm"
+          variant="outline"
           disabled={isResponding}
-          accessibilityRole="button"
+          loading={pendingAction === "dismiss"}
+          onPress={handleDeny}
           accessibilityLabel={dismissLabel}
           testID="question-form-dismiss"
         >
-          {pendingAction === "dismiss" ? (
-            <LoadingSpinner size="small" color={theme.colors.foregroundMuted} />
-          ) : (
-            <View style={styles.actionContent}>
-              <X size={14} color={theme.colors.foregroundMuted} />
-              <Text style={dismissActionTextStyle}>{dismissLabel}</Text>
-            </View>
-          )}
-        </Pressable>
-
-        <Pressable
-          style={submitButtonStyle}
-          onPress={handlePrimaryAction}
+          {dismissLabel}
+        </Button>
+        <Button
+          size="sm"
+          variant="default"
           disabled={primaryDisabled}
-          accessibilityRole="button"
+          loading={pendingAction === "submit"}
+          onPress={handlePrimaryAction}
           accessibilityLabel={primaryActionLabel}
           testID="question-form-primary-action"
         >
-          {pendingAction === "submit" ? (
-            <LoadingSpinner size="small" color={theme.colors.accentForeground} />
-          ) : (
-            <View style={styles.actionContent}>
-              <Check size={14} color={submitActionTextColor} />
-              <Text style={submitActionTextStyle}>{primaryActionLabel}</Text>
-            </View>
-          )}
-        </Pressable>
+          {primaryActionLabel}
+        </Button>
       </View>
     </View>
   );
@@ -677,10 +614,12 @@ export function QuestionFormCard({
 
 const styles = StyleSheet.create((theme) => ({
   container: {
-    padding: theme.spacing[3],
-    borderRadius: theme.spacing[2],
-    borderWidth: 1,
     gap: theme.spacing[3],
+  },
+  frame: {
+    padding: theme.spacing[3],
+    borderRadius: theme.borderRadius.lg,
+    borderWidth: 1,
   },
   questionBlock: {
     gap: theme.spacing[2],
@@ -764,7 +703,6 @@ const styles = StyleSheet.create((theme) => ({
     borderRadius: 999,
   },
   otherInput: {
-    borderWidth: 1,
     borderRadius: theme.borderRadius.lg,
     paddingHorizontal: theme.spacing[3],
     paddingVertical: theme.spacing[3],
@@ -775,22 +713,7 @@ const styles = StyleSheet.create((theme) => ({
   },
   actionsContainerDesktop: {
     flexDirection: "row",
-    justifyContent: "flex-start",
+    justifyContent: "flex-end",
     alignItems: "center",
-  },
-  actionButton: {
-    paddingVertical: theme.spacing[2],
-    paddingHorizontal: theme.spacing[3],
-    borderRadius: theme.borderRadius.md,
-    alignItems: "center",
-    borderWidth: theme.borderWidth[1],
-  },
-  actionContent: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: theme.spacing[2],
-  },
-  actionText: {
-    fontSize: theme.fontSize.base,
   },
 }));
