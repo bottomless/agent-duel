@@ -29,6 +29,7 @@ import {
   webContents,
 } from "electron";
 import { registerDaemonManager } from "./daemon/daemon-manager.js";
+import { attachmentWindowClosed, attachmentWindowLoading } from "./features/attachments.js";
 import { parsePassthroughCliArgsFromArgv, runPassthroughCli } from "./daemon/cli/passthrough.js";
 import { closeAllTransportSessions } from "./daemon/local-transport.js";
 import {
@@ -748,14 +749,18 @@ async function createWindow(
 
   const webContentsId = mainWindow.webContents.id;
   options.onCreated?.(webContentsId);
+  attachmentWindowLoading(webContentsId);
   mainWindow.webContents.on("did-start-navigation", (_event, _url, isSameDocument, isMainFrame) => {
     if (isMainFrame && !isSameDocument) {
       agentNavigationInbox.windowLoading(webContentsId);
     }
   });
+  // Only once the page is replaced: the start of a download is a navigation too.
+  mainWindow.webContents.on("did-navigate", () => attachmentWindowLoading(webContentsId));
   mainWindow.on("closed", () => {
     options.onClosed?.(webContentsId);
     agentNavigationInbox.removeWindow(webContentsId);
+    attachmentWindowClosed(webContentsId);
     unregisterPaseoBrowserHost(webContentsId);
     browserKeyboard.detachHost(webContentsId);
   });
