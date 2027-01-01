@@ -398,6 +398,32 @@ describe("ArenaGit", () => {
       }),
     )
 
+  for (const stderr of [
+    "error: short read while indexing build.txt\nerror: unable to index file 'build.txt'\nfatal: adding files failed",
+    "fatal: mmap failed: Invalid argument",
+  ])
+    it.live(`saves a result again when a file shrank under git add: ${stderr.split("\n")[0]}`, () =>
+      Effect.gen(function* () {
+        const { path: cwd } = yield* scopedTmpdir({ git: true })
+        const baseSHA = (yield* Effect.promise(() => $`git rev-parse HEAD`.cwd(cwd).quiet().text())).trim()
+        yield* Effect.promise(() => fs.writeFile(path.join(cwd, "answer.txt"), "contestant answer"))
+        const { git, state } = yield* failingSnapshotGit({
+          worktree: cwd,
+          command: "add",
+          stderr: `${LINE_ENDING_WARNING}\n${stderr}`,
+          fails: (attempt) => attempt === 1,
+        })
+        const result = yield* finalize({ worktree: cwd, baseSHA, permanentRef: "refs/battles/shrank/a" }).pipe(
+          Effect.provideService(Git.Service, git),
+        )
+        expect(state.attempts).toBe(2)
+        const answer = yield* Effect.promise(() =>
+          $`git show ${result.finalCommit + ":answer.txt"}`.cwd(cwd).quiet().text(),
+        )
+        expect(answer).toBe("contestant answer")
+      }),
+    )
+
   // `kill -9` has no Windows equivalent the filter could run.
   ;(process.platform === "win32" ? it.live.skip : it.live)("saves a result again when Git is ended partway", () =>
     Effect.gen(function* () {

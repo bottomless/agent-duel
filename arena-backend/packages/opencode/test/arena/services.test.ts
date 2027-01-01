@@ -569,7 +569,7 @@ test("pauses only the worktree's own groups without a terminal, and resumes them
   expect(signals).toEqual(["SIGSTOP 40", "SIGSTOP 42", "SIGCONT 40", "SIGCONT 42"])
 })
 
-// Windows has no SIGSTOP, so nothing is paused there, and no `ps -o stat` to read the state.
+// `windows-processes.test.ts` covers Windows, which has no `ps -o stat` to read the state with.
 test.skipIf(process.platform === "win32")("a paused dev server cannot change the worktree under git add", async () => {
   const dir = { path: await realpath(await mkdtemp(path.join(tmpdir(), "arena-services-"))) }
   await $`git init -q`.cwd(dir.path).quiet()

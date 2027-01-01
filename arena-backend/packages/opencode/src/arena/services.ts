@@ -9,6 +9,8 @@ import {
   protectedPids,
   readWindowsListeners,
   readWindowsProcesses,
+  resumeWindowsGroup,
+  suspendWindowsGroup,
   terminateWindowsGroup,
   windowsCommandListeners,
   windowsGroupAlive,
@@ -573,11 +575,12 @@ export const stopServices = stopOwnedServices
 /**
  * Pauses the worktree's own process groups and returns them for `resumeProcessGroups`. A dev
  * server or build watcher the contestant left running can delete a file between Git listing and
- * reading it, and fails the result snapshot on every attempt while it keeps churning. Paused, it
- * stays alive, so the voter still opens its preview. A group with a controlling terminal is left
- * running: stopping a terminal's job hands the terminal back to its shell as a suspended job.
- * Contestant commands start in their own session, without one. A group that cannot be signalled
- * keeps running, and the snapshot's own retry is all that covers it.
+ * reading it, or rewrite it, and fails the result snapshot on every attempt while it keeps
+ * churning. Paused, it stays alive, so the voter still opens its preview. A group with a
+ * controlling terminal is left running: stopping a terminal's job hands the terminal back to its
+ * shell as a suspended job. Contestant commands start in their own session, without one. A group
+ * that cannot be signalled keeps running, and the snapshot's own retry is all that covers it.
+ * Windows has neither signals nor terminals to tell by; see `suspendWindowsGroup`.
  */
 export async function pauseOwnedProcessGroups(
   worktree: string,
@@ -846,7 +849,9 @@ export const defaultServiceAdapter: ServiceAdapter = {
     }
   },
   pauseProcessGroup: (processGroupID, signal) => {
-    if (process.platform === "win32") return
+    if (process.platform === "win32") {
+      return signal === "SIGSTOP" ? suspendWindowsGroup(processGroupID) : resumeWindowsGroup(processGroupID)
+    }
     process.kill(-processGroupID, signal)
   },
   processGroupAlive: (processGroupID) => {

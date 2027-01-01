@@ -2028,7 +2028,10 @@ wrapper commit to the developer-visible history. A dev server or build watcher t
 running is paused (`SIGSTOP`) while the result is read and resumed afterwards: one that keeps
 creating and deleting files fails nearly every `git add`, and killing it would take the preview the
 voter opens. Groups with a controlling terminal keep running, since stopping a terminal's job
-suspends it in its shell (`pauseOwnedProcessGroups` in `arena/services.ts`). Untracked dependency and cache folders
+suspends it in its shell (`pauseOwnedProcessGroups` in `arena/services.ts`). Windows has no
+`SIGSTOP`, so there `NtSuspendProcess` suspends what the side's own commands started. Without it, a
+program that rewrites a file over 32 KB crashes the `git add` reading it (`0xC0000005`, recorded as
+exit code 5), and Git prints nothing but its line-ending warnings. Untracked dependency and cache folders
 (`node_modules`, `.venv` and the like, at any depth) are not part of a side's result: the
 contestant's own repository excludes them, because a project that ignores only its root
 `/node_modules` would otherwise count a tool a contestant installed under `qa/` as its change and
