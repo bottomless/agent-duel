@@ -530,4 +530,68 @@ describe("Arena reasoning redaction through the real SDK", () => {
     gate.resolve()
     await draining
   })
+
+  test("uniform thinking gives the model the same history as the default", async () => {
+    const chunk = (delta: Record<string, unknown>, finish_reason: string | null = null) => ({
+      choices: [{ index: 0, delta, finish_reason }],
+    })
+    const call = (name: string) => ({
+      tool_calls: [
+        { index: 0, id: "call-weather", type: "function", function: { name, arguments: '{"city":"Paris"}' } },
+      ],
+    })
+    const late = { reasoning_details: [{ type: "reasoning.encrypted", data: "late", format: "google-gemini-v1" }] }
+    const thought = { reasoning_details: [{ type: "reasoning.text", text: "Hm. ", format: "anthropic-claude-v1" }] }
+    const replies = [
+      [chunk(call("lookup")), chunk({}, "tool_calls")],
+      [chunk({ content: "Checking." }), chunk(call("lookup")), chunk(late, "tool_calls")],
+      [chunk(thought), chunk(thought), chunk({ content: "Checking." }), chunk(call("lookup")), chunk({}, "tool_calls")],
+      [chunk({ content: "Checking." }), chunk(thought), chunk(call("lookup")), chunk({}, "tool_calls")],
+    ]
+    const continuation = async (chunks: readonly unknown[], uniformThinking: boolean) => {
+      const bodies: Record<string, unknown>[] = []
+      const service = createArenaService({
+        resolveCaller: async () => ({ id: userID }),
+        db: async () =>
+          ({
+            collection: () => ({
+              find: () => ({ toArray: async () => [assignmentSet] }),
+              replaceOne: async () => ({ acknowledged: true, matchedCount: 1, modifiedCount: 1 }),
+            }),
+          }) as unknown as ArenaDb,
+        pool: [],
+        openRouterApiKey: serverKey,
+        validateModels: async () => {},
+        fetch: syntheticUpstream(bodies, chunks, 2048),
+        uniformThinking,
+      })
+      const sdkModel = createOpenRouter({
+        apiKey: "client-key",
+        baseURL: "https://arena.local/api/openrouter/api/v1",
+        fetch: async (input, init) => {
+          const headers = new Headers(init?.headers)
+          headers.set("X-Arena-Assignment-ID", assignmentID)
+          headers.set("X-Arena-Scope-ID", scopeID)
+          headers.set("X-Arena-Generation-ID", `gen_${"a".repeat(32)}`)
+          return (await service.route(new Request(input, { ...init, headers })))!
+        },
+      }).chat("contestant")
+      const lookup = tool({
+        description: "Look up the weather",
+        inputSchema: z.object({ city: z.string() }),
+        execute: async () => "Paris is sunny.",
+      })
+      const result = streamText({
+        model: sdkModel,
+        prompt: "What is the weather in Paris?",
+        tools: { lookup },
+        maxRetries: 0,
+        stopWhen: ({ steps }) => steps.length === 2,
+      })
+      expect(await result.text).toBe("The weather is sunny.")
+      expect(bodies).toHaveLength(2)
+      return bodies[1]!.messages
+    }
+    for (const chunks of replies) expect(await continuation(chunks, true)).toEqual(await continuation(chunks, false))
+  })
 })

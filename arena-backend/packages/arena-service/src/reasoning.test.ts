@@ -1,6 +1,7 @@
-import { expect, test } from "bun:test"
+import { randomBytes } from "node:crypto"
+import { describe, expect, test } from "bun:test"
 import { z } from "zod"
-import { createReasoningRedactor, REDACTED_THINKING } from "./reasoning"
+import { createReasoningRedactor, envelopeSizes, REDACTED_THINKING } from "./reasoning"
 
 const binding = { userId: "user", scopeID: "turn", assignmentID: "assignment" }
 
@@ -385,4 +386,94 @@ test("redacts Responses items and progress events and restores their original co
     expect(JSON.stringify(event)).not.toContain("provider")
     expect(JSON.stringify(event)).not.toContain("Private")
   }
+})
+
+describe("uniform thinking", () => {
+  type Chunk = { delta: Record<string, unknown>; finish_reason?: string }
+  const redactor = (requestBytes = 1_000) =>
+    createReasoningRedactor("server-key", binding, undefined, envelopeSizes(requestBytes))
+  /** The sealed envelopes each chunk goes out with. */
+  const envelopes = (chunks: Chunk[], from = redactor()) =>
+    chunks.map((choice) => {
+      const safe = from.redact({ choices: [{ index: 0, ...choice }] }, true) as {
+        choices: { delta: { reasoning_details?: { type: string; data?: string }[] } }[]
+      }
+      return (safe.choices[0]!.delta.reasoning_details ?? []).map((detail) => {
+        expect(detail.type).toBe("reasoning.encrypted")
+        return detail.data!
+      })
+    })
+  const answer: Chunk[] = [
+    { delta: { content: "Reading" } },
+    { delta: { content: " it." } },
+    {
+      delta: { tool_calls: [{ index: 0, id: "call_1", type: "function", function: { name: "read", arguments: "" } }] },
+    },
+    { delta: { tool_calls: [{ index: 0, function: { arguments: "{}" } }] } },
+    { delta: {}, finish_reason: "tool_calls" },
+  ]
+  // Hexadecimal digits take half their size when compressed.
+  const thought = (size: number): Chunk => ({
+    delta: { reasoning_details: [{ type: "reasoning.text", text: randomBytes(size / 2).toString("hex") }] },
+  })
+  const signature = { type: "reasoning.encrypted", data: "late signature" }
+
+  test("a reply without thinking carries the same envelopes as one with it", () => {
+    const shape = (sealed: string[][]) => sealed.map((data) => data.map((item) => item.length))
+    const none = shape(envelopes(answer))
+    expect(none.map((data) => data.length)).toEqual([1, 0, 1, 0, 1])
+    for (const size of [2, 3_000]) expect(shape(envelopes([thought(size), ...answer]))).toEqual([[], ...none])
+    const late = answer.with(4, { delta: { reasoning_details: [signature] }, finish_reason: "tool_calls" })
+    expect(shape(envelopes(late))).toEqual(none)
+  })
+
+  test("an envelope's length moves in steps", () => {
+    const length = (size: number) => envelopes([thought(size), ...answer])[1]![0]!.length
+    expect(length(12_000)).toBe(length(1_000))
+    expect(length(20_000) / length(12_000)).toBeCloseTo(2, 1)
+  })
+
+  test("a request that nears the body limit gets smaller envelopes, with or without thinking", () => {
+    const lengths = (chunks: Chunk[], bytes: number) =>
+      envelopes(chunks, redactor(bytes))
+        .flat()
+        .map((data) => data.length)
+    const usual = lengths(answer, 1_000_000)
+    const long = lengths(answer, 3_000_000)
+    expect(long).toHaveLength(usual.length)
+    for (const [index, length] of long.entries()) expect(length).toBeLessThan(usual[index]! / 3)
+    expect(lengths([thought(1_000), ...answer], 3_000_000)).toEqual(long)
+  })
+
+  test("long thinking stays in one envelope", () => {
+    // About 400 KB as the provider sends it.
+    const chunks = Array.from({ length: 4_000 }, () => ({
+      delta: { reasoning_details: [{ type: "reasoning.text", text: "word ", format: "unknown", index: 0 }] },
+    }))
+    expect(envelopes([...chunks, ...answer]).flat()).toHaveLength(envelopes(answer).flat().length)
+  })
+
+  test("the next request gets the thinking back, and nothing for a reply without any", () => {
+    const history = (chunks: Chunk[]) => {
+      const reasoning_details = envelopes(chunks)
+        .flat()
+        .map((data) => ({ type: "reasoning.encrypted", data }))
+      const messages = [{ role: "assistant", content: "Reading it.", reasoning: REDACTED_THINKING, reasoning_details }]
+      // A build without the option reads the same envelopes.
+      return createReasoningRedactor("server-key", binding).restore({ messages }).messages
+    }
+    expect(history(answer)).toEqual([{ role: "assistant", content: "Reading it." }])
+    const late = answer.with(4, { delta: { reasoning_details: [signature] }, finish_reason: "tool_calls" })
+    const text = "Ünlü bir örnek 🌅 ".repeat(2_000)
+    const thinking = [text, "Then this."].map(
+      (text): Chunk => ({ delta: { reasoning_details: [{ type: "reasoning.text", text }] } }),
+    )
+    expect(history([...thinking, ...late])).toEqual([
+      {
+        role: "assistant",
+        content: "Reading it.",
+        reasoning_details: [{ type: "reasoning.text", text: `${text}Then this.` }, signature],
+      },
+    ])
+  })
 })

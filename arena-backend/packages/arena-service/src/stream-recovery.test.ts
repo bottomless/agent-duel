@@ -225,3 +225,68 @@ describe("contestant stream recovery", () => {
     expect((await proxy(contestantRequest(REPLAY_PATH))).status).toBe(400)
   })
 })
+
+describe("uniform thinking", () => {
+  const data = (text: string) => text.split("\n").filter((line) => line.startsWith("data: {"))
+  const chunk = (delta: Record<string, unknown>, rest: Record<string, unknown> = {}) =>
+    `data: ${JSON.stringify({ choices: [{ index: 0, delta, ...rest }] })}\n\n`
+  const thought = (text: string) => chunk({ role: "assistant", content: "", reasoning: text })
+  const answer = `${chunk({ content: "Done." })}${chunk({ content: "" }, { finish_reason: "stop" })}data: [DONE]\n\n`
+  const events = (body: string) => body.replaceAll(/arena_reasoning_v1\.[\w-]+/g, (sealed) => `sealed ${sealed.length}`)
+
+  function stream(store: ReturnType<typeof memoryDb>) {
+    let controller!: ReadableStreamDefaultController<Uint8Array>
+    const upstream = new ReadableStream<Uint8Array>({ start: (value) => void (controller = value) })
+    const proxy = service({
+      db: store.db,
+      uniformThinking: true,
+      fetch: async () => new Response(upstream, { headers: { "content-type": "text/event-stream" } }),
+    })
+    return { proxy, send: (text: string) => controller.enqueue(encoder.encode(text)), close: () => controller.close() }
+  }
+
+  test("every reply has the same events", async () => {
+    const read = async (thinking: string) => {
+      const { proxy, send, close } = stream(memoryDb())
+      const response = await proxy(contestantRequest())
+      send(`${thinking}${answer}`)
+      close()
+      return events(await response.text())
+    }
+    const none = await read("")
+    expect(data(none)).toHaveLength(3)
+    expect(JSON.parse(data(none)[0]!.slice(6)).choices[0].delta.reasoning).toBe("[Thinking redacted]")
+    expect(await read(thought("Let me look."))).toBe(none)
+    expect(await read(`: OPENROUTER PROCESSING\n\n${"Let me look.".split("").map(thought).join("")}`)).toBe(none)
+  })
+
+  test("long thinking shows progress on a clock, a silent provider shows none, and a replay has the same events", async () => {
+    jest.useFakeTimers()
+    const store = memoryDb()
+    const { proxy, send, close } = stream(store)
+    const response = await proxy(contestantRequest())
+    const text = response.text()
+    const wait = async (seconds: number) => {
+      for (let second = 0; second < seconds; second++) {
+        jest.advanceTimersByTime(1_000)
+        for (let turn = 0; turn < 5; turn++) await Promise.resolve()
+      }
+    }
+    // Thinks for 70 seconds, then says nothing for 100.
+    for (let second = 0; second < 70; second++) {
+      send(thought("x"))
+      await wait(1)
+    }
+    await wait(100)
+    send(answer)
+    close()
+    const body = await text
+    const thinking = data(body).filter((line) => line.includes("arena_redacted_thinking"))
+    // The opening one, two while it thinks, and one for its last words.
+    expect(thinking).toHaveLength(4)
+    expect(body).toContain(": arena-heartbeat")
+    jest.useRealTimers()
+    const replay = await (await proxy(contestantRequest("/api/v1/arena/replay"))).text()
+    expect(data(replay)).toEqual(data(body))
+  })
+})

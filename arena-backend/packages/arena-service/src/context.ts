@@ -45,6 +45,8 @@ export type ArenaContext = {
   readonly webSearchRateLimit?: WebSearchRateLimit
   /** Heartbeats and replayable responses on contestant streams (`stream-recovery.ts`). */
   readonly streamRecovery: boolean
+  /** Contestant streams show thinking the same way for every model (`openrouter.ts`). */
+  readonly uniformThinking: boolean
   /** Keeps each battle call's request and response (`generation-capture.ts`). */
   readonly captureGenerations: boolean
   /** Adds the endpoint catalog's label to each call's stored metrics (`endpoint-label.ts`). */
