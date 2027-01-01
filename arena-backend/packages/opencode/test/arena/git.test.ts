@@ -398,6 +398,41 @@ describe("ArenaGit", () => {
       }),
     )
 
+  for (const deleted of ["files", "git data", "files while they are read"] as const)
+    it.live(`never saves the project around a side as its result: ${deleted} deleted`, () =>
+      Effect.gen(function* () {
+        const { path: project } = yield* scopedTmpdir({ git: true })
+        const baseSHA = (yield* Effect.promise(() => $`git rev-parse HEAD`.cwd(project).quiet().text())).trim()
+        const side = path.join(project, ".agent-duel", "side")
+        yield* Effect.promise(() => $`git worktree add --detach ${side} ${baseSHA}`.cwd(project).quiet())
+        yield* Effect.promise(() => fs.writeFile(path.join(project, "developer.txt"), "developer"))
+        const empty = async () => {
+          for (const name of await fs.readdir(side)) await fs.rm(path.join(side, name), { recursive: true })
+        }
+        if (deleted === "files") yield* Effect.promise(empty)
+        if (deleted === "git data") {
+          yield* Effect.promise(() => fs.rm(path.join(project, ".git", "worktrees"), { recursive: true }))
+        }
+        const git = yield* Git.Service
+        const emptying: Git.Interface = {
+          ...git,
+          run: (args, options) =>
+            args.includes("write-tree")
+              ? git.run(args, options).pipe(Effect.tap(Effect.promise(empty)))
+              : git.run(args, options),
+        }
+        const exit = yield* finalize({
+          worktree: side,
+          baseSHA,
+          canonical: project,
+          permanentRef: "refs/battles/deleted/a",
+        }).pipe(Effect.provideService(Git.Service, deleted === "files while they are read" ? emptying : git), Effect.exit)
+        expect(Exit.isFailure(exit) && String(exit.cause)).toContain("This side’s files were deleted.")
+        const refs = yield* Effect.promise(() => $`git for-each-ref refs/battles`.cwd(project).quiet().text())
+        expect(refs).toBe("")
+      }),
+    )
+
   // `kill -9` has no Windows equivalent the filter could run.
   ;(process.platform === "win32" ? it.live.skip : it.live)("saves a result again when Git is ended partway", () =>
     Effect.gen(function* () {

@@ -1,4 +1,5 @@
 import { gitFailureCases } from "./git-failure-cases"
+import { SIDE_FILES_DELETED_MESSAGE } from "@/arena/domain"
 import { ArenaResponseRecovery } from "@/arena/response-recovery"
 import { conversationBlockedMessage, requestTooLargeMessage } from "@agent-duel/arena-service/request-error"
 import { afterEach, describe, expect, test } from "bun:test"
@@ -410,6 +411,9 @@ describe("ArenaPublic", () => {
     // Each error is read for its own cause.
     expect(shown(requestTooLargeMessage, "Git timed out while saving worktree changes")).toBe(
       `${requestTooLargeMessage} Git timed out before this side’s changes could be saved.`,
+    )
+    expect(shown(requestTooLargeMessage, SIDE_FILES_DELETED_MESSAGE)).toBe(
+      `${requestTooLargeMessage} ${SIDE_FILES_DELETED_MESSAGE}`,
     )
     expect(shown("Contestant assistant error: No space left on device")).not.toContain("Free some space")
     // The setup's failure can replace the save's afterwards. It is what ended the side.

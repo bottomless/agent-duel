@@ -33,7 +33,7 @@ import { PRIVATE_REF_PREFIXES } from "@/worktree/layout"
 import { ArenaGitCorruption } from "./git-corruption"
 import { processDirectories } from "./process-directories"
 import { identicalNumberedCopies } from "./sync-conflict-copy"
-import { chatSlug } from "./domain"
+import { chatSlug, SIDE_FILES_DELETED_MESSAGE } from "./domain"
 import type { TurnDocument } from "./records"
 import type { RefChange, RefOutcome } from "./ref-types"
 import type { AgentMove, BranchAction, RefNamespace, RefObservation, YourMove } from "./branch-review"
@@ -4435,8 +4435,31 @@ const startWithUncommittedWork = Effect.fn("ArenaGit.startWithUncommittedWork")(
   }).pipe(Effect.catch(() => Effect.succeed(bare)))
 })
 
+/**
+ * Whether a side's folder is still a Git checkout of its own. A side's folder is inside the project,
+ * so once its `.git` is gone, Git run there finds the developer's checkout and reads or changes that.
+ * Deleting a folder a program works in leaves it behind empty on Windows.
+ */
+export async function hasOwnCheckout(worktree: string) {
+  const present = (path: string) =>
+    lstat(path).then(
+      () => true,
+      (cause) => !isMissingPath(cause),
+    )
+  const own = join(worktree, ".git")
+  if (!(await present(own))) return false
+  const link = await readFile(own, "utf8").catch(() => "")
+  return !link.startsWith("gitdir: ") || present(resolve(worktree, link.slice("gitdir: ".length).trimEnd()))
+}
+
+const requireOwnCheckout = Effect.fnUntraced(function* (worktree: string) {
+  if (yield* Effect.promise(() => hasOwnCheckout(worktree))) return
+  return yield* Effect.fail(new OperationError("find_worktree_root", SIDE_FILES_DELETED_MESSAGE))
+})
+
 export const finalize = Effect.fn("ArenaGit.finalize")(function* (input: FinalizeInput) {
   const git = yield* Git.Service
+  yield* requireOwnCheckout(input.worktree)
   const root = yield* readRoot(git, input.worktree, "find_worktree_root")
   const frozenHead = input.frozenHead ?? input.baseSHA
   const isolated = yield* isIsolatedRepository(git, root, input.canonical)
@@ -4492,6 +4515,8 @@ export const finalize = Effect.fn("ArenaGit.finalize")(function* (input: Finaliz
       )
     : rawHead
 
+  // Deleted while it was read, the trees above can be the developer's.
+  yield* requireOwnCheckout(input.worktree)
   yield* writeResultRef(git, root, {
     ref: input.permanentRef,
     target: finalCommit,

@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test"
-import { mkdtemp, rm } from "node:fs/promises"
+import { mkdir, mkdtemp, rm } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { DateTime, Effect, Layer, Schema, type Scope } from "effect"
@@ -439,6 +439,7 @@ const liveBattle = (options: { failed?: boolean } = {}) =>
         message(`msg_${side}_steer`, "steer", 3),
       ])
       const failed = options.failed && side === "a"
+      yield* Effect.promise(() => mkdir(join(directory, side, ".git"), { recursive: true }))
       yield* Effect.promise(() =>
         store.runs.insertOne({
           _id: `run-${side}`,
