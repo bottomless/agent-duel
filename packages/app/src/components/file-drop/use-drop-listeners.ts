@@ -2,7 +2,8 @@ import { useEffect, useRef } from "react";
 import type { RefObject } from "react";
 import type { SharedValue } from "react-native-reanimated";
 import { getDesktopHost } from "@/desktop/host";
-import { persistSendableImages } from "@/attachments/sendable-image";
+import { holdSavedAttachments } from "@/attachments/service";
+import { type ImageCodec, persistSendableImages } from "@/attachments/sendable-image";
 import {
   isRasterImageFile,
   isRasterImagePath,
@@ -44,17 +45,20 @@ function fileToPickedImage(file: File): PickedImageAttachmentInput {
 }
 
 /** Hand the sink every image that attached and every one that did not, from the same drop. */
-async function deliverDroppedImages(
+export async function deliverDroppedImages(
   sink: FileDropSink,
   onFiles: NonNullable<FileDropSink["onFiles"]>,
   images: PickedImageAttachmentInput[],
+  codec?: ImageCodec,
 ): Promise<void> {
-  const { attachments, errors } = await persistSendableImages(images);
-  if (attachments.length > 0) onFiles(attachments);
-  if (errors.length > 0) {
-    if (sink.onImageErrors) sink.onImageErrors(errors);
-    else console.error("[useDropListeners] Failed to process dropped images:", errors);
-  }
+  await holdSavedAttachments(async () => {
+    const { attachments, errors } = await persistSendableImages(images, codec);
+    if (attachments.length > 0) onFiles(attachments);
+    if (errors.length > 0) {
+      if (sink.onImageErrors) sink.onImageErrors(errors);
+      else console.error("[useDropListeners] Failed to process dropped images:", errors);
+    }
+  });
 }
 
 interface UseDropListenersOptions {
