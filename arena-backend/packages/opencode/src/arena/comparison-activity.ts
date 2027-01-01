@@ -1,3 +1,4 @@
+import { REDACTED_THINKING } from "@agent-duel/arena-service/reasoning"
 import { METADATA_KEY } from "./attachments"
 
 /**
@@ -1057,7 +1058,8 @@ export function checkFacts(run: Activity) {
 
 /**
  * Whether a side showed the voter anything after its prompt: text, reasoning, or a tool call. The
- * panes show reasoning, so it counts here although the judge never sees it.
+ * panes show reasoning, so it counts here although the judge never sees it. The thinking marker alone
+ * does not: it says nothing about the work, and a uniform stream opens with it before the model answers.
  */
 export function showedOutput(messages: readonly unknown[], promptMessageID: string) {
   return messages.some((value) => {
@@ -1069,7 +1071,9 @@ export function showedOutput(messages: readonly unknown[], promptMessageID: stri
       if (!record(part)) return false
       if (part.type === "tool") return true
       return (
-        (part.type === "text" || part.type === "reasoning") && typeof part.text === "string" && part.text.trim() !== ""
+        (part.type === "text" || part.type === "reasoning") &&
+        typeof part.text === "string" &&
+        (part.type === "reasoning" ? part.text.replaceAll(REDACTED_THINKING, "") : part.text).trim() !== ""
       )
     })
   })

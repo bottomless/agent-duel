@@ -1,3 +1,4 @@
+import { REDACTED_THINKING, thinkingEvent } from "@agent-duel/arena-service/reasoning"
 import { $ } from "bun"
 import { afterEach, expect, test } from "bun:test"
 import { resolveAssignments } from "@/arena/assignment-client"
@@ -212,6 +213,42 @@ test("discard honors a stopped choice committed before the engine stopped", asyn
   expect(result.turn?.appliedSide).toBe(side)
   const turn = await waitForTurn(b.store, b.id, "complete")
   expect(turn.resolution).toEqual({ kind: "stopped", resolution: `apply_${side}`, appliedSide: side })
+}, 45_000)
+
+// A uniform stream opens with the thinking marker before the model answers.
+test("a battle discarded while only the thinking marker showed names nobody", async () => {
+  await using b = await battle({
+    async contestantRequest(_ordinal, signal) {
+      const open = new TextEncoder().encode(`data: ${JSON.stringify(thinkingEvent("contestant", true))}\n\n`)
+      return new Response(
+        new ReadableStream<Uint8Array>({
+          start(controller) {
+            controller.enqueue(open)
+            signal?.addEventListener("abort", () => controller.error(signal.reason), { once: true })
+          },
+        }),
+        { headers: { "content-type": "text/event-stream" } },
+      )
+    },
+  })
+  // Both panes show the marker before the battle is stopped.
+  const showsMarker = (run: PublicSnapshot["runs"][number]) =>
+    JSON.stringify(run.parts ?? run.messages ?? {}).includes(REDACTED_THINKING)
+  const deadline = Date.now() + 15_000
+  let shown = 0
+  while (shown < 2 && Date.now() < deadline) {
+    shown = (await b.snapshot()).runs.filter(showsMarker).length
+    if (shown < 2) await Bun.sleep(50)
+  }
+  expect(shown).toBe(2)
+  expect((await b.send("stop")).status).toBe(200)
+  await waitForTurn(b.store, b.id, "awaiting_stop_resolution")
+  const result = await json<PublicSnapshot>(await b.send("stop-resolution", { resolution: "discard", revision: 0 }))
+  expect(result.turn?.state).toBe("discarded")
+  expect(result.turn?.identities).toBeUndefined()
+  const turn = await b.store.turn(b.id)
+  expect(turn?.resolution).toEqual({ kind: "stopped", resolution: "discard", revealed: false })
+  expect([turn?.placement.a.model, turn?.placement.b.model]).toEqual([undefined, undefined])
 }, 45_000)
 
 test("an undecided discard leaves the checkout unchanged", async () => {

@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test"
+import { REDACTED_THINKING } from "@agent-duel/arena-service/reasoning"
 import { activity, checkFacts, showedOutput } from "@/arena/comparison-activity"
 
 const history = [
@@ -602,6 +603,14 @@ describe("Arena comparison showedOutput", () => {
     expect(showedOutput(history, "msg_200")).toBe(false)
     expect(showedOutput(answered([text("Done.")]), "msg_200")).toBe(true)
     expect(showedOutput(answered([{ type: "reasoning", text: "Thinking it over" }]), "msg_200")).toBe(true)
+    // The marker stands for thinking nobody saw. A stream can open with it before the model answers.
+    const marker = { type: "reasoning", text: REDACTED_THINKING }
+    expect(showedOutput(answered([marker]), "msg_200")).toBe(false)
+    expect(showedOutput(answered([{ ...marker, text: `${REDACTED_THINKING}\n${REDACTED_THINKING}` }]), "msg_200")).toBe(
+      false,
+    )
+    expect(showedOutput(answered([marker, text("Done.")]), "msg_200")).toBe(true)
+    expect(showedOutput(answered([marker, { type: "tool", tool: "read", state: {} }]), "msg_200")).toBe(true)
     expect(showedOutput(answered([{ type: "tool", tool: "read", state: { status: "error" } }]), "msg_200")).toBe(true)
   })
 })
