@@ -1161,7 +1161,11 @@ const promptLayer: Layer.Layer<
             yield* jobs.cancel(sessionID)
             if (options?.shells) {
               const ref = yield* directory.ref()
-              yield* directory.provide(ref, cancelSessionShells(sessionID))
+              // Recovery at startup cancels from a fiber that carries no services of its own.
+              yield* directory.provide(
+                ref,
+                cancelSessionShells(sessionID).pipe(Effect.provideService(Job.Service, jobs)),
+              )
             }
           }),
         ),

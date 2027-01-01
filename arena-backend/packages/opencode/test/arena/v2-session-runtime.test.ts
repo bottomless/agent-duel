@@ -29,19 +29,23 @@ import { AbsolutePath } from "@opencode/core/schema"
 import { Provider } from "@opencode/core/provider"
 import { Agent } from "@opencode/core/agent"
 import { LocationServiceMap } from "@opencode/core/location-service-map"
+import { Shell } from "@opencode/core/shell"
 import { LayerNode } from "@opencode/util/effect/layer-node"
 import { Model } from "@opencode/schema/model"
+import { Shell as ShellSchema } from "@opencode/schema/shell"
 import * as Prompt from "@opencode/schema/prompt"
 import { Session } from "@opencode/schema/session"
 import { SessionMessage } from "@opencode/schema/session-message"
 import { SessionEvent } from "@opencode/schema/session-event"
 import type { Tool } from "@opencode/schema/tool"
 import {
+  Directory as ArenaDirectory,
   MessageID as ArenaMessageID,
   MoveSessionService,
   Session as ArenaSession,
   SessionPrompt as ArenaPrompt,
   SessionStatus as ArenaStatus,
+  directoryNode,
   locationServiceMapNode,
   promptNode,
   sessionNode,
@@ -2342,6 +2346,47 @@ describe("interrupted battle Resume notice", () => {
       expect(yield* sessions.messages({ sessionID: session.id })).toEqual([])
     }),
   )
+})
+
+// Recovery at startup runs outside any request, so nothing it calls may count on the caller's services.
+test("ends a session's shells when the caller brings no services of its own", async () => {
+  const location = Location.Ref.make({ directory: AbsolutePath.make("/arena-cancel-test") })
+  const removed: string[] = []
+  const shells = (sessionIDs: string[]) =>
+    Shell.Service.of({
+      list: () =>
+        Effect.succeed(
+          sessionIDs.map((sessionID) => ({ id: ShellSchema.ID.make(`sh_${sessionID}`), metadata: { sessionID } })),
+        ),
+      remove: (id: ShellSchema.ID) => Effect.sync(() => void removed.push(id)),
+    } as unknown as Shell.Interface)
+  await Effect.runPromise(
+    Effect.gen(function* () {
+      const context = yield* Layer.build(
+        AppNodeBuilder.build(LayerNode.group([CoreSession.node, promptNode]), [
+          Project.node.replace(globalProjectNode),
+          LocationServiceMap.node.replace(promptLocationNode),
+          locationServiceMapNode.replace(promptLocationNode),
+          SessionExecution.node.replace(SessionExecution.noopLayer),
+          directoryNode.replace(
+            Layer.succeed(ArenaDirectory, {
+              ref: () => Effect.succeed(location),
+              // As the real one does, this hides from the types what the effect still needs.
+              provide: <A, E, R>(_ref: Location.Ref, effect: Effect.Effect<A, E, R>) =>
+                effect.pipe(Effect.provideService(Shell.Service, shells(["ses_side", "ses_other"]))) as Effect.Effect<
+                  A,
+                  E
+                >,
+            }),
+          ),
+          offlineModels,
+        ]),
+      )
+      const prompt = yield* ArenaPrompt.pipe(Effect.provide(context))
+      yield* prompt.cancel(Session.ID.make("ses_side"), { shells: true })
+    }).pipe(Effect.scoped),
+  )
+  expect(removed).toEqual(["sh_ses_side"])
 })
 
 describe("shell stop notice on Resume", () => {

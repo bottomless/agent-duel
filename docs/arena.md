@@ -2669,11 +2669,16 @@ before resolution aborts the battle at once (`abortUnresolved` in `arena/service
 sides are cancelled and settled, so no pane keeps reading as working, its worktrees go, and the chat
 is ready again. A turn startup finds in `creation_failed`, because the previous process stopped
 while ending it, is ended the same way rather than parked for Keep or Discard, which would name the
-pair. `interrupted_recovery` is where a turn lands when the daemon dies mid-battle. Quitting the
-desktop stops its daemon, so a quit while an agent or a side is working, or a decided battle is still
-being applied, asks first; Keep running leaves the daemon to finish, and the next launch takes it
-over (`quit-lifecycle.ts` in desktop). An apply cut off in `canonicalizing` is not resumed at
-startup: it waits in `canonicalization_failed` for the user's retry.
+pair. So is one it stopped in before both sides' files were in place (`battleNeverSetUp`), whatever
+state the turn has reached since: an unfilled worktree saves as a result with every missing file
+deleted, and choosing it once removed those files from the project. `worktrees_ready` marks the
+point where both sides are filled. Never offer or apply a result from before it. The app shows
+**Retry**, which sends the same prompt again. `interrupted_recovery` is where a turn lands when the
+daemon dies mid-battle. Quitting the desktop stops its daemon, so a quit while an agent or a side is
+working, or a decided battle is still being applied, asks first; Keep running leaves the daemon to
+finish, and the next launch takes it over (`quit-lifecycle.ts` in desktop). An apply cut off in
+`canonicalizing` is not resumed at startup: it waits in `canonicalization_failed` for the user's
+retry.
 
 A full disk does not end a battle (`arena/disk-space.ts`). Saving a side that meets one waits and
 tries again every 15 seconds (`finalizeWhenDiskAllows`): the contestant's work is still in its
@@ -2727,8 +2732,9 @@ automatically at startup: it spends on both contestants before the voter returns
 be intended to stop the work. Two cases still recover as a
 stopped battle (`canReopenInterruptedBattle`): one the voter was already stopping, and one with a side
 whose environment never finished copying (`environmentReadyAt`), since a resumed contestant would
-work without those files. Engines before this parked every interrupted battle as stopped; startup
-reopens those once (`reopenParkedInterruptedTurn`).
+work without those ignored files. Its tracked and uncommitted files are complete, so a side can
+still be chosen. Engines before this parked every interrupted battle as stopped; startup reopens
+those once (`reopenParkedInterruptedTurn`).
 
 Core gives each shell its own process group, so a shell survives an engine that dies without
 teardown. It would keep writing into the worktree, and a resumed contestant that runs the command

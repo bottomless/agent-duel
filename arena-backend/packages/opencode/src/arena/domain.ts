@@ -79,6 +79,12 @@ export type AbortedResolution = {
   readonly revealed?: false
 }
 
+/** The states a battle nobody decided can be ended from. The waiting ones only for `battleNeverSetUp`. */
+export type AbortableState = Extract<
+  BattleState,
+  "creation_failed" | "finalization_failed" | "interrupted_recovery" | "awaiting_vote" | "awaiting_stop_resolution"
+>
+
 export type Resolution = VoteResolution | StoppedResolution | EarlyResolution | AbortedResolution
 
 const transitions: Readonly<Record<BattleState, ReadonlyArray<BattleState>>> = {
@@ -449,6 +455,19 @@ export function canResumeBattle(
     interrupted.length > 0 &&
     interrupted.every((run) => run.finalizedAt !== undefined && run.worktreeRemovedAt === undefined)
   )
+}
+
+/**
+ * Did the engine stop before both contestants' files were in place?
+ *
+ * A worktree is checked out with no files, then filled. Until both are, a side's saved result can
+ * read as every file deleted, so it must never be offered or applied. `worktrees_ready` is stamped
+ * only once both are filled. A turn without the `creating` stamp says nothing either way.
+ */
+export function battleNeverSetUp(turn: {
+  readonly transitionTimestamps?: Partial<Record<BattleState, Date>>
+}): boolean {
+  return turn.transitionTimestamps?.creating !== undefined && turn.transitionTimestamps.worktrees_ready === undefined
 }
 
 /**
