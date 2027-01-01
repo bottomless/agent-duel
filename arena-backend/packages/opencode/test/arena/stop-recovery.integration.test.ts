@@ -1,7 +1,7 @@
 import { $ } from "bun"
 import { afterEach, describe, expect, spyOn, test } from "bun:test"
 import { Deferred, Effect, Exit, Fiber, Layer, Logger } from "effect"
-import { mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises"
+import { appendFile, mkdir, mkdtemp, readdir, readFile, realpath, rm, writeFile } from "node:fs/promises"
 import { existsSync } from "node:fs"
 import os from "node:os"
 import path from "node:path"
@@ -13,9 +13,10 @@ import { Plugin } from "@opencode/core/plugin"
 import { Skill } from "@opencode/core/skill"
 import { Model } from "@opencode/schema/model"
 import { Provider } from "@opencode/schema/provider"
+import { refRoot } from "@/arena/git"
 import { connectLocalStore } from "@/arena/local-store"
 import type { Store } from "@/arena/mongo"
-import type { RunDocument } from "@/arena/records"
+import type { RunDocument, TurnDocument } from "@/arena/records"
 import type { SnapshotInputs } from "@/arena/research-snapshot/inputs"
 import { registry, setSnapshotInputsForTest, setStoreForTest } from "@/arena/runtime"
 import { ArenaService } from "@/arena/service"
@@ -438,6 +439,11 @@ function createFixtureLayer(root: string, canonicalID: SessionID, secondSideBeha
               await mkdir(path.dirname(hostDir), { recursive: true })
               await rm(hostDir, { recursive: true, force: true }).catch(() => undefined)
               await $`git init --bare -q ${hostDir}`.quiet()
+              // The real host is a copy of the checkout's, so it has the uncommitted work's snapshot too.
+              await writeFile(
+                path.join(hostDir, "objects", "info", "alternates"),
+                `${path.join(root, ".git", "objects").replaceAll("\\", "/")}\n`,
+              )
               return {
                 name,
                 branch: input.branch ?? `arena/${name}`,
@@ -449,9 +455,10 @@ function createFixtureLayer(root: string, canonicalID: SessionID, secondSideBeha
             Effect.promise(async () => {
               const host = info.host ?? root
               await rm(info.directory, { recursive: true, force: true }).catch(() => undefined)
+              // No files yet, as in the real one: the sync that follows writes them.
               if (info.host) {
                 await $`git --git-dir=${host} fetch -q ${root} ${ref}`.quiet()
-                await $`git --git-dir=${host} worktree add --force --detach ${info.directory} FETCH_HEAD`.quiet()
+                await $`git --git-dir=${host} worktree add --force --detach --no-checkout ${info.directory} FETCH_HEAD`.quiet()
               } else {
                 await $`git worktree add --force --detach ${info.directory} ${ref}`.cwd(root).quiet()
               }
@@ -2405,4 +2412,282 @@ describe("Arena stop recovery, watchdog, and finalization timings", () => {
       await cleanup()
     }
   }, 30_000)
+})
+
+/** Every file of the project and what Git says about each, as the developer would find them. */
+async function projectState(repo: string) {
+  const entries = await readdir(repo, { recursive: true, withFileTypes: true })
+  const files = entries
+    .filter((entry) => entry.isFile())
+    .map((entry) => path.relative(repo, path.join(entry.parentPath, entry.name)).replaceAll("\\", "/"))
+    .filter((file) => !/^\.(git|agent-duel)\//.test(file))
+    .toSorted()
+  return {
+    files: await Promise.all(files.map(async (file) => [file, await readFile(path.join(repo, file), "utf8")])),
+    status: await $`git status --porcelain=v1 -uall`.cwd(repo).text(),
+  }
+}
+
+describe("Arena restart while a battle is being set up", () => {
+  type Stage = "no side saved" | "both sides unfinished" | "one side unfinished" | "copying the environment"
+
+  /** Starts a battle in a project with uncommitted work, and ends its engine while setup is at `stage`. */
+  async function interruptedSetup(stage: Stage) {
+    const { repo, dataDir, cleanup } = await createRepo()
+    await mkdir(path.join(repo, "src"))
+    await writeFile(path.join(repo, "src", "app.ts"), "export const app = 1\n")
+    await writeFile(path.join(repo, ".gitignore"), ".agent-duel/\ncache/\n")
+    await $`git add -A && git commit -q -m "project"`.cwd(repo).quiet()
+    await mkdir(path.join(repo, "cache"))
+    await writeFile(path.join(repo, "cache", "data.bin"), "ignored\n")
+    await appendFile(path.join(repo, "README.md"), "an uncommitted line\n")
+    await writeFile(path.join(repo, "notes.txt"), "never added to Git\n")
+    const before = await projectState(repo)
+
+    let store = await connectLocalStore({ directory: dataDir })
+    const router = installOpenRouterStub()
+    process.env.OPENCODE_ARENA = "1"
+    setStoreForTest(store)
+    const canonicalID = nextSessionID()
+    const first = createFixtureLayer(repo, canonicalID, "stuck")
+    if (stage === "no side saved") store.saveRun = () => new Promise(() => {})
+    const held = new Set<string>()
+    const ready = new Set<string>()
+    const seen: string[] = []
+    first.holdGit((cwd, args) => {
+      if (!cwd.includes(`${path.sep}worktrees${path.sep}`)) return false
+      if (stage === "copying the environment") {
+        // Both sides have their files by now; the check after the copy is what waits.
+        if (ready.size < 2 || !args.includes("write-tree")) return false
+        held.add(cwd)
+        return true
+      }
+      if (!args.includes("reset") || !args.includes("--hard")) return false
+      if (!seen.includes(cwd)) seen.push(cwd)
+      if (stage === "one side unfinished" && seen[0] === cwd) return false
+      held.add(cwd)
+      return true
+    })
+    const updateRun = store.updateRun.bind(store)
+    store.updateRun = async (id, patch) => {
+      const updated = await updateRun(id, patch)
+      if (patch.readyAt) ready.add(id)
+      return updated
+    }
+
+    const { chatID, turnID } = await Effect.runPromise(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const arena = yield* ArenaService.Service
+          const resolved = yield* arena.session(canonicalID)
+          const started = yield* arena.startTurn(resolved.chat.id, "Change the app.")
+          const id = started.turn!.id
+          yield* Effect.promise(async () => {
+            const deadline = Date.now() + 20_000
+            const reached = async () => {
+              const runs = await store.runsForTurn(id)
+              if (stage === "no side saved") return (await store.turn(id))?.state === "creating"
+              if (stage === "one side unfinished") return held.size === 1 && runs.some((run) => run.readyAt)
+              return held.size === 2 && runs.length === 2
+            }
+            while (!(await reached())) {
+              if (Date.now() > deadline) throw new Error(`Setup did not reach: ${stage}`)
+              await Bun.sleep(15)
+            }
+            // A killed engine removes nothing, so the worktrees stay as they are.
+            for (const run of await store.runsForTurn(id)) first.failWorktreeRemovesFor(run.worktree)
+          })
+          return { chatID: resolved.chat.id, turnID: id }
+        }),
+      ).pipe(Effect.provide(first.layer)),
+    )
+    await store.close()
+    store = await connectLocalStore({ directory: dataDir })
+
+    return {
+      repo,
+      before,
+      store,
+      chatID,
+      turnID,
+      /** Runs `use` in a new engine on the same project and store. */
+      async reopen<A>(use: (arena: ArenaService.Interface) => Effect.Effect<A, unknown>) {
+        setStoreForTest(store)
+        const second = createFixtureLayer(repo, canonicalID, "completes")
+        for (const run of await store.runsForTurn(turnID)) {
+          const id = SessionID.make(run.rootSessionID)
+          second.sessions.set(id, { info: makeSessionInfo(id, run.worktree, `Side ${run.side}`), messages: [] })
+        }
+        return Effect.runPromise(
+          Effect.scoped(
+            Effect.gen(function* () {
+              const arena = yield* ArenaService.Service
+              yield* arena.session(canonicalID)
+              return yield* use(arena)
+            }),
+          ).pipe(Effect.provide(second.layer)),
+        )
+      },
+      async [Symbol.asyncDispose]() {
+        router.restore()
+        await store.close()
+        await cleanup()
+      },
+    }
+  }
+
+  /** The turn once nothing in the engine is working on it any more. */
+  const settledTurn = (store: Store, turnID: string) =>
+    Effect.promise(async () => {
+      const parked: TurnDocument["state"][] = [
+        "awaiting_vote",
+        "awaiting_stop_resolution",
+        "application_failed",
+        "canonicalization_failed",
+        "complete",
+        "discarded",
+      ]
+      const deadline = Date.now() + 15_000
+      while (Date.now() < deadline) {
+        const turn = await store.turn(turnID)
+        const choosing = turn?.state.startsWith("awaiting_") && (turn.resolution || turn.pendingChoice?.verify)
+        if (turn && parked.includes(turn.state) && !choosing) return turn
+        await Bun.sleep(15)
+      }
+      throw new Error(`The turn did not settle: ${(await store.turn(turnID))?.state}`)
+    })
+
+  /** Presses everything that could apply a side, as a voter on this or an older window would. */
+  const tryToChoose = (arena: ArenaService.Interface, store: Store, turnID: string) =>
+    Effect.gen(function* () {
+      const turn = yield* settledTurn(store, turnID)
+      yield* Effect.exit(arena.resolveStop(turnID, "apply_a", turn.decisionRevision ?? 0))
+      return yield* settledTurn(store, turnID)
+    })
+
+  const neverStarted = { kind: "aborted", reason: "Arena battle failed before resolution", revealed: false }
+
+  test.each(["no side saved", "both sides unfinished", "one side unfinished"] as const)(
+    "ends the battle, keeps its prompt and leaves the project alone: %s",
+    async (stage) => {
+      await using interrupted = await interruptedSetup(stage)
+      const { repo, before, store, chatID, turnID } = interrupted
+      expect((await store.turn(turnID))?.state).toBe("creating")
+      await interrupted.reopen((arena) =>
+        Effect.gen(function* () {
+          const ended = yield* tryToChoose(arena, store, turnID)
+          expect(yield* Effect.promise(() => projectState(repo))).toEqual(before)
+          expect(ended.state).toBe("discarded")
+          expect(ended.resolution).toEqual(neverStarted)
+          expect(ended.userPrompt).toBe("Change the app.")
+          const snapshot = yield* arena.snapshot(chatID)
+          expect(snapshot.chat.status).toBe("ready")
+
+          // What Retry does: the same prompt, as a new battle.
+          const again = yield* arena.startTurn(chatID, ended.userPrompt)
+          yield* Effect.promise(() => waitForTurn(store, again.turn!.id, "awaiting_vote"))
+          expect(yield* Effect.promise(() => projectState(repo))).toEqual(before)
+        }),
+      )
+    },
+    60_000,
+  )
+
+  test("a side whose files were all there can still be chosen, and choosing it removes nothing", async () => {
+    await using interrupted = await interruptedSetup("copying the environment")
+    const { repo, before, store, turnID } = interrupted
+    expect((await store.turn(turnID))?.state).toBe("running")
+    await interrupted.reopen((arena) =>
+      Effect.gen(function* () {
+        expect((yield* settledTurn(store, turnID)).state).toBe("awaiting_stop_resolution")
+        const chosen = yield* tryToChoose(arena, store, turnID)
+        expect(chosen.appliedSide).toBe("a")
+        expect((yield* Effect.promise(() => projectState(repo))).files).toEqual(before.files)
+      }),
+    )
+  }, 60_000)
+
+  // What versions before this left behind: each half-built folder saved as that side's result, with
+  // the project's files missing from it.
+  test.each([
+    ["awaiting_stop_resolution", "undecided"],
+    ["awaiting_vote", "undecided"],
+    ["applying", "a side chosen"],
+    // This version stopped again after it ended the battle and before it cleaned up.
+    ["awaiting_stop_resolution", "already ended"],
+  ] as const)(
+    "a battle an older version left in %s, %s, applies neither half-built side",
+    async (state, decision) => {
+      await using interrupted = await interruptedSetup("both sides unfinished")
+      const { repo, before, store, chatID, turnID } = interrupted
+      const turn = (await store.turn(turnID))!
+      const emptyTree = (await $`git mktree < ${new Response("")}`.cwd(repo).text()).trim()
+      const at = new Date()
+      for (const run of await store.runsForTurn(turnID)) {
+        const commit = (
+          await $`git commit-tree ${emptyTree} -p ${turn.frozenBaseSHA} -m ${`side ${run.side}`}`.cwd(repo).text()
+        ).trim()
+        const permanentRef = `${refRoot(turn)}/${run.side}`
+        await $`git update-ref ${permanentRef} ${commit}`.cwd(repo).quiet()
+        await store.updateRun(run._id, {
+          runState: "interrupted",
+          selectable: false,
+          applicability: "applicable",
+          rawHead: turn.baseSnapshot!.canonicalHead,
+          finalCommit: commit,
+          finalTree: emptyTree,
+          finalIndexTree: emptyTree,
+          wrapperCreated: true,
+          changesFrom: turn.frozenBaseSHA,
+          baseIsAncestor: true,
+          refChanges: [],
+          permanentRef,
+          completedAt: at,
+          finalizedAt: at,
+        })
+      }
+      await store.transitionTurn(turnID, "interrupted_recovery")
+      await store.transitionTurn(turnID, "awaiting_stop_resolution")
+      if (state === "awaiting_vote") await store.transitionTurn(turnID, "awaiting_vote")
+      if (state === "applying") {
+        await store.recordResolution({
+          turnID,
+          resolution: { kind: "stopped", resolution: "apply_a", appliedSide: "a" },
+          appliedSide: "a",
+          models: { a: "Model A", b: "Model B" },
+          expectedState: "awaiting_stop_resolution",
+          at,
+        })
+        await store.transitionTurn(turnID, "applying")
+      }
+      if (decision === "already ended") {
+        await store.recordAbort({
+          turnID,
+          expectedState: "awaiting_stop_resolution",
+          reason: neverStarted.reason,
+          at,
+        })
+      }
+
+      await interrupted.reopen((arena) =>
+        Effect.gen(function* () {
+          const ended = yield* tryToChoose(arena, store, turnID)
+          expect(yield* Effect.promise(() => projectState(repo))).toEqual(before)
+          if (state === "applying") {
+            // The choice is on record, so the battle waits where the app offers to discard the result.
+            expect(ended.state).toBe("application_failed")
+            expect(ended.gitApplication?.state).toBe("blocked")
+            yield* arena.retryResolution(turnID, "discard_winner")
+            yield* Effect.promise(() => waitForTurn(store, turnID, "discarded"))
+          } else {
+            expect(ended.state).toBe("discarded")
+            expect(ended.resolution).toEqual(neverStarted)
+          }
+          expect(yield* Effect.promise(() => projectState(repo))).toEqual(before)
+          expect((yield* arena.snapshot(chatID)).chat.status).toBe("ready")
+        }),
+      )
+    },
+    60_000,
+  )
 })

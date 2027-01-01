@@ -138,6 +138,7 @@ import { ArenaAttachments } from "./attachments"
 import { forkSessionInto, type ArenaFork } from "./fork"
 import {
   acceptedFailedSide,
+  battleNeverSetUp,
   canAcceptFailed,
   canDiscardBattle,
   canReopenInterruptedBattle,
@@ -165,6 +166,7 @@ import {
   voteDiscardedReason,
   voteResolution,
   runFailure,
+  type AbortableState,
   type BattleState,
   type RetryAction,
   type RunFailure,
@@ -11988,11 +11990,11 @@ export const layer: Layer.Layer<
     const abortUnresolved = Effect.fn("Arena.abortUnresolved")(function* (
       store: Store,
       turn: TurnDocument,
-      expectedState: "creation_failed" | "finalization_failed" | "interrupted_recovery",
+      expectedState: AbortableState,
       chat: ChatDocument,
       reason: string,
     ) {
-      const reveal = expectedState !== "creation_failed"
+      const reveal = expectedState !== "creation_failed" && !battleNeverSetUp(turn)
       const resolved = reveal ? yield* promise(() => resolvedPlacement(turn, "aborted")) : undefined
       // A Retry from another window can bring back a battle whose discard the control plane holds.
       if (resolved?.decision === "discard") {
@@ -12384,6 +12386,49 @@ export const layer: Layer.Layer<
           ),
         )
       }).pipe(Effect.uninterruptible)
+
+    /**
+     * End a battle the previous process left before both contestants' files were in place, as a setup
+     * that failed: its sides hold part of the project or none of it, and choosing one applied the
+     * rest as deletions. Engines before this parked such a battle for a choice, so a turn can also
+     * arrive here from a later state. True when it was ended here.
+     */
+    const endBattleNeverSetUp = Effect.fn("Arena.endBattleNeverSetUp")(function* (
+      store: Store,
+      turn: TurnDocument,
+      chat: ChatDocument,
+    ) {
+      if (!battleNeverSetUp(turn) || (turn.resolution && turn.resolution.kind !== "aborted")) return false
+      if (recoveringSaves.has(turn._id)) return true
+      let state: AbortableState
+      switch (turn.state) {
+        case "creating":
+          state = "creation_failed"
+          break
+        // A Retry of a battle an earlier engine parked.
+        case "running":
+        case "finalizing":
+        case "stopping":
+          state = "interrupted_recovery"
+          break
+        case "interrupted_recovery":
+        case "finalization_failed":
+        case "awaiting_vote":
+        case "awaiting_stop_resolution":
+          state = turn.state
+          break
+        default:
+          return false
+      }
+      const claimed =
+        state === turn.state ? turn : (yield* promise(() => store.claimTransition(turn._id, turn.state, state))).turn
+      const reason = setupFailureReason(turn.failureReason)
+      // Recorded before any call is let through, so no window can still choose a side. The rest goes in
+      // the background: removing the worktrees can take a while, and recovery gates every call.
+      yield* promise(() => store.recordAbort({ turnID: turn._id, expectedState: state, reason, at: new Date() }))
+      yield* recoverSavesInBackground(claimed, abortUnresolved(store, claimed, state, chat, reason))
+      return true
+    })
 
     const verifyRecoveredBallot = (store: Store, turn: TurnDocument): Effect.Effect<void> =>
       resumePendingChoice(store, turn._id, turn.chatID).pipe(
@@ -12986,6 +13031,7 @@ export const layer: Layer.Layer<
               )
               return
             }
+            if (yield* endBattleNeverSetUp(store, turn, currentChat)) return
             if (
               turn.state === "creating" ||
               turn.state === "worktrees_ready" ||
@@ -14139,14 +14185,20 @@ export const layer: Layer.Layer<
         Effect.forkIn(scope),
       )
       const winner = runs.find((run) => run.side === side)
-      if (!hasCurrentResult(winner) || !winner.finalIndexTree || winner.applicability === "blocked") {
+      // A choice an earlier engine accepted for a battle that was never set up, and has not applied.
+      const neverSetUp =
+        battleNeverSetUp(turn) &&
+        turn.gitApplication?.state !== "applied" &&
+        turn.gitApplication?.state !== "conflicted"
+      if (neverSetUp || !hasCurrentResult(winner) || !winner.finalIndexTree || winner.applicability === "blocked") {
         yield* promise(() => store.transitionTurn(turn._id, "applying"))
         yield* promise(() =>
           store.updateTurn(turn._id, {
             gitApplication: {
               state: "blocked",
-              reason:
-                winner?.applicability === "blocked"
+              reason: neverSetUp
+                ? "Agent Duel closed before this battle's files were ready, so its result cannot be applied"
+                : winner?.applicability === "blocked"
                   ? "The selected contestant's environment setup failed, so its result cannot be applied"
                   : winner?.applicability === "unknown"
                     ? "The selected contestant's latest changes could not be saved, so its result cannot be applied"
