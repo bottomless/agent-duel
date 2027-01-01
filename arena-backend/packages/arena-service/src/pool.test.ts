@@ -2,6 +2,7 @@ import { describe, expect, spyOn, test } from "bun:test"
 import type { ArenaDb } from "./collection"
 import {
   DEFAULT_MODEL_OUTPUT_LIMIT,
+  MAX_MODEL_OUTPUT_LIMIT,
   modelLimits,
   sampleOne,
   samplePair,
@@ -10,6 +11,7 @@ import {
   type ModelPool,
   type ModelProfile,
 } from "./pool"
+import { endpointOutputReader } from "./endpoint-output"
 import { createArenaService } from "./service"
 import { mediumModel } from "./default-pool"
 
@@ -88,7 +90,7 @@ describe("Arena model pool", () => {
     }
   })
 
-  test("a catalog output limit below the default cannot lower a new assignment's cap", async () => {
+  test("a catalog output limit below the default leaves a new assignment's cap to its endpoints", async () => {
     const warnings: unknown[][] = []
     const warn = spyOn(console, "warn").mockImplementation((...args: unknown[]) => void warnings.push(args))
     const saved: { assignments: { model: ModelProfile }[] }[] = []
@@ -129,8 +131,24 @@ describe("Arena model pool", () => {
     }
     const models = new Map(saved[0]!.assignments.map(({ model }) => [model.canonicalSlug, model]))
     const low = models.get(pool[0].canonicalSlug)!
-    expect(low.maxCompletionTokens).toBeUndefined()
-    expect(modelLimits(low).output).toBe(DEFAULT_MODEL_OUTPUT_LIMIT)
+    expect(low.maxCompletionTokens).toBe(MAX_MODEL_OUTPUT_LIMIT)
+    const requested = (response: () => Response) =>
+      endpointOutputReader(async () => response(), () => new Date(0))(low, modelLimits(low).output, {})
+    const endpoint = (limit: number) => () =>
+      Response.json({
+        data: {
+          endpoints: [
+            {
+              tag: "host",
+              pricing: { prompt: "0", completion: "0" },
+              supported_parameters: ["max_tokens", "reasoning", "reasoning_effort"],
+              max_completion_tokens: limit,
+            },
+          ],
+        },
+      })
+    expect(await requested(endpoint(131_072))).toBe(131_072)
+    expect(await requested(endpoint(4_096))).toBe(DEFAULT_MODEL_OUTPUT_LIMIT)
     expect(models.get(pool[1].canonicalSlug)!.maxCompletionTokens).toBe(65_536)
     expect(warnings).toEqual([
       ["[arena-service] Ignoring a catalog output limit below the default", pool[0].canonicalSlug, 4_096],
