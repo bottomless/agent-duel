@@ -5521,6 +5521,18 @@ export const promoteWinnerState = Effect.fn("ArenaGit.promoteWinnerState")(funct
   // still follows the winner, so a file it tracks there shows as modified where the two differ.
   const occupied = yield* occupiedPaths(git, root, publicWorkingTree, planned)
   const worktreeTree = yield* editTree(git, root, planned, new Map(occupied.kept.map((path) => [path, undefined])))
+  // Git reads a file outside a sparse checkout's folders, marked as left off the disk, as unchanged. A
+  // deletion the winner left unstaged would be lost behind that mark, so it is staged. What the developer
+  // had staged at such a path stays, the index may be the only place that holds it.
+  const deleted = new Set(yield* changedPaths(git, root, publicWorkingTree, worktreeTree, "D"))
+  if (deleted.size > 0 && (yield* isSparseCheckout(git, root))) {
+    const flags = yield* run(git, root, "read_index_flags", ["ls-files", "-v", "-z"])
+    const staged = new Set(yield* changedPaths(git, root, currentHeadTree, publicIndexSide))
+    for (const entry of flags.text().split("\0")) {
+      const path = entry.slice(2)
+      if (entry.startsWith("S ") && deleted.has(path) && !staged.has(path)) indexEdits.set(path, undefined)
+    }
+  }
   const indexTree = yield* editTree(git, root, mergedIndex.tree, indexEdits)
 
   // Safety net: every developer edit must be reachable in the state about to be written. A
@@ -5841,11 +5853,26 @@ export function publicEditsAtRiskMessage(items: readonly PublicEditAtRisk[]): st
   )
 }
 
-/** Paths that differ between two trees, renames reported as delete plus add. */
-const changedPaths = Effect.fn("ArenaGit.changedPaths")(function* (git: Git.Interface, root: string, from: string, to: string) {
+const isSparseCheckout = Effect.fn("ArenaGit.isSparseCheckout")(function* (git: Git.Interface, root: string) {
+  const value = yield* git.run(["config", "--type=bool", "--get", "core.sparseCheckout"], { cwd: root })
+  return output(value) === "true"
+})
+
+/** Paths that differ between two trees, renames reported as delete plus add. `D` asks for the deleted ones only. */
+const changedPaths = Effect.fn("ArenaGit.changedPaths")(function* (
+  git: Git.Interface,
+  root: string,
+  from: string,
+  to: string,
+  only?: "D",
+) {
   if (from === to) return [] as string[]
-  const listing = yield* read(git, root, "list_changed_paths", ["diff-tree", "-r", "-z", "--no-renames", "--name-only", from, to])
-  return listing.split("\0").filter(Boolean)
+  const filter = only ? [`--diff-filter=${only}`] : []
+  // Not trimmed, a name can start with a space.
+  const listing = yield* run(git, root, "list_changed_paths", [
+    "diff-tree", "-r", "-z", "--no-renames", "--name-only", ...filter, from, to, "--",
+  ])
+  return listing.text().split("\0").filter(Boolean)
 })
 
 /** Every blob OID reachable from a tree, at any path. */
