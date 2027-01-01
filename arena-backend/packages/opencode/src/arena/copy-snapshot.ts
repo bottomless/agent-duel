@@ -136,6 +136,11 @@ export type IgnoredContentSnapshotInput = {
    */
   readonly allowHardlink?: boolean
   /**
+   * Exempt dependency roots (`node_modules`, `.venv`, etc.) from the plain-copy byte cap when
+   * seeding a user-owned Paseo worktree without hardlinks.
+   */
+  readonly exemptDependencyRootsFromLimit?: boolean
+  /**
    * Digest each copied directory (`treeDigest`) so a resync can keep a root no watch covered.
    * For where no filesystem watch runs; a watch names what was written and costs no walk.
    */
@@ -790,6 +795,10 @@ export async function createIgnoredContentSnapshot(input: IgnoredContentSnapshot
         ...copied(relativePath, "directory", 0, "hardlink", sourceIdentity),
         ...(sourceTree ? { sourceTree } : {}),
       })
+      continue
+    }
+    if (input.exemptDependencyRootsFromLimit && type === "directory" && isLinkableDependencyRoot(relativePath)) {
+      entries.push(copied(relativePath, "directory", 0, "copy", sourceIdentity))
       continue
     }
     // A plain copy is the one path where size costs something, so it is the one path that
@@ -2410,6 +2419,7 @@ export async function seedWorktreeIgnoredContent(input: {
     canonical: input.source,
     policy,
     allowHardlink: false,
+    exemptDependencyRootsFromLimit: true,
   })
   const seeded = await copyIgnoredSeed({ targetRoot: input.target, manifest })
   for (const entry of manifest.entries) {

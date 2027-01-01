@@ -541,11 +541,16 @@ describe("Arena ignored-content snapshot", () => {
     )
 
     // User-owned Paseo worktrees (`seedWorktreeIgnoredContent`) receive plain copies on non-CoW volumes,
-    // never sharing inodes with battle lanes.
+    // copy dependency roots larger than the battle plain-copy cap, and never share inodes with battle lanes.
     if (!canClone) {
+      await writeFile(
+        join(root, "paseo.json"),
+        JSON.stringify({ worktree: { arenaCopy: { ignoredFileMaxBytes: 8, ignoredTotalMaxBytes: 8 } } }),
+      )
       const userWt = join(await mkdtemp(join(tmpdir(), "arena-user-wt-")), "my-feature")
       await $`git clone -q ${root} ${userWt}`
       await seedWorktreeIgnoredContent({ source: root, target: userWt })
+      await rm(join(root, "paseo.json"), { force: true })
       const battleA = join(chat1, "generation-5-a")
       const battleB = join(chat1, "generation-5-b")
       await Promise.all([$`git clone -q ${root} ${battleA}`, $`git clone -q ${root} ${battleB}`])
@@ -557,6 +562,69 @@ describe("Arena ignored-content snapshot", () => {
         "export const v = 'user-rebuilt'\n",
       )
     }
+
+    // Switching a spare onto the opposite lane after a nested package edit refreshes that target lane
+    // from the checkout instead of serving stale files (`stale.ts` / `stale2.ts`).
+    await writeFile(join(root, "node_modules", "lodash", "lodash.js"), "export const v = 'before-edit'\n")
+    let staleManifest = await createIgnoredContentSnapshot({ canonical: root, clone: noCowClone, scan: true })
+    const oldSpare = join(sparesDir, "spare-old-1")
+    await $`git clone -q ${root} ${oldSpare}`
+    await copyIgnoredSeed({ targetRoot: oldSpare, manifest: staleManifest, clone: noCowClone })
+    const oldSpareRec = await recordIgnoredSeed({ targetRoot: oldSpare, manifest: staleManifest })
+
+    await writeFile(join(root, "node_modules", "lodash", "lodash.js"), "export const v = 'after-nested-user-edit'\n")
+    staleManifest = await createIgnoredContentSnapshot({ canonical: root, clone: noCowClone, scan: true })
+    const newSpare = join(sparesDir, "spare-new-2")
+    await $`git clone -q ${root} ${newSpare}`
+    await copyIgnoredSeed({ targetRoot: newSpare, manifest: staleManifest, clone: noCowClone })
+    const newSpareRec = await recordIgnoredSeed({ targetRoot: newSpare, manifest: staleManifest })
+
+    const adoptedA = join(chat1, "generation-6-a")
+    const adoptedB = join(chat1, "generation-6-b")
+    await rename(newSpare, adoptedA)
+    await rename(oldSpare, adoptedB)
+    const plan6A = await planIgnoredResync({
+      targetRoot: adoptedA,
+      manifest: staleManifest,
+      slotRoots: await listIgnoredRoots(adoptedA),
+      records: newSpareRec,
+      canonical: unseen,
+      slot: unseen,
+    })
+    const plan6B = await planIgnoredResync({
+      targetRoot: adoptedB,
+      manifest: staleManifest,
+      slotRoots: await listIgnoredRoots(adoptedB),
+      records: oldSpareRec,
+      canonical: unseen,
+      slot: unseen,
+    })
+    const res6A = await applyIgnoredResync({
+      targetRoot: adoptedA,
+      manifest: staleManifest,
+      plan: plan6A,
+      clone: noCowClone,
+    })
+    const res6B = await applyIgnoredResync({
+      targetRoot: adoptedB,
+      manifest: staleManifest,
+      plan: plan6B,
+      clone: noCowClone,
+    })
+    await matchCopiedContent({
+      manifest: staleManifest,
+      sides: [
+        { targetRoot: adoptedA, records: res6A.records, leftOut: [] },
+        { targetRoot: adoptedB, records: res6B.records, leftOut: [] },
+      ],
+      clone: noCowClone,
+    })
+    expect(await readFile(join(adoptedA, "node_modules", "lodash", "lodash.js"), "utf8")).toBe(
+      "export const v = 'after-nested-user-edit'\n",
+    )
+    expect(await readFile(join(adoptedB, "node_modules", "lodash", "lodash.js"), "utf8")).toBe(
+      "export const v = 'after-nested-user-edit'\n",
+    )
 
     // Evicting the checkout cleans up `.agent-duel/dependency-store`.
     expect(await exists(dependencyStorePath(root))).toBe(true)
