@@ -1,8 +1,9 @@
 import { $ } from "bun"
 import { afterEach, beforeEach, expect, test } from "bun:test"
-import { mkdtemp, rm, writeFile } from "fs/promises"
+import { createHash } from "crypto"
+import { lstat, mkdir, mkdtemp, readdir, readFile, rename, rm, symlink, utimes, writeFile } from "fs/promises"
 import { tmpdir } from "os"
-import { join } from "path"
+import { basename, dirname, join } from "path"
 import { Effect } from "effect"
 import { LayerNode } from "@opencode/util/effect/layer-node"
 import {
@@ -229,6 +230,77 @@ test("a batch imports every ref from each of its sources, all of them or none", 
     run(importResultRefs({ canonical, refs: [winner("refs/battles/batch/a-written"), winner(`${blocking}/x`)] })),
   ).rejects.toThrow(blocking)
   expect(await listed()).toBe(`${before}\n${taken}\n${blocking}`.split("\n").sort().join("\n"))
+})
+
+test("importing a result brings the contents Git LFS stored in the contestant's host", async () => {
+  const host = join(source, ".git")
+  const lfs = join(canonical, ".git/lfs")
+  const destinationRef = "refs/battles/lfs/a"
+  const expected = await revision(source, "HEAD")
+  const refs = [{ kind: "winner", sourceRepository: host, sourceRef: "HEAD", destinationRef, expected }] as const
+  const save = () => run(importResultRefs({ canonical, host, refs }))
+  /** Where Git LFS keeps a file with these contents, under their hash. */
+  const object = (content: string) => {
+    const oid = createHash("sha256").update(content).digest("hex")
+    return join("objects", oid.slice(0, 2), oid.slice(2, 4), oid)
+  }
+  const store = async (repo: string, content: string, held = content) => {
+    const file = join(repo, "lfs", object(content))
+    await mkdir(dirname(file), { recursive: true })
+    await writeFile(file, held)
+  }
+  const objects = async () => {
+    const entries = await readdir(join(lfs, "objects"), { recursive: true, withFileTypes: true })
+    return entries.filter((entry) => !entry.isDirectory()).map((entry) => entry.name)
+  }
+
+  // A project that doesn't use it gets no folder.
+  await save()
+  expect(await readdir(lfs).catch(() => undefined)).toBeUndefined()
+  await $`git update-ref -d ${destinationRef}`.cwd(canonical).quiet()
+
+  // Large enough for Bun to clone it, which keeps the time.
+  const winner = "winner".repeat(50_000)
+  await store(host, winner)
+  await utimes(join(host, "lfs", object(winner)), 1, 1)
+  await store(host, "in both")
+  await store(join(canonical, ".git"), "in both")
+  // Not what its name says, so the project would later get it in place of the right file.
+  await store(host, "right", "wrong")
+  if (process.platform !== "win32") {
+    await symlink("nowhere", join(host, "lfs", object(winner), "..", "f".repeat(64)))
+    await symlink("..", join(host, "lfs/objects/00"))
+    // The developer keeps this one in a shared folder.
+    await rename(join(lfs, object("in both")), join(lfs, "shared"))
+    await symlink(join(lfs, "shared"), join(lfs, object("in both")))
+  }
+  await writeFile(join(lfs, "tmp"), "in the way")
+  await expect(save()).rejects.toThrow("EEXIST")
+  // The side can be saved again: nothing says its result is here.
+  await expect(revision(canonical, destinationRef)).rejects.toThrow()
+  expect(await objects()).toEqual([basename(object("in both"))])
+
+  await rm(join(lfs, "tmp"))
+  await save()
+  expect(await revision(canonical, destinationRef)).toBe(expected)
+  expect(await readFile(join(lfs, object(winner)), "utf8")).toBe(winner)
+  // Git LFS removes a partial that looks over an hour old, also while it is being hashed.
+  expect((await lstat(join(lfs, object(winner)))).mtimeMs).toBeGreaterThan(Date.now() - 60_000)
+  expect((await objects()).sort()).toEqual([object(winner), object("in both")].map((file) => basename(file)).sort())
+  expect(await readdir(join(lfs, "tmp"))).toEqual([])
+  if (process.platform !== "win32") expect((await lstat(join(lfs, object("in both")))).isSymbolicLink()).toBe(true)
+
+  // Large enough that something can take its name while the copy is checked.
+  const large = "large".repeat(10_000_000)
+  await store(host, large)
+  const taken = join(lfs, object(large))
+  await mkdir(dirname(taken), { recursive: true })
+  const saving = save()
+  while (!(await readdir(join(lfs, "tmp"))).some((name) => name.startsWith(basename(taken)))) await Bun.sleep(1)
+  await writeFile(taken, "came first")
+  await saving
+  expect(await readFile(taken, "utf8")).toBe("came first")
+  expect(await readdir(join(lfs, "tmp"))).toEqual([])
 })
 
 // A project with files never committed: only the snapshot holds them, and the result's own history does

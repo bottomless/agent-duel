@@ -7,7 +7,9 @@ import {
   access,
   constants,
   copyFile,
+  link,
   lstat,
+  mkdir,
   mkdtemp,
   open,
   readdir,
@@ -27,12 +29,14 @@ import { pathToFileURL } from "node:url"
 import { basename, dirname, join, resolve, sep } from "path"
 import { Git } from "@/git"
 import { safeDirectory } from "@opencode/core/util/git-safe-directory"
+import { renameRetrying } from "@/util/rename-retry"
 import { FSUtil } from "@opencode/util/fs-util"
 import { ensureLocalStateExcluded } from "@/worktree/local-state-exclude"
 import { PRIVATE_REF_PREFIXES } from "@/worktree/layout"
 import { ArenaGitCorruption } from "./git-corruption"
 import { processDirectories } from "./process-directories"
 import { identicalNumberedCopies } from "./sync-conflict-copy"
+import { fileHash } from "./copy-snapshot"
 import { chatSlug } from "./domain"
 import type { TurnDocument } from "./records"
 import type { RefChange, RefOutcome } from "./ref-types"
@@ -1996,6 +2000,66 @@ export type ResultRefImport =
       readonly expected: string
     }
 
+const LFS_OBJECT = /^[0-9a-f]{2}[\\/][0-9a-f]{2}[\\/][0-9a-f]{64}$/
+
+/**
+ * Copy the contents a contestant stored with Git LFS into the project. They are kept beside Git's objects,
+ * where a fetch doesn't look, and no server has them yet. Without them Git LFS fails while the vote writes the
+ * winner's files, after Git has already removed the developer's own. All of them are copied, as a later push
+ * also needs those of the winner's older commits. An absolute `lfs.storage` is shared, so nothing is missing,
+ * unless it is set for one worktree only.
+ */
+const importLfsObjects = Effect.fn("ArenaGit.importLfsObjects")(function* (canonical: string, host: string) {
+  const attempt = <A>(work: (signal: AbortSignal) => Promise<A>) =>
+    Effect.tryPromise({ try: work, catch: (cause) => new OperationError("import_lfs_objects", String(cause)) })
+  const source = join(host, "lfs", "objects")
+  // Not a recursive `readdir`, which follows links here.
+  const listed = yield* attempt(() =>
+    Array.fromAsync(new Bun.Glob("??/??/*").scan({ cwd: source, onlyFiles: true, followSymlinks: false })).catch(
+      (cause) => {
+        if (isMissingPath(cause)) return []
+        throw cause
+      },
+    ),
+  )
+  const held = listed.filter((name) => LFS_OBJECT.test(name))
+  // A project without Git LFS ends here, before any Git call.
+  if (held.length === 0) return
+  const storage = join(yield* repositoryKey(canonical), "lfs")
+  yield* attempt(async (signal) => {
+    for (const name of held) {
+      // A discard interrupts the save.
+      signal.throwIfAborted()
+      const target = join(storage, "objects", name)
+      // Whatever is there stays, a link the developer made included.
+      if (await lstat(target).catch(() => undefined)) continue
+      // Git LFS's own folder and name for a file it is still writing, so it removes one that stays behind.
+      const partial = join(storage, "tmp", `${basename(name)}-${randomUUID()}`)
+      await mkdir(dirname(partial), { recursive: true })
+      try {
+        await copyFile(join(source, name), partial, constants.COPYFILE_FICLONE)
+        // A clone keeps the old time, and Git LFS removes files here that are over an hour old.
+        await utimes(partial, new Date(), new Date())
+        // An object's name is the hash of its contents, and Git LFS trusts it. A wrong one would later be
+        // written over the developer's file, so it stays with the side.
+        if ((await fileHash(partial, signal)) !== basename(name)) continue
+        await mkdir(dirname(target), { recursive: true })
+        // Unlike a rename, this never replaces what came here during the copy.
+        await link(partial, target).catch((cause: NodeJS.ErrnoException) => {
+          if (cause.code === "EEXIST") throw cause
+          // Not every disk has hard links.
+          return renameRetrying(partial, target)
+        })
+      } catch (cause) {
+        // The other side can store the same contents at this moment, under the same name.
+        if (!(await lstat(target).catch(() => undefined))) throw cause
+      } finally {
+        await rm(partial, { force: true }).catch(() => undefined)
+      }
+    }
+  })
+})
+
 /**
  * `importResultRef` and `importWinnerRef` for several refs at once, all or none: one fetch per
  * source path and one ref transaction.
@@ -2003,9 +2067,13 @@ export type ResultRefImport =
 export const importResultRefs = Effect.fn("ArenaGit.importResultRefs")(function* (input: {
   readonly canonical: string
   readonly refs: readonly ResultRefImport[]
+  /** Where the contestant's own repository is, if it has one. */
+  readonly host?: string
   /** The snapshot the side started from, where it holds files the project never committed. */
   readonly base?: string
 }) {
+  // First, so that a copy that fails leaves no ref in place.
+  if (input.host) yield* importLfsObjects(input.canonical, input.host)
   return yield* importPrivateRefs(
     input.canonical,
     input.refs.map((ref) =>

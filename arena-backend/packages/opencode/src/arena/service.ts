@@ -5601,6 +5601,8 @@ export const layer: Layer.Layer<
             yield* withGit(
               importResultRefs({
                 canonical: chat.repository.root,
+                // A reply or a Retry continues a side without `worktree.host`, and it is always at this path.
+                host: hostRepoPath(run.worktree.directory),
                 ...(turn.frozenBaseSHA !== frozenHead ? { base: turn.frozenBaseSHA } : {}),
                 refs: [
                   {

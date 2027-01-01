@@ -27,7 +27,7 @@ function sse(...chunks: object[]) {
   return new Response(`${lines.join("")}data: [DONE]\n`, { headers: { "content-type": "text/event-stream" } })
 }
 
-/** Both sides of a battle run the prompt's commands, one per step, then answer. */
+/** Both sides of a battle run the prompt's commands, one per step, then answer. `SIDE` becomes "a" or "b". */
 const battles: Record<string, readonly string[]> = {
   "Change several files.": [
     "echo changed > one.txt",
@@ -35,9 +35,12 @@ const battles: Record<string, readonly string[]> = {
     "echo changed > crlf.txt; rm unsaved.txt",
   ],
   "Change them again.": ["echo again > one.txt", "echo again > docs/two.txt"],
+  "Redraw the art.": ["echo first SIDE > edited.psd; git commit -qam first; echo new SIDE > added.psd"],
+  "Redraw it once more.": ["echo second SIDE > edited.psd"],
 }
 
-test("rewinding past two battles restores every file their winners changed", async () => {
+/** A chat on a new project with these files committed. */
+async function openProject(committed: Record<string, string>, gitConfig: Record<string, string> = {}) {
   const [{ Server }, { ArenaRuntime }, credentials] = await Promise.all([
     import("@/server/server"),
     import("@/arena/runtime"),
@@ -46,24 +49,16 @@ test("rewinding past two battles restores every file their winners changed", asy
   // The preload removes this folder, retrying while Windows still holds the store's files.
   const home = await realpath(await mkdtemp(path.join(path.dirname(process.env.XDG_DATA_HOME!), "rewind-")))
   const directory = path.join(home, "project")
-  const committed = {
-    "one.txt": "one\n",
-    "docs/two.txt": "two\n",
-    // Git holds this one with LF, as it does every text file under Git for Windows' default `core.autocrlf=true`.
-    "crlf.txt": "first\r\nsecond\r\n",
-  }
   await mkdir(path.join(directory, "docs"), { recursive: true })
   await $`git init -q -b main`.cwd(directory).quiet()
   await $`git config user.email test@example.com`.cwd(directory).quiet()
   await $`git config user.name test`.cwd(directory).quiet()
   // The assertions compare bytes, even where Git's own default is core.autocrlf=true.
   await $`git config core.autocrlf false`.cwd(directory).quiet()
-  await writeFile(path.join(directory, ".gitattributes"), "crlf.txt text eol=crlf\n")
+  for (const [name, value] of Object.entries(gitConfig)) await $`git config ${name} ${value}`.cwd(directory).quiet()
   for (const [file, text] of Object.entries(committed)) await writeFile(path.join(directory, file), text)
   await $`git add .`.cwd(directory).quiet()
   await $`git commit -qm initial`.cwd(directory).quiet()
-  const original = { ...committed, "unsaved.txt": "not committed\n" }
-  await writeFile(path.join(directory, "unsaved.txt"), original["unsaved.txt"])
 
   let draws = 0
   originalFetch = globalThis.fetch
@@ -95,11 +90,13 @@ test("rewinding past two battles restores every file their winners changed", asy
     const command = Object.entries(battles).find(([text]) => prompt.includes(text))?.[1][step]
     const id = crypto.randomUUID()
     if (!command) return sse({ id, choices: [{ index: 0, delta: { content: "Done." }, finish_reason: "stop" }] })
+    const side = request.headers.get("x-arena-assignment-id")!.slice(0, 1)
+    const args = { command: command.replaceAll("SIDE", side), description: "Change files" }
     const call = {
       index: 0,
       id: `call-${id}`,
       type: "function",
-      function: { name: "shell", arguments: JSON.stringify({ command, description: "Change files" }) },
+      function: { name: "shell", arguments: JSON.stringify(args) },
     }
     return sse(
       { id, choices: [{ index: 0, delta: { role: "assistant", tool_calls: [call] }, finish_reason: null }] },
@@ -148,29 +145,92 @@ test("rewinding past two battles restores every file their winners changed", asy
       await Bun.sleep(50)
     }
   }
-  const battle = async (prompt: string) => {
+  const battle = async (prompt: string, reply?: string) => {
     const started = (await send(`/arena/chats/${chat.chat.id}/turns`, { prompt, autoAccept: true })) as {
       turn: { id: string }
     }
     await reach(started.turn.id, "awaiting_vote")
-    await send(`/arena/turns/${started.turn.id}/vote`, { vote: "a" })
+    if (reply) {
+      const finished = async () => (await store.turn(started.turn.id))!.transitionTimestamps.awaiting_vote!.getTime()
+      const before = await finished()
+      await send(`/arena/turns/${started.turn.id}/reply`, { prompt: reply, target: "both" })
+      const deadline = Date.now() + 40_000
+      while ((await finished()) === before && Date.now() < deadline) await Bun.sleep(50)
+      await reach(started.turn.id, "awaiting_vote")
+    }
+    const revision = (await store.turn(started.turn.id))!.decisionRevision ?? 0
+    await send(`/arena/turns/${started.turn.id}/vote`, { vote: "a", context: { revision, early: false } })
     await reach(started.turn.id, "complete")
     return (await store.turn(started.turn.id))!.canonicalUserMessageID!
   }
   const read = (file: string) => readFile(path.join(directory, file), "utf8").catch(() => undefined)
+  const rewind = (messageID: string) => send(`/api/session/${session.data.id}/revert/stage`, { messageID })
+  return { directory, battle, read, rewind }
+}
 
-  const [several, again] = Object.keys(battles)
-  const first = await battle(several!)
-  const second = await battle(again!)
+test("rewinding past two battles restores every file their winners changed", async () => {
+  const committed = {
+    ".gitattributes": "crlf.txt text eol=crlf\n",
+    "one.txt": "one\n",
+    "docs/two.txt": "two\n",
+    // Git holds this one with LF, as it does every text file under Git for Windows' default `core.autocrlf=true`.
+    "crlf.txt": "first\r\nsecond\r\n",
+  }
+  const { directory, battle, read, rewind } = await openProject(committed)
+  const original = { ...committed, "unsaved.txt": "not committed\n" }
+  await writeFile(path.join(directory, "unsaved.txt"), original["unsaved.txt"])
+
+  const first = await battle("Change several files.")
+  const second = await battle("Change them again.")
   expect(await read("one.txt")).toBe("again\n")
   expect(await read("added/file.txt")).toBe("new\n")
 
   // Back to the second prompt first: only that battle's changes go.
-  await send(`/api/session/${session.data.id}/revert/stage`, { messageID: second })
+  await rewind(second)
   expect(await read("one.txt")).toBe("changed\n")
   expect(await read("docs/two.txt")).toBe("changed\n")
 
-  await send(`/api/session/${session.data.id}/revert/stage`, { messageID: first })
+  await rewind(first)
   for (const [file, text] of Object.entries(original)) expect(await read(file)).toBe(text)
   expect(await read("added/file.txt")).toBeUndefined()
+}, 120_000)
+
+/**
+ * What Git LFS does, for machines without it. `clean` stores the file in the repository it runs in and gives Git
+ * a pointer, `smudge` turns a pointer back into the file and fails when that repository doesn't hold it.
+ */
+const STAND_IN = `
+import { execFileSync } from "node:child_process"
+import { createHash } from "node:crypto"
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs"
+import path from "node:path"
+const repository = path.resolve(execFileSync("git", ["rev-parse", "--git-common-dir"], { encoding: "utf8" }).trim())
+const stored = (oid) => path.join(repository, "lfs/objects", oid.slice(0, 2), oid.slice(2, 4), oid)
+const input = readFileSync(0)
+if (process.argv[2] === "clean") {
+  const oid = createHash("sha256").update(input).digest("hex")
+  mkdirSync(path.dirname(stored(oid)), { recursive: true })
+  writeFileSync(stored(oid), input)
+  console.log("version https://git-lfs.github.com/spec/v1\\noid sha256:" + oid + "\\nsize " + input.length)
+} else process.stdout.write(readFileSync(stored(/sha256:([0-9a-f]{64})/.exec(input.toString())[1])))
+`
+
+test("a vote brings the winner's Git LFS files", async () => {
+  const folder = await mkdtemp(path.join(path.dirname(process.env.XDG_DATA_HOME!), "stand-in-"))
+  const script = path.join(folder, "stand-in.mjs")
+  await writeFile(script, STAND_IN)
+  const filter = (name: string) => `"${process.execPath}" "${script}" ${name}`.replaceAll("\\", "/")
+  const { directory, battle, read } = await openProject(
+    { ".gitattributes": "*.psd filter=stand-in -text\n", "edited.psd": "old\n" },
+    {
+      "filter.stand-in.clean": filter("clean"),
+      "filter.stand-in.smudge": filter("smudge"),
+      "filter.stand-in.required": "true",
+    },
+  )
+  await battle("Redraw the art.", "Redraw it once more.")
+  expect(await read("edited.psd")).toBe("second a\n")
+  expect(await read("added.psd")).toBe("new a\n")
+  // A push also sends what the file held in the winner's first commit.
+  expect(await $`git cat-file --filters HEAD:edited.psd`.cwd(directory).quiet().text()).toBe("first a\n")
 }, 120_000)
