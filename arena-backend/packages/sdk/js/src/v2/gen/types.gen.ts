@@ -7625,6 +7625,7 @@ export type ArenaActivityResponses = {
       startedAt?: string
       completedAt?: string
       needsInput: boolean
+      inputRequestIDs: Array<string>
       diff?: {
         files: number
         additions: number

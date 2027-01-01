@@ -108,11 +108,35 @@ function notificationEligible(state: ArenaActivity["state"]): boolean {
   );
 }
 
+function inputRequestKey(run: ArenaActivity["runs"][number], requestID: string): string {
+  return `${run.id}:needs_input:${requestID}`;
+}
+
+/**
+ * The runs that stopped to wait for the user since the last read. Requests that open together, or
+ * while an announced one is still open, are answered in the same visit, so they count as one stop.
+ */
+function newlyWaitingRuns(
+  previous: ArenaActivity,
+  current: ArenaActivity,
+  sent: ReadonlySet<string>,
+): ArenaActivity["runs"] {
+  return current.runs.filter((run) => {
+    const alreadyOpen = previous.runs.find((old) => old.id === run.id)?.inputRequestIDs ?? [];
+    const announced = run.inputRequestIDs.some(
+      (id) => alreadyOpen.includes(id) || sent.has(inputRequestKey(run, id)),
+    );
+    return run.inputRequestIDs.length > 0 && !announced;
+  });
+}
+
 function completionDetail(activity: ArenaActivity, run: ArenaActivity["runs"][number]): string {
   const pending = activity.runs.find((other) => other.runState === "pending");
-  const detail = pending
-    ? `Agent ${pending.side.toUpperCase()} is still working.`
-    : "Open the battle for details.";
+  let detail = "Open the battle for details.";
+  if (pending) {
+    const doing = pending.needsInput ? "needs your input" : "is still working";
+    detail = `Agent ${pending.side.toUpperCase()} ${doing}.`;
+  }
   const diff = run.diff;
   const counts = diff
     ? `${diff.files} ${diff.files === 1 ? "file" : "files"}, +${diff.additions}/−${diff.deletions}. `
@@ -159,6 +183,16 @@ export function completionNotifications(
         "agent_error",
         errors.length === 2 ? "Both agents failed" : `Agent ${errors[0].side.toUpperCase()} failed`,
         "Open the battle for details.",
+      ),
+    );
+  }
+  for (const run of newlyWaitingRuns(previous, current, sent)) {
+    notifications.push(
+      notification(
+        inputRequestKey(run, run.inputRequestIDs[0]),
+        "needs_input",
+        `Agent ${run.side.toUpperCase()} needs your input`,
+        "Open the battle to answer.",
       ),
     );
   }
@@ -375,6 +409,7 @@ export class ArenaActivityService {
         if (run.runState === "error") ledger.sent.add(`${run.id}:${run.startedAt}:error`);
         if (run.runState === "complete")
           ledger.sent.add(`${activity.turnID}:${run.id}:${run.startedAt}:finished`);
+        for (const id of run.inputRequestIDs) ledger.sent.add(inputRequestKey(run, id));
       }
       if (activity.runs.length === 2 && activity.runs.every((run) => run.runState !== "pending"))
         ledger.sent.add(`${cycle}:both`);
@@ -384,6 +419,7 @@ export class ArenaActivityService {
     for (const notification of notifications) ledger.sent.add(notification.id);
     for (const run of activity.runs) {
       if (run.runState === "error") ledger.sent.add(`${run.id}:${run.startedAt}:error`);
+      for (const id of run.inputRequestIDs) ledger.sent.add(inputRequestKey(run, id));
     }
     return notifications;
   }

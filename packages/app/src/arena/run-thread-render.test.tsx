@@ -61,6 +61,14 @@ vi.mock("@/components/message", () => ({
 vi.mock("@/components/question-form-card", () => ({
   QuestionFormCard: () => <div data-testid="pending-question">Choose a scope</div>,
 }));
+vi.mock("./waiting-card", () => ({
+  WaitingCard: ({ fadesThread, children }: { fadesThread: boolean; children: React.ReactNode }) => (
+    <div data-testid="waiting-card" data-fades-thread={fadesThread}>
+      {children}
+    </div>
+  ),
+  WaitingThread: ({ children }: { children: React.ReactNode }) => <div>{children}</div>,
+}));
 vi.mock("@/components/markdown/renderer", () => ({
   MarkdownRenderer: ({ text, subdued }: { text: string; subdued?: boolean }) => (
     <p data-subdued={subdued ? "true" : undefined}>{text}</p>
@@ -190,6 +198,26 @@ function questioningSubagentRun(): ArenaRun {
       "child-work": [
         { type: "tool", tool: "question", callID: "ask", state: { status: "running" } },
       ],
+    },
+  };
+}
+
+function twoQuestionsRun(): ArenaRun {
+  const calls = ["first", "second"];
+  return {
+    ...PENDING_REASONING_RUN,
+    questions: calls.map((callID) => ({
+      id: callID,
+      tool: { callID },
+      questions: [{ question: "Choose a scope", header: "Scope", options: [] }],
+    })),
+    parts: {
+      assistant: calls.map((callID) => ({
+        type: "tool",
+        tool: "question",
+        callID,
+        state: { status: "running" },
+      })),
     },
   };
 }
@@ -643,5 +671,15 @@ describe("ArenaRunThread", () => {
     expect(
       within(view.getByTestId("arena-subagent")).getByTestId("pending-question").textContent,
     ).toBe("Choose a scope");
+    expect(view.getByTestId("waiting-card").dataset.fadesThread).toBe("true");
+  });
+
+  it("fades the thread from the first of two open questions, so neither card fades", () => {
+    const run = twoQuestionsRun();
+    const view = render(<ArenaRunThread run={run} onQuestionResponse={vi.fn()} />);
+    expect(view.getAllByTestId("waiting-card").map((card) => card.dataset.fadesThread)).toEqual([
+      "true",
+      "false",
+    ]);
   });
 });

@@ -5,6 +5,7 @@ import { Text, View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
 import type { ArenaRun } from "@getpaseo/protocol/arena/rpc-schemas";
 import { Button } from "@/components/ui/button";
+import { WaitingCard } from "./waiting-card";
 
 type UnknownRecord = Record<string, unknown>;
 
@@ -54,10 +55,12 @@ function permissionTitle(permission: string): string {
 
 export function ArenaPermissionCard({
   permission,
+  fadesThread,
   responding,
   onRespond,
 }: {
   permission: ArenaPendingPermission;
+  fadesThread: boolean;
   responding: boolean;
   onRespond: (permission: ArenaPendingPermission, response: ArenaPermissionReply) => void;
 }) {
@@ -75,59 +78,56 @@ export function ArenaPermissionCard({
   const allowAlways = useCallback(() => respond("always"), [respond]);
 
   return (
-    <View style={styles.card} testID={`arena-permission-${permission.id}`}>
-      <Text style={styles.title}>{permissionTitle(permission.permission)}</Text>
-      <Text style={styles.description}>{t("arena.waitingPermission")}</Text>
-      {permission.patterns.map((pattern) => (
-        <Text key={pattern} style={styles.pattern} selectable>
-          {pattern}
-        </Text>
-      ))}
-      <View style={styles.actions}>
-        <Button
-          size="sm"
-          variant="outline"
-          disabled={responding}
-          loading={responding && submitted === "reject"}
-          onPress={deny}
-        >
-          {t("arena.deny")}
-        </Button>
-        <Button
-          size="sm"
-          variant="outline"
-          disabled={responding}
-          loading={responding && submitted === "once"}
-          onPress={allowOnce}
-        >
-          {t("arena.allowOnce")}
-        </Button>
-        <Button
-          size="sm"
-          disabled={responding}
-          loading={responding && submitted === "always"}
-          onPress={allowAlways}
-        >
-          {t("arena.alwaysAllow")}
-        </Button>
+    <WaitingCard fadesThread={fadesThread} testID={`arena-permission-${permission.id}`}>
+      <View style={styles.content}>
+        <Text style={styles.title}>{permissionTitle(permission.permission)}</Text>
+        <Text style={styles.description}>{t("arena.waitingPermission")}</Text>
+        {permission.patterns.map((pattern) => (
+          <Text key={pattern} style={styles.pattern} selectable>
+            {pattern}
+          </Text>
+        ))}
+        <View style={styles.actions}>
+          <Button
+            size="sm"
+            variant="outline"
+            disabled={responding}
+            loading={responding && submitted === "reject"}
+            onPress={deny}
+          >
+            {t("arena.deny")}
+          </Button>
+          <Button
+            size="sm"
+            variant="outline"
+            disabled={responding}
+            loading={responding && submitted === "once"}
+            onPress={allowOnce}
+          >
+            {t("arena.allowOnce")}
+          </Button>
+          <Button
+            size="sm"
+            disabled={responding}
+            loading={responding && submitted === "always"}
+            onPress={allowAlways}
+          >
+            {t("arena.alwaysAllow")}
+          </Button>
+        </View>
       </View>
-    </View>
+    </WaitingCard>
   );
 }
 
 const styles = StyleSheet.create((theme) => ({
-  card: {
+  content: {
     gap: theme.spacing[2],
-    borderWidth: 1,
-    borderColor: theme.colors.border,
-    borderRadius: theme.borderRadius.md,
-    backgroundColor: theme.colors.surface1,
-    padding: theme.spacing[3],
   },
   title: {
     color: theme.colors.foreground,
     fontSize: theme.fontSize.base,
-    fontWeight: theme.fontWeight.semibold,
+    fontWeight: theme.fontWeight.medium,
   },
   description: {
     color: theme.colors.foregroundMuted,

@@ -34,7 +34,7 @@ import { estimateStreamItemHeight } from "./web-virtualization";
 import { createReadingAnchor } from "./reading-anchor";
 import { createContentMutationCallback } from "./content-mutation";
 import { HoldStreamPositionProvider } from "./hold-position";
-import { RevealInStreamProvider, revealScrollDelta } from "./reveal-position";
+import { RevealInStreamProvider, revealScrollDelta, type RevealOptions } from "./reveal-position";
 import type { StreamRenderInput, StreamStrategy, StreamViewportHandle } from "./strategy";
 import { useRevisedHistoryRows } from "./history-row-revision";
 import { createStreamStrategy } from "./strategy";
@@ -565,7 +565,7 @@ function WebStreamViewport(props: StreamRenderInput & { isMobileBreakpoint: bool
   );
   // The element a reveal brought into view, until the reader scrolls or jumps to the end.
   const revealedRef = useRef<HTMLElement | null>(null);
-  const revealElement = useStableEvent((element: HTMLElement, clearance: number = 0) => {
+  const revealElement = useStableEvent((element: HTMLElement, options: RevealOptions = {}) => {
     const scrollContainer = scrollContainerRef.current;
     if (!isActiveRef.current || !scrollContainer || !isScrollContainerMeasurable(scrollContainer)) {
       return;
@@ -573,8 +573,12 @@ function WebStreamViewport(props: StreamRenderInput & { isMobileBreakpoint: bool
     revealedRef.current = element;
     const viewport = scrollContainer.getBoundingClientRect();
     const delta = revealScrollDelta({
-      viewport: { top: viewport.top + clearance, bottom: viewport.bottom },
+      viewport: {
+        top: viewport.top + (options.coveredTop ?? 0),
+        bottom: viewport.bottom - (options.coveredBottom ?? 0),
+      },
       element: element.getBoundingClientRect(),
+      preferEnd: options.preferEnd,
     });
     if (delta !== 0) scrollContainer.scrollTop += delta;
     // Held even when it did not move: content below it comes and goes, and the transcript's end
@@ -582,8 +586,8 @@ function WebStreamViewport(props: StreamRenderInput & { isMobileBreakpoint: bool
     // only now, and would move the element again.
     holdElement({ element, rejoinsEnd: false });
   });
-  const revealAgain = useStableEvent((element: HTMLElement, clearance?: number) => {
-    if (revealedRef.current) revealElement(element, clearance);
+  const revealAgain = useStableEvent((element: HTMLElement, options?: RevealOptions) => {
+    if (revealedRef.current) revealElement(element, options);
   });
   const revealInStream = useMemo(
     () => ({ reveal: revealElement, revealAgain }),

@@ -842,7 +842,9 @@ choice while the battle runs sits there too. While neither result is selectable,
 button. When one result becomes selectable, the row becomes the same gray pill as the vote, with
 `Stop` in the middle and each side's place holding what applies to it: `Choose A early` or
 `Choose B early` on the finished side, and the working side's status (`Agent A is still working`,
-with its colour dot) on the other, as the pill's quiet part, where `Tie` sits at the vote. The
+with its colour dot) on the other, as the pill's quiet part, where `Tie` sits at the vote. A working
+side stopped for a question or permission says so there instead, and pressing it brings that pane's
+question into view, both in its thread and in the chat. The
 running row and the vote then read as one control in two states. In every such pill both sides
 share a width, the wider side's (`ArenaBalancedChoiceGroup`), so its middle, `Stop`, then `Tie`,
 then `Tie` with the models' names around it, sits at the exact centre and never moves. A hint line above the buttons
@@ -951,9 +953,15 @@ Product decisions that are settled, so they do not get relitigated per feature:
   Keep the exchange outside folded activity and between the work before and after it, including
   in archived battles and the applied winner's conversation. Interrupted questions remain visible
   as unanswered.
-- Completion notifications are for a voter who is elsewhere. Announce each completed agent and
-  the pair once its summary settles. Desktop notification settings let the voter disable either
-  category independently; sound has its own setting. Sidebar and Dock readiness do not wait for
+- An open question or permission stands out by depth, not colour: its card is raised like the
+  composer, the thread before it fades until the pointer is on it, and the waiting status reads at
+  full strength (`packages/app/src/arena/waiting-card.tsx`). Blue, amber, green, red and violet each
+  name something in a battle already; an amber card read as Agent B's. The sidebar dot stays amber,
+  since there it means waiting in every row.
+- Battle notifications are for a voter who is elsewhere. Announce each completed agent, the pair
+  once its summary settles, and an agent each time it stops for a question or permission, since it
+  does nothing until answered. Requests open at the same time are one stop. Desktop notification
+  settings let the voter disable each category independently; sound has its own setting. Sidebar and Dock readiness do not wait for
   the summary or depend on these preferences. Watching that chat suppresses the alerts.
 - Focusing an app window clears Dock attention. Keep the sidebar's pending decision until the
   vote, and show the last known decision when disconnected rather than treating it as complete.
@@ -2767,12 +2775,14 @@ steers are answered.
 The desktop lets Core budget up to 256,000 output tokens for either contestant. OpenRouter
 filters endpoints by requested output length even when the call succeeds. Using the top provider's
 limit alone can silently drop a cheaper or faster provider. Save the model ceiling privately at
-the draw. For each attempt, use the largest output shared by the endpoints that can serve the
-previous budget under that attempt's routing rules. A Gemini signature can narrow the choice to
-one provider. A retry can remove that pin or exclude a busy host, so start from the caller's
-budget each time and fit it to the remaining context. A previous answer from a provider alone
-does not pin the next request to it. Missing catalog data and older draws keep the previous
-budget of 32,000 or less on a small window. Title and other utility calls keep their smaller budget.
+the draw. The catalog has listed a wrong ceiling of 4,096, so a draw saves 256,000 for any ceiling
+below 32,000 and the endpoints set the budget. For each attempt, use the largest output shared by
+the endpoints that can serve the previous budget under that attempt's routing rules. A Gemini
+signature can narrow the choice to one provider. A retry can remove that pin or exclude a busy
+host, so start from the caller's budget each time and fit it to the remaining context. A previous
+answer from a provider alone does not pin the next request to it. Missing catalog data and older
+draws keep the previous budget of 32,000 or less on a small window. Title and other utility calls
+keep their smaller budget.
 
 Endpoints can change after the draw. If OpenRouter reports that no endpoint accepts the requested
 parameters before generation starts, the service retries a larger request once at 32,000 with
