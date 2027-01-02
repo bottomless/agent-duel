@@ -14,6 +14,7 @@ import {
   rm,
   stat,
   symlink,
+  unlink,
   writeFile,
 } from "fs/promises"
 import os from "os"
@@ -63,6 +64,8 @@ export interface PrepareDependencyLaneInput {
   readonly forcedLane?: DependencyLane
   readonly canonicalKnownClean?: boolean
   readonly sourceStamp?: SourceRootStamp
+  /** Nobody waits for this tree: a spare, or the next turn's pair. It gives way to a send. */
+  readonly background?: boolean
   readonly signal?: AbortSignal
 }
 
@@ -203,6 +206,33 @@ interface WorkerVerifyPayload {
 interface WorkerBasicPayload {
   readonly ok: boolean
   readonly error?: string
+  readonly missing?: readonly string[]
+}
+
+/** Where one dependency root's lane lives, and the key its work is serialized under. */
+interface LanePlace {
+  readonly canonicalRoot: string
+  readonly canonicalSource: string
+  readonly normalizedRel: string
+  readonly storeRoot: string
+  readonly lane: DependencyLane
+  readonly laneRoot: string
+  readonly laneTree: string
+  readonly stateFile: string
+  readonly lockKey: string
+}
+
+/** A lane being linked back from the worktree that was handed the lane's only fresh copy. */
+interface LinkBack {
+  readonly canonicalRoot: string
+  readonly treeKey: string
+  readonly state: LaneState
+  readonly stop: AbortController
+  readonly done: Promise<void>
+  /** Where the handed tree is now; the worktree around it can be renamed. */
+  source: string
+  holds: number
+  linking: number
 }
 
 type SettledOutcome = { readonly ok: true } | { readonly ok: false; readonly reason: unknown }
@@ -211,6 +241,10 @@ const WORKER_COUNT = Math.min(12, Math.max(4, os.availableParallelism()))
 const IO_CONCURRENCY = 32
 const STATE_VERSION = 2
 const MAX_GENERATION_HISTORY = 64
+/** Files linked between two looks at whether a send needs the disk; about a third of a second. */
+const BACKGROUND_BATCH = 128
+/** A send that takes longer than this to prepare is stuck, and background work stops waiting for it. */
+const FOREGROUND_HOLD_MAX_MS = 60_000
 
 const laneStates = new Map<string, LaneState>()
 const laneLocks = new Map<string, Promise<void>>()
@@ -220,6 +254,11 @@ const sharedSourceScans = new Map<string, Promise<ScannedTree>>()
 const targetDirectoryStates = new Map<string, TargetDirectoryState>()
 const assignedSlotLanes = new Map<string, DependencyLane>()
 const activeSlotSeeds = new Map<string, DependencyLane>()
+const linkBacks = new Map<string, LinkBack>()
+const foregroundHolds = new Set<{ readonly since: number }>()
+const foregroundLaneWaits = new Map<string, number>()
+const sweptStores = new Set<string>()
+let treesInProgress = 0
 const externalParentRoundRobin = new Map<string, DependencyLane>()
 
 const STORE_WORKER_SCRIPT = String.raw`
@@ -344,6 +383,7 @@ const STORE_WORKER_SCRIPT = String.raw`
         const src = msg.src;
         const dst = msg.dst;
         const rels = msg.rels;
+        const missing = [];
         for (let i = 0; i < rels.length; i++) {
           if ((i & 31) === 0 && Atomics.load(stop, 0) !== 0) break;
           const rel = rels[i];
@@ -352,6 +392,10 @@ const STORE_WORKER_SCRIPT = String.raw`
           try {
             linkSync(from, to);
           } catch (err) {
+            if (msg.skipFailed) {
+              missing.push(rel);
+              continue;
+            }
             if (err && err.code === "EMLINK") {
               copyFileSync(from, to, constants.COPYFILE_EXCL);
               continue;
@@ -359,7 +403,7 @@ const STORE_WORKER_SCRIPT = String.raw`
             throw err;
           }
         }
-        self.postMessage({ ok: true });
+        self.postMessage({ ok: true, missing });
         return;
       }
       if (msg.op === "chmodDirs") {
@@ -475,12 +519,70 @@ function splitChunks<Item>(items: readonly Item[], parts: number): Array<readonl
   return chunks
 }
 
+/** Run `work` over `items` with one call in flight per worker, and stop handing out at the first failure. */
+async function overWorkers<Item>(items: readonly Item[], work: (item: Item) => Promise<void>) {
+  let next = 0
+  let failure: { readonly reason: unknown } | undefined
+  const drain = async () => {
+    while (!failure && next < items.length) {
+      await work(items[next++]!).catch((reason: unknown) => {
+        failure ??= { reason }
+      })
+    }
+  }
+  await Promise.all(Array.from({ length: Math.min(WORKER_COUNT, items.length) }, drain))
+  if (failure) throw failure.reason
+}
+
+async function makeDirsOnWorkers(destination: string, dirs: readonly string[], stop: Int32Array) {
+  await overWorkers(splitChunks(dirs, WORKER_COUNT), async (slice) => {
+    const made = await runOnWorker<WorkerBasicPayload>({ op: "mkdirs", dst: destination, dirs: slice }, stop)
+    if (!made.ok) throw new Error(made.error ?? "dependency mkdir worker failed")
+  })
+}
+
+/**
+ * Background trees stand aside from here until the returned function is called. A disk serves one
+ * queue, so a spare built while a send prepares its sides takes that much longer off the send.
+ */
+export function holdBackgroundTrees(): () => void {
+  const hold = { since: performance.now() }
+  foregroundHolds.add(hold)
+  return () => void foregroundHolds.delete(hold)
+}
+
+function foregroundHeld() {
+  const oldest = performance.now() - FOREGROUND_HOLD_MAX_MS
+  for (const hold of foregroundHolds) if (hold.since > oldest) return true
+  return false
+}
+
+const nextLook = () => new Promise<void>((resolve) => setTimeout(resolve, 25))
+
+/** Wait for the sends being prepared, unless one of them waits for the lane this work holds. */
+async function giveWayToForeground(signal?: AbortSignal, heldLane?: string) {
+  while (foregroundHeld() && !signal?.aborted) {
+    if (heldLane !== undefined && foregroundLaneWaits.has(heldLane)) return
+    await nextLook()
+  }
+}
+
+async function countTree<T>(work: () => Promise<T>): Promise<T> {
+  treesInProgress++
+  try {
+    return await work()
+  } finally {
+    treesInProgress--
+  }
+}
+
 export function dependencyStorePath(canonicalRoot: string): string {
   return path.join(localStatePath(path.resolve(canonicalRoot)), DEPENDENCY_STORE_DIRNAME)
 }
 
 export async function evictDependencyStore(canonicalRoot: string): Promise<void> {
   const resolved = path.resolve(canonicalRoot)
+  await endLinkBacks((back) => back.canonicalRoot === resolved)
   const prefix = `${resolved}\0`
   for (const key of [...laneStates.keys()]) {
     if (key.startsWith(prefix)) laneStates.delete(key)
@@ -1133,6 +1235,8 @@ async function verifyLaneFilesParallel(
   }
 }
 
+const dirsToCreate = (state: LaneState) => (state.leafDirs.length > 0 ? state.leafDirs : state.dirs)
+
 async function linkLaneFromState(input: {
   readonly laneTree: string
   readonly target: string
@@ -1140,6 +1244,7 @@ async function linkLaneFromState(input: {
   readonly canonicalRoot: string
   readonly targetRoot: string
   readonly staging?: string
+  readonly background?: boolean
   readonly signal?: AbortSignal
 }): Promise<boolean> {
   input.signal?.throwIfAborted()
@@ -1155,21 +1260,11 @@ async function linkLaneFromState(input: {
   const buildAt = async (destination: string) => {
     input.signal?.throwIfAborted()
     await mkdir(destination, { recursive: true })
-    const dirsToCreate = input.state.leafDirs.length > 0 ? input.state.leafDirs : input.state.dirs
     const { stop, detach } = makeAbortBuffer(input.signal)
     try {
-      const dirChunks = splitChunks(dirsToCreate, WORKER_COUNT)
-      if (dirChunks.length > 0) {
-        const dirResults = await Promise.all(
-          dirChunks.map((slice) =>
-            runOnWorker<WorkerBasicPayload>({ op: "mkdirs", dst: destination, dirs: slice }, stop),
-          ),
-        )
-        input.signal?.throwIfAborted()
-        for (const res of dirResults) {
-          if (!res.ok) throw new Error(res.error ?? "dependency mkdir worker failed")
-        }
-      }
+      if (input.background) await giveWayToForeground(input.signal)
+      await makeDirsOnWorkers(destination, dirsToCreate(input.state), stop)
+      input.signal?.throwIfAborted()
 
       const linkRels: string[] = []
       const copySpecs: LinkFileSpec[] = []
@@ -1186,21 +1281,17 @@ async function linkLaneFromState(input: {
           linkRels.push(rel)
         }
       }
-      const fileChunks = splitChunks(linkRels, WORKER_COUNT)
-      if (fileChunks.length > 0) {
-        const fileResults = await Promise.all(
-          fileChunks.map((slice) =>
-            runOnWorker<WorkerBasicPayload>(
-              { op: "linkFiles", src: input.laneTree, dst: destination, rels: slice },
-              stop,
-            ),
-          ),
-        )
+      const parts = input.background ? Math.ceil(linkRels.length / BACKGROUND_BATCH) : WORKER_COUNT
+      await overWorkers(splitChunks(linkRels, parts), async (slice) => {
+        if (input.background) await giveWayToForeground(input.signal)
         input.signal?.throwIfAborted()
-        for (const res of fileResults) {
-          if (!res.ok) throw new Error(res.error ?? "dependency link worker failed")
-        }
-      }
+        const made = await runOnWorker<WorkerBasicPayload>(
+          { op: "linkFiles", src: input.laneTree, dst: destination, rels: slice },
+          stop,
+        )
+        if (!made.ok) throw new Error(made.error ?? "dependency link worker failed")
+      })
+      input.signal?.throwIfAborted()
       if (copySpecs.length > 0) {
         const run = createLimiter(IO_CONCURRENCY, input.signal)
         const copyJobs = copySpecs.map((spec) =>
@@ -1528,24 +1619,51 @@ async function copyFreshLinkIntoLane(
   }
 }
 
-async function buildInitialLane(
-  canonicalRoot: string,
-  canonicalSource: string,
-  laneRoot: string,
-  laneTree: string,
-  stateFile: string,
-  lockKey: string,
-  sourceStamp: SourceRootStamp | undefined,
-  signal?: AbortSignal,
-): Promise<LaneState | undefined> {
-  const free = await freeBytes(canonicalRoot)
+/** Staging directories are named for the process that fills them, so a later one can tell which were abandoned. */
+function newStagingPath(storeRoot: string) {
+  return path.join(storeRoot, ".staging", `${process.pid}-${randomUUID()}`)
+}
+
+/**
+ * Delete what an engine that quit partway left in the store's staging. A half linked lane there
+ * costs nothing until its worktree goes, and then holds a whole copy nobody can reach.
+ */
+async function sweepAbandonedStaging(storeRoot: string) {
+  if (sweptStores.has(storeRoot)) return
+  sweptStores.add(storeRoot)
+  const stagingRoot = path.join(storeRoot, ".staging")
+  for (const name of await readdir(stagingRoot).catch(() => [] as string[])) {
+    const pid = Number(/^(\d+)-/.exec(name)?.[1])
+    if (!pid || pid === process.pid || processRuns(pid)) continue
+    await giveWayToForeground()
+    await removeTree(path.join(stagingRoot, name)).catch(() => undefined)
+  }
+}
+
+function processRuns(pid: number) {
+  try {
+    process.kill(pid, 0)
+    return true
+  } catch (error) {
+    return errnoCode(error) !== "ESRCH"
+  }
+}
+
+/** Copy the checkout's tree into the store's staging, with a record of every file in it. */
+async function copyFreshTree(
+  place: LanePlace,
+  input: PrepareDependencyLaneInput,
+): Promise<{ readonly staged: string; readonly state: LaneState } | undefined> {
+  const { canonicalSource, storeRoot } = place
+  const { signal, sourceStamp } = input
+  if (input.background) await giveWayToForeground(signal, place.lockKey)
+  const free = await freeBytes(place.canonicalRoot)
   if (free !== undefined && free < criticalFreeMiB * 1024 * 1024) return undefined
 
-  const storeRoot = dependencyStorePath(canonicalRoot)
-  const stagingRoot = path.join(storeRoot, ".staging")
   const storeTrashDir = path.join(storeRoot, ".trash")
-  await mkdir(stagingRoot, { recursive: true })
-  const staged = path.join(stagingRoot, `${path.basename(laneRoot)}-${randomUUID()}`)
+  const staged = newStagingPath(storeRoot)
+  await mkdir(path.dirname(staged), { recursive: true })
+  void sweepAbandonedStaging(storeRoot)
 
   const [sourceScan] = await Promise.all([
     sharedScanSource(canonicalSource, signal),
@@ -1623,11 +1741,7 @@ async function buildInitialLane(
     await awaitSettled(jobs, [])
     signal?.throwIfAborted()
 
-    await mkdir(laneRoot, { recursive: true })
-    await unlinkOrParkLanePath(laneTree, storeTrashDir)
-    await renameRetrying(staged, laneTree)
-
-    const initial: LaneState = {
+    const state: LaneState = {
       generation: 1,
       ...(sourceStamp ? { sourceStamp } : {}),
       dirs: sourceScan.dirs,
@@ -1637,13 +1751,31 @@ async function buildInitialLane(
       links,
       healedByGeneration: new Map(),
     }
-    laneStates.set(lockKey, initial)
-    persistLaneStateInBackground(stateFile, initial)
-    return initial
+    return { staged, state }
   } catch (error) {
     await rm(staged, { recursive: true, force: true }).catch(() => undefined)
     throw error
   }
+}
+
+async function putLaneInPlace(place: LanePlace, staged: string, state: LaneState) {
+  try {
+    await mkdir(place.laneRoot, { recursive: true })
+    await unlinkOrParkLanePath(place.laneTree, path.join(place.storeRoot, ".trash"))
+    await renameRetrying(staged, place.laneTree)
+  } catch (error) {
+    await rm(staged, { recursive: true, force: true }).catch(() => undefined)
+    throw error
+  }
+  laneStates.set(place.lockKey, state)
+  persistLaneStateInBackground(place.stateFile, state)
+}
+
+async function buildInitialLane(place: LanePlace, input: PrepareDependencyLaneInput): Promise<LaneState | undefined> {
+  const fresh = await countTree(() => copyFreshTree(place, input))
+  if (!fresh) return undefined
+  await putLaneInPlace(place, fresh.staged, fresh.state)
+  return fresh.state
 }
 
 async function verifyAndHealLaneOnly(
@@ -1927,19 +2059,17 @@ async function syncAndHealExistingLane(
   return rebuilt
 }
 
-export async function prepareDependencyLane(
-  input: PrepareDependencyLaneInput,
-): Promise<PreparedDependencyLane | undefined> {
+async function laneFor(input: PrepareDependencyLaneInput): Promise<LanePlace | undefined> {
   input.signal?.throwIfAborted()
-  const resolvedCanonical = path.resolve(input.canonicalRoot)
+  const canonicalRoot = path.resolve(input.canonicalRoot)
   const normalizedRel = normalizeRelative(input.relativePath)
   if (!normalizedRel) return undefined
 
-  const canonicalSource = path.join(resolvedCanonical, input.relativePath)
+  const canonicalSource = path.join(canonicalRoot, input.relativePath)
   const sourceStats = await lstat(canonicalSource).catch(() => undefined)
   if (!sourceStats?.isDirectory()) return undefined
 
-  const storeRoot = dependencyStorePath(resolvedCanonical)
+  const storeRoot = dependencyStorePath(canonicalRoot)
   await mkdir(storeRoot, { recursive: true })
   const storeStats = await stat(storeRoot).catch(() => undefined)
   if (!storeStats || storeStats.dev !== sourceStats.dev) return undefined
@@ -1948,38 +2078,48 @@ export async function prepareDependencyLane(
   const lane =
     input.forcedLane !== undefined
       ? input.forcedLane
-      : await resolveDependencyLane(resolvedCanonical, normalizedRel, input.targetRoot)
+      : await resolveDependencyLane(canonicalRoot, normalizedRel, input.targetRoot)
   assignedSlotLanes.set(path.resolve(input.targetRoot), lane)
 
-  const key = rootStorageKey(normalizedRel)
-  const laneRoot = path.join(storeRoot, key, `lane-${lane}`)
-  const laneTree = path.join(laneRoot, "tree")
-  const stateFile = path.join(laneRoot, "state.json")
-  const lockKey = laneLockKey(resolvedCanonical, normalizedRel, lane)
+  const laneRoot = path.join(storeRoot, rootStorageKey(normalizedRel), `lane-${lane}`)
+  return {
+    canonicalRoot,
+    canonicalSource,
+    normalizedRel,
+    storeRoot,
+    lane,
+    laneRoot,
+    laneTree: path.join(laneRoot, "tree"),
+    stateFile: path.join(laneRoot, "state.json"),
+    lockKey: laneLockKey(canonicalRoot, normalizedRel, lane),
+  }
+}
 
+const isPlainDirectory = (directory: string) =>
+  lstat(directory).then(
+    (stats) => stats.isDirectory(),
+    () => false,
+  )
+
+/** Work on one lane at a time. A lane somebody waits for is not held up by background work on it. */
+async function withLane<T>(place: LanePlace, background: boolean | undefined, work: () => Promise<T>): Promise<T> {
+  if (background) return await withSerializedKey(laneLocks, place.lockKey, work)
+  const wait = (by: number) => {
+    const waiting = (foregroundLaneWaits.get(place.lockKey) ?? 0) + by
+    if (waiting > 0) foregroundLaneWaits.set(place.lockKey, waiting)
+    else foregroundLaneWaits.delete(place.lockKey)
+  }
+  wait(1)
+  return await withSerializedKey(laneLocks, place.lockKey, async () => {
+    wait(-1)
+    return await work()
+  })
+}
+
+/** The store's answer, or undefined when a file it may not touch means a plain copy has to do. */
+async function unlessRefused<T>(input: PrepareDependencyLaneInput, work: () => Promise<T>): Promise<T | undefined> {
   try {
-    return await withSerializedKey(laneLocks, lockKey, async () => {
-      input.signal?.throwIfAborted()
-      const treeStats = await lstat(laneTree).catch(() => undefined)
-      const state = treeStats?.isDirectory()
-        ? await syncAndHealExistingLane(resolvedCanonical, canonicalSource, laneTree, stateFile, lockKey, {
-            ...(input.canonicalKnownClean !== undefined ? { canonicalKnownClean: input.canonicalKnownClean } : {}),
-            ...(input.sourceStamp ? { sourceStamp: input.sourceStamp } : {}),
-            ...(input.signal ? { signal: input.signal } : {}),
-          })
-        : await buildInitialLane(
-            resolvedCanonical,
-            canonicalSource,
-            laneRoot,
-            laneTree,
-            stateFile,
-            lockKey,
-            input.sourceStamp,
-            input.signal,
-          )
-      if (!state) return undefined
-      return { lane, laneTree, generation: state.generation }
-    })
+    return await work()
   } catch (error) {
     activeSlotSeeds.delete(path.resolve(input.targetRoot))
     if (input.signal?.aborted) throw input.signal.reason ?? error
@@ -1989,17 +2129,278 @@ export async function prepareDependencyLane(
   }
 }
 
+async function prepareLaneAt(
+  place: LanePlace,
+  input: PrepareDependencyLaneInput,
+): Promise<PreparedDependencyLane | undefined> {
+  return await unlessRefused(input, () =>
+    withLane(place, input.background, async () => {
+      input.signal?.throwIfAborted()
+      const state = (await isPlainDirectory(place.laneTree))
+        ? await syncAndHealExistingLane(
+            place.canonicalRoot,
+            place.canonicalSource,
+            place.laneTree,
+            place.stateFile,
+            place.lockKey,
+            {
+              ...(input.canonicalKnownClean !== undefined ? { canonicalKnownClean: input.canonicalKnownClean } : {}),
+              ...(input.sourceStamp ? { sourceStamp: input.sourceStamp } : {}),
+              ...(input.signal ? { signal: input.signal } : {}),
+            },
+          )
+        : await buildInitialLane(place, input)
+      if (!state) return undefined
+      return { lane: place.lane, laneTree: place.laneTree, generation: state.generation }
+    }),
+  )
+}
+
+export async function prepareDependencyLane(
+  input: PrepareDependencyLaneInput,
+): Promise<PreparedDependencyLane | undefined> {
+  const place = await laneFor(input)
+  return place && (await prepareLaneAt(place, input))
+}
+
+/**
+ * Give a worktree the lane's first copy whole, and link the lane back from it afterwards.
+ *
+ * On NTFS a hard link costs as much as a copied file, so building the lane and then linking the
+ * worktree from it took a first battle twice as long as a plain copy. The record is taken before the
+ * worktree can be written to, so what a contestant changes before its file is linked back shows
+ * up as any in-place write to a lane does, and is healed before the lane is used again. Returns false
+ * when the lane already exists and the worktree should be linked from it.
+ */
+async function handOverFreshTree(place: LanePlace, input: SeedDependencyFromStoreInput): Promise<boolean> {
+  if (await isPlainDirectory(place.laneTree)) return false
+  const handed = Promise.withResolvers<boolean>()
+  const lane = withLane(place, input.background, async () => {
+    input.signal?.throwIfAborted()
+    if (await isPlainDirectory(place.laneTree)) return handed.resolve(false)
+    const parent = path.dirname(input.target)
+    await mkdir(parent, { recursive: true })
+    if ((await stat(parent)).dev !== (await stat(place.storeRoot)).dev) return handed.resolve(false)
+    const fresh = await countTree(() => copyFreshTree(place, input))
+    if (!fresh) return handed.resolve(false)
+    try {
+      await retargetFreshLinks(place, input, fresh)
+      input.signal?.throwIfAborted()
+      await renameRetrying(fresh.staged, input.target)
+    } catch (error) {
+      await rm(fresh.staged, { recursive: true, force: true }).catch(() => undefined)
+      throw error
+    }
+    await registerTargetDirectory(
+      input.target,
+      input.targetRoot,
+      place.canonicalRoot,
+      place.normalizedRel,
+      place.lane,
+      fresh.state.generation,
+    )
+    const stats = await lstat(input.target, { bigint: true })
+    const done = Promise.withResolvers<void>()
+    const back: LinkBack = {
+      canonicalRoot: place.canonicalRoot,
+      treeKey: inodeIdentityKey(stats),
+      state: fresh.state,
+      stop: new AbortController(),
+      done: done.promise,
+      source: input.target,
+      holds: 0,
+      linking: 0,
+    }
+    linkBacks.set(place.lockKey, back)
+    handed.resolve(true)
+    try {
+      await linkLaneBack(place, back)
+    } catch (error) {
+      // The next worktree that needs this lane makes a fresh copy of its own.
+      if (!back.stop.signal.aborted)
+        console.warn("[arena] could not link a dependency lane back", place.laneRoot, error)
+    } finally {
+      linkBacks.delete(place.lockKey)
+      done.resolve()
+    }
+  })
+  lane.catch(handed.reject)
+  return await handed.promise
+}
+
+/** A fresh tree's absolute links name the checkout; in a worktree they name the worktree. */
+async function retargetFreshLinks(
+  place: LanePlace,
+  input: SeedDependencyFromStoreInput,
+  fresh: { readonly staged: string; readonly state: LaneState },
+) {
+  const run = createLimiter(IO_CONCURRENCY, input.signal)
+  const jobs = [...fresh.state.links.keys()].map((rel) =>
+    captureRejection(
+      run(async () => {
+        const at = path.join(fresh.staged, rel)
+        if (!path.isAbsolute(await readlink(at))) return
+        const source = path.join(place.canonicalSource, rel)
+        await unlink(at)
+        await copyDependencyLink(source, at, {
+          sourceRoot: place.laneTree,
+          finalTargetRoot: input.target,
+          canonicalRoot: place.canonicalRoot,
+          targetRoot: input.targetRoot,
+        })
+      }),
+    ),
+  )
+  await awaitSettled(jobs, [])
+}
+
+const HANDED_TREE_GONE = "the worktree no longer has the tree it was handed"
+
+async function linkLaneBack(place: LanePlace, back: LinkBack) {
+  const signal = back.stop.signal
+  const staged = newStagingPath(place.storeRoot)
+  const storeTrashDir = path.join(place.storeRoot, ".trash")
+  const { stop, detach } = makeAbortBuffer(signal)
+  // Last in line: behind a send, and behind any tree being built, unless someone waits for this lane.
+  const step = async <T>(work: () => Promise<T>) => {
+    for (;;) {
+      signal.throwIfAborted()
+      const wanted = foregroundLaneWaits.has(place.lockKey)
+      if (back.holds === 0 && (wanted || (!foregroundHeld() && treesInProgress === 0))) break
+      await nextLook()
+    }
+    back.linking++
+    try {
+      return await work()
+    } finally {
+      back.linking--
+    }
+  }
+  try {
+    await mkdir(staged, { recursive: true })
+    await makeDirsOnWorkers(staged, dirsToCreate(back.state), stop)
+
+    const patched =
+      path.posix.basename(place.normalizedRel) === "node_modules"
+        ? await patchedPackageNames(place.canonicalRoot)
+        : new Set<string>()
+    const copied: string[] = []
+    const shared: string[] = []
+    for (const rel of back.state.files.keys()) {
+      if (isMutableDependencyFile(rel) || isPatchedPackageEntry(rel, patched)) copied.push(rel)
+      else shared.push(rel)
+    }
+    await overWorkers(splitChunks(shared, Math.ceil(shared.length / BACKGROUND_BATCH)), async (slice) => {
+      const made = await step(() =>
+        runOnWorker<WorkerBasicPayload>(
+          { op: "linkFiles", src: back.source, dst: staged, rels: slice, skipFailed: true },
+          stop,
+        ),
+      )
+      if (!made.ok) throw new Error(made.error ?? "dependency link worker failed")
+      // The contestant deleted or moved these; the lane takes them from the checkout.
+      const missing = made.missing ?? []
+      if (missing.length === slice.length && !(await stillHanded(back))) throw new Error(HANDED_TREE_GONE)
+      copied.push(...missing)
+    })
+    signal.throwIfAborted()
+    if (!(await stillHanded(back))) throw new Error(HANDED_TREE_GONE)
+
+    const files = new Map(back.state.files)
+    const links = new Map(back.state.links)
+    const run = createLimiter(IO_CONCURRENCY, signal)
+    await awaitSettled(
+      [
+        ...copied.map((rel) =>
+          captureRejection(
+            run(async () => {
+              const fresh = await step(() => copyFreshFileIntoLane(place.canonicalSource, staged, storeTrashDir, rel))
+              if (fresh) files.set(rel, fresh)
+              else files.delete(rel)
+            }),
+          ),
+        ),
+        ...[...back.state.links].map(([rel, link]) =>
+          captureRejection(
+            run(async () => {
+              const fresh = await copyFreshLinkIntoLane(place.canonicalSource, staged, storeTrashDir, rel, {
+                kind: "link",
+                ino: link.sourceIno,
+                mtimeNs: link.sourceMtimeNs,
+              })
+              if (fresh) links.set(rel, fresh)
+              else links.delete(rel)
+            }),
+          ),
+        ),
+      ],
+      [],
+    )
+    signal.throwIfAborted()
+    await putLaneInPlace(place, staged, { ...back.state, files, links })
+  } catch (error) {
+    await rm(staged, { recursive: true, force: true }).catch(() => undefined)
+    throw error
+  } finally {
+    detach()
+  }
+}
+
+async function stillHanded(back: LinkBack) {
+  const stats = await lstat(back.source, { bigint: true }).catch(() => undefined)
+  return stats !== undefined && inodeIdentityKey(stats) === back.treeKey
+}
+
+function insideDirectory(directory: string, target: string) {
+  const relative = path.relative(path.resolve(directory), path.resolve(target))
+  return relative !== ".." && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative)
+}
+
+/**
+ * Hold the linking back from a worktree that is about to be renamed. Windows refuses to move a
+ * directory while a file in it is open, which each link is for a moment. The returned function lets
+ * it go on, from `movedTo` when the worktree moved.
+ */
+export async function holdLinkedBackTrees(directory: string): Promise<(movedTo?: string) => void> {
+  const held = [...linkBacks.values()].filter((back) => insideDirectory(directory, back.source))
+  for (const back of held) back.holds++
+  while (held.some((back) => back.linking > 0)) await nextLook()
+  return (movedTo) => {
+    for (const back of held.splice(0)) {
+      if (movedTo !== undefined) back.source = path.join(movedTo, path.relative(directory, back.source))
+      back.holds--
+    }
+  }
+}
+
+async function endLinkBacks(which: (back: LinkBack) => boolean) {
+  const ending = [...linkBacks.values()].filter(which)
+  for (const back of ending) back.stop.abort()
+  await Promise.all(ending.map((back) => back.done))
+}
+
+/** Stop linking lanes back from a worktree that is about to be deleted. */
+export async function abandonLinkedBackTrees(directory: string): Promise<void> {
+  await endLinkBacks((back) => insideDirectory(directory, back.source))
+}
+
+/** Wait until every lane of a checkout that was handed over is back in its store. */
+export async function settleLinkedBackTrees(canonicalRoot: string): Promise<void> {
+  const resolved = path.resolve(canonicalRoot)
+  await Promise.all([...linkBacks.values()].filter((back) => back.canonicalRoot === resolved).map((back) => back.done))
+}
+
 export async function seedDependencyFromStore(input: SeedDependencyFromStoreInput): Promise<boolean> {
-  const prepared = await prepareDependencyLane(input)
-  if (!prepared) {
+  const place = await laneFor(input)
+  if (place && (await unlessRefused(input, () => handOverFreshTree(place, input)))) return true
+  const prepared = place && (await prepareLaneAt(place, input))
+  if (!place || !prepared) {
     activeSlotSeeds.delete(path.resolve(input.targetRoot))
     return false
   }
-  const resolvedCanonical = path.resolve(input.canonicalRoot)
-  const normalizedRel = normalizeRelative(input.relativePath)
-  const state = laneStates.get(laneLockKey(resolvedCanonical, normalizedRel, prepared.lane))
+  const state = laneStates.get(place.lockKey)
 
-  const linked = await (
+  const linked = await countTree(() =>
     state
       ? linkLaneFromState({
           laneTree: prepared.laneTree,
@@ -2008,6 +2409,7 @@ export async function seedDependencyFromStore(input: SeedDependencyFromStoreInpu
           canonicalRoot: input.canonicalRoot,
           targetRoot: input.targetRoot,
           ...(input.staging ? { staging: input.staging } : {}),
+          ...(input.background ? { background: true } : {}),
           ...(input.signal ? { signal: input.signal } : {}),
         })
       : linkDependencyTree(prepared.laneTree, input.target, {
@@ -2015,7 +2417,7 @@ export async function seedDependencyFromStore(input: SeedDependencyFromStoreInpu
           ...(input.signal ? { signal: input.signal } : {}),
           canonicalRoot: input.canonicalRoot,
           targetRoot: input.targetRoot,
-        })
+        }),
   ).finally(() => {
     activeSlotSeeds.delete(path.resolve(input.targetRoot))
   })
@@ -2023,8 +2425,8 @@ export async function seedDependencyFromStore(input: SeedDependencyFromStoreInpu
   await registerTargetDirectory(
     input.target,
     input.targetRoot,
-    resolvedCanonical,
-    normalizedRel,
+    place.canonicalRoot,
+    place.normalizedRel,
     prepared.lane,
     prepared.generation,
   )
@@ -2051,7 +2453,14 @@ async function replaceTargetWithLane(
   if (grave) void rm(grave, { recursive: true, force: true }).catch(() => undefined)
   else await rm(input.target, { recursive: true, force: true }).catch(() => undefined)
 
-  await renameRetrying(stagedTarget, input.target)
+  const release = await holdLinkedBackTrees(stagedTarget)
+  await renameRetrying(stagedTarget, input.target).then(
+    () => release(input.target),
+    (error: unknown) => {
+      release()
+      throw error
+    },
+  )
   const resolvedCanonical = path.resolve(input.canonicalRoot)
   const normalizedRel = normalizeRelative(input.relativePath)
   const lane =
@@ -2148,6 +2557,18 @@ export async function healKeptDependencyTarget(input: HealKeptDependencyInput): 
   const previous = targetDirectoryStates.get(inodeIdentityKey(targetStats))
   const lockKey = laneLockKey(resolvedCanonical, normalizedRel, expectedLane)
   const inMemoryState = laneStates.get(lockKey)
+
+  // The lane is still being linked back from this very tree, so no other worktree shares a file with
+  // it that a battle could have written through, and there is nothing to wait for.
+  const back = linkBacks.get(lockKey)
+  if (
+    back?.treeKey === inodeIdentityKey(targetStats) &&
+    input.canonicalKnownClean !== false &&
+    (!input.sourceStamp || !back.state.sourceStamp || sameSourceStamp(input.sourceStamp, back.state.sourceStamp))
+  ) {
+    back.source = input.target
+    return false
+  }
 
   if (
     input.targetVerifiedByScan === true &&

@@ -1,5 +1,5 @@
 import { $ } from "bun"
-import { describe, expect, test } from "bun:test"
+import { afterEach, describe, expect, test } from "bun:test"
 import {
   chmod,
   cp,
@@ -9,6 +9,7 @@ import {
   readFile,
   readdir,
   readlink,
+  realpath,
   rename,
   rm,
   symlink,
@@ -37,7 +38,15 @@ import {
   type RootObservation,
   type SlotRootRecord,
 } from "@/arena/copy-snapshot"
-import { dependencyStorePath, evictDependencyStore, resolveDependencyLane } from "@/arena/dependency-store"
+import {
+  abandonLinkedBackTrees,
+  dependencyStorePath,
+  evictDependencyStore,
+  holdBackgroundTrees,
+  holdLinkedBackTrees,
+  resolveDependencyLane,
+  settleLinkedBackTrees,
+} from "@/arena/dependency-store"
 import { canCloneDirectory, copyDirectory } from "@/util/copy-tree"
 
 const canClone = await canCloneDirectory(tmpdir())
@@ -511,6 +520,7 @@ describe("Arena ignored-content snapshot", () => {
 
     const turn4A = join(chat1, "generation-4-a")
     const turn4B = join(chat1, "generation-4-b")
+    await settleLinkedBackTrees(root)
     await rename(turn3A, turn4A)
     await rename(chatSpare, turn4B)
     const unseen: RootObservation = { complete: false, changed: new Set(), reason: "scan only" }
@@ -581,6 +591,7 @@ describe("Arena ignored-content snapshot", () => {
 
     const adoptedA = join(chat1, "generation-6-a")
     const adoptedB = join(chat1, "generation-6-b")
+    await settleLinkedBackTrees(root)
     await rename(newSpare, adoptedA)
     await rename(oldSpare, adoptedB)
     const plan6A = await planIgnoredResync({
@@ -680,6 +691,7 @@ describe("Arena ignored-content snapshot", () => {
       for (const [index, lane] of lanes.entries()) {
         const spare = join(spares, `round${round}s${index}-${lane}`)
         const records = await seed(spare)
+        await settleLinkedBackTrees(root)
         held.push((laneInode[lane!] ??= await inode(spare)))
         expect(await inode(spare)).toBe(laneInode[lane!]!)
         await rename(spare, sides[index]!)
@@ -726,6 +738,7 @@ describe("Arena ignored-content snapshot", () => {
     const spare = join(chat, "spare-1")
     await $`git clone -q ${root} ${spare}`
     await copyIgnoredSeed({ targetRoot: spare, manifest, clone: noCowClone })
+    await settleLinkedBackTrees(root)
     await rm(join(spare, "node_modules"), { recursive: true })
     const [left, right] = [join(chat, "generation-1-a"), join(chat, "generation-1-b")]
     await rename(spare, left)
@@ -737,6 +750,194 @@ describe("Arena ignored-content snapshot", () => {
     const held = await lanes(left)
     expect(held[0]).toBe(held[1]!)
     expect(await lanes(right)).toEqual(held.map((lane) => 1 - lane))
+  })
+
+  describe("a lane linked back from the worktree that got its first copy", () => {
+    const noCowClone = async () => undefined
+    const holds: Array<() => void> = []
+    const holdBackground = () => {
+      const release = holdBackgroundTrees()
+      holds.push(release)
+      return release
+    }
+    afterEach(() => {
+      for (const release of holds.splice(0)) release()
+    })
+    const names = ["edited", "replaced", "deleted", "kept"]
+    const checkout = async () => {
+      const root = await repository("node_modules/\n.agent-duel/\n")
+      const modules = join(root, "node_modules")
+      await mkdir(join(modules, "pkg"), { recursive: true })
+      for (const name of names) await writeFile(join(modules, "pkg", `${name}.js`), `checkout ${name}\n`)
+      await writeFile(join(modules, ".package-lock.json"), "{}\n")
+      await mkdir(join(root, "packages"))
+      await writeFile(join(root, "packages", "index.js"), "export {}\n")
+      await $`git add packages && git commit -q -m packages`.cwd(root)
+      await symlink(join(root, "packages"), join(modules, "workspace"), "junction")
+      const manifest = await createIgnoredContentSnapshot({ canonical: root, clone: noCowClone })
+      const entry = manifest.entries.find((item) => item.relativePath === "node_modules")
+      expect(entry?.state === "copied" && entry.method).toBe("hardlink")
+      const worktrees = join(root, ".agent-duel", "worktrees", "chatx")
+      await mkdir(worktrees, { recursive: true })
+      const clone = async (name: string) => {
+        await $`git clone -q ${root} ${join(worktrees, name)}`
+        return join(worktrees, name)
+      }
+      const seed = async (name: string) => {
+        const directory = await clone(name)
+        await copyIgnoredSeed({ targetRoot: directory, manifest, clone: noCowClone })
+        return directory
+      }
+      const lane = async (side: string) => {
+        const [key] = (await readdir(dependencyStorePath(root))).filter((name) => !name.startsWith("."))
+        return join(dependencyStorePath(root), key ?? "no-lane-yet", `lane-${side === "a" ? 0 : 1}`, "tree")
+      }
+      return { root, manifest, clone, seed, lane }
+    }
+    const inode = async (tree: string, name = "kept") =>
+      (await lstat(join(tree, "pkg", `${name}.js`), { bigint: true })).ino
+    const contents = (tree: string) =>
+      Promise.all(names.map((name) => readFile(join(tree, "pkg", `${name}.js`), "utf8").catch(() => undefined)))
+    const fromCheckout = names.map((name) => `checkout ${name}\n`)
+    const storeStaging = (root: string) =>
+      readdir(join(dependencyStorePath(root), ".staging")).catch(() => [] as string[])
+
+    test("leaves the worktree, its lane and the next worktree sharing one copy, apart from the checkout", async () => {
+      const { root, seed, lane } = await checkout()
+      const first = await seed("generation-1-a")
+      expect(await contents(join(first, "node_modules"))).toEqual(fromCheckout)
+      expect(await realpath(join(first, "node_modules", "workspace"))).not.toBe(await realpath(join(root, "packages")))
+      await settleLinkedBackTrees(root)
+      const copy = await inode(join(first, "node_modules"))
+      expect(copy).not.toBe(await inode(join(root, "node_modules")))
+      expect(await inode(await lane("a"))).toBe(copy)
+      expect(await inode(join(await seed("generation-2-a"), "node_modules"))).toBe(copy)
+      expect(await inode(join(await seed("generation-1-b"), "node_modules"))).not.toBe(copy)
+      // npm rewrites its own lockfile in place, so nobody shares that one.
+      const lockfile = async (tree: string) => (await lstat(join(tree, ".package-lock.json"), { bigint: true })).ino
+      expect(await lockfile(await lane("a"))).not.toBe(await lockfile(join(first, "node_modules")))
+      await settleLinkedBackTrees(root)
+      expect(await storeStaging(root)).toEqual([])
+    })
+
+    test("gives the next worktree the checkout's files, whatever the contestant did before the lane was back", async () => {
+      const { root, seed, lane } = await checkout()
+      const release = holdBackground()
+      const first = await seed("generation-1-a")
+      const pkg = join(first, "node_modules", "pkg")
+      await writeFile(join(pkg, "edited.js"), "contestant\n")
+      await rm(join(pkg, "replaced.js"))
+      await writeFile(join(pkg, "replaced.js"), "contestant\n")
+      await rm(join(pkg, "deleted.js"))
+      await writeFile(join(pkg, "added.js"), "contestant\n")
+      expect(await exists(await lane("a"))).toBe(false)
+      release()
+      await settleLinkedBackTrees(root)
+
+      const next = join(await seed("generation-2-a"), "node_modules")
+      expect(await contents(next)).toEqual(fromCheckout)
+      expect(await exists(join(next, "pkg", "added.js"))).toBe(false)
+      expect(await inode(next)).toBe(await inode(join(first, "node_modules")))
+      for (const name of ["edited", "replaced"]) {
+        expect(await inode(next, name)).not.toBe(await inode(join(first, "node_modules"), name))
+      }
+      expect(await contents(join(first, "node_modules"))).toEqual([
+        "contestant\n",
+        "contestant\n",
+        undefined,
+        "checkout kept\n",
+      ])
+      expect(await contents(join(root, "node_modules"))).toEqual(fromCheckout)
+    })
+
+    test("goes on from where the worktree was renamed to, and adopting it waits for nothing", async () => {
+      const { root, manifest, seed, lane } = await checkout()
+      const release = holdBackground()
+      const spare = await seed("spare-0")
+      const records = await recordIgnoredSeed({ targetRoot: spare, manifest })
+      const adopted = join(spare, "..", "generation-1-a")
+      const moved = await holdLinkedBackTrees(spare)
+      await rename(spare, adopted)
+      moved(adopted)
+      const plan = await planIgnoredResync({
+        targetRoot: adopted,
+        manifest,
+        slotRoots: await listIgnoredRoots(adopted),
+        records,
+        canonical: quiet,
+        slot: quiet,
+      })
+      const applied = await applyIgnoredResync({ targetRoot: adopted, manifest, plan, clone: noCowClone })
+      expect(applied.kept).toBe(1)
+      expect(await exists(await lane("a"))).toBe(false)
+      release()
+      await settleLinkedBackTrees(root)
+      expect(await inode(await lane("a"))).toBe(await inode(join(adopted, "node_modules")))
+    })
+
+    test("gives way to a send, except one that waits for this lane", async () => {
+      const { root, manifest, clone, seed, lane } = await checkout()
+      const release = holdBackground()
+      await seed("generation-1-a")
+      const spare = await clone("spare-1")
+      let built = false
+      const background = applyIgnoredResync({
+        targetRoot: spare,
+        manifest,
+        plan: {
+          discard: [],
+          keep: [],
+          patch: new Map(),
+          reclone: ["node_modules"],
+          records: new Map(),
+          reasons: {},
+        },
+        clone: noCowClone,
+        background: true,
+      }).then(() => (built = true))
+      await Bun.sleep(300)
+      expect(built).toBe(false)
+      expect(await exists(await lane("a"))).toBe(false)
+      // Both lanes are held by work that stands aside, and a send needs one of each.
+      const sides = await Promise.all([seed("generation-2-a"), seed("generation-2-b")])
+      expect(await exists(await lane("a"))).toBe(true)
+      for (const side of sides) expect(await contents(join(side, "node_modules"))).toEqual(fromCheckout)
+      release()
+      await background
+      await settleLinkedBackTrees(root)
+      expect(await inode(join(spare, "node_modules"))).toBe(await inode(join(sides[1]!, "node_modules")))
+    })
+
+    test("leaves no lane and nothing in staging when the worktree goes first", async () => {
+      const { root, seed, lane } = await checkout()
+      for (const removal of ["abandoned", "deleted", "evicted"]) {
+        const release = holdBackground()
+        const side = await seed(`${removal}-0`)
+        if (removal === "abandoned") await abandonLinkedBackTrees(side)
+        if (removal === "deleted") await rm(side, { recursive: true })
+        if (removal === "evicted") await evictDependencyStore(root)
+        release()
+        await settleLinkedBackTrees(root)
+        expect(await storeStaging(root)).toEqual([])
+        if (removal === "evicted") expect(await exists(dependencyStorePath(root))).toBe(false)
+        else expect(await exists(await lane("a"))).toBe(false)
+      }
+      const side = await seed("generation-1-a")
+      await settleLinkedBackTrees(root)
+      expect(await inode(await lane("a"))).toBe(await inode(join(side, "node_modules")))
+    })
+
+    test("clears the staging of an engine that is gone, and no other", async () => {
+      const { root, seed } = await checkout()
+      const gone = Bun.spawnSync(["git", "--version"]).pid
+      const staging = join(dependencyStorePath(root), ".staging")
+      await mkdir(join(staging, `${gone}-left`, "pkg"), { recursive: true })
+      await mkdir(join(staging, `${process.ppid}-busy`), { recursive: true })
+      await seed("generation-1-a")
+      await settleLinkedBackTrees(root)
+      for (let look = 0; look < 40 && (await exists(join(staging, `${gone}-left`))); look++) await Bun.sleep(25)
+      expect(await storeStaging(root)).toEqual([`${process.ppid}-busy`])
+    })
   })
 
   test("retargets workspace junctions inside a kept hardlinked node_modules when a spare or slot is renamed", async () => {
@@ -769,6 +970,7 @@ describe("Arena ignored-content snapshot", () => {
     const chatPool = join(root, ".agent-duel", "worktrees", "chat-1")
     const slotGen1 = join(chatPool, "generation-1-a")
     await mkdir(chatPool, { recursive: true })
+    await settleLinkedBackTrees(root)
     await rename(spare, slotGen1)
     await writeFile(join(slotGen1, "packages", "shared", "index.js"), "export const where = 'generation-1-a'\n")
 

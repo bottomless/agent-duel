@@ -102,7 +102,12 @@ import { TRASH_DIRNAME } from "@/util/discard-tree"
 import { ArenaOrphanPools } from "./orphan-pools"
 import { ArenaUnvotedRelease } from "./unvoted-release"
 import { arenaDirectory } from "./database-upgrade"
-import { evictDependencyStore } from "./dependency-store"
+import {
+  abandonLinkedBackTrees,
+  evictDependencyStore,
+  holdBackgroundTrees,
+  holdLinkedBackTrees,
+} from "./dependency-store"
 import { ArenaDiskSpace } from "./disk-space"
 import { ArenaGitCorruption } from "./git-corruption"
 import { ArenaMemorySpace } from "./memory-space"
@@ -3773,6 +3778,7 @@ export const layer: Layer.Layer<
     const forgetSlot = Effect.fnUntraced(function* (directory: string) {
       yield* stopPreparation(directory)
       yield* promise(() => slotWatch.stop(directory)).pipe(Effect.ignore)
+      yield* promise(() => abandonLinkedBackTrees(directory)).pipe(Effect.ignore)
       slotStates.delete(slotKey(directory))
     })
 
@@ -4247,6 +4253,8 @@ export const layer: Layer.Layer<
       readonly observeSlot: Effect.Effect<RootObservation>
       /** The index was rebuilt without stat data, so every file is written anyway. */
       readonly indexRebuilt?: boolean
+      /** Nobody waits for this worktree, so copying into it gives way to a send. */
+      readonly background?: boolean
       readonly signal?: AbortSignal
     }) {
       const key = slotKey(input.directory)
@@ -4324,7 +4332,13 @@ export const layer: Layer.Layer<
       )
       const complete = Effect.gen(function* () {
         const applied = yield* promise(() =>
-          applyIgnoredResync({ targetRoot: input.directory, manifest: input.manifest, plan, signal: input.signal }),
+          applyIgnoredResync({
+            targetRoot: input.directory,
+            manifest: input.manifest,
+            plan,
+            background: input.background,
+            signal: input.signal,
+          }),
         ).pipe(
           // A stopped copy leaves some roots discarded and others half cloned. With no record, the
           // next sync of this worktree checks out and clones everything again.
@@ -4820,18 +4834,25 @@ export const layer: Layer.Layer<
       yield* stopPreparation(input.from)
       if (!inPlace) yield* promise(() => slotWatch.stop(input.from)).pipe(Effect.ignore)
       slotStates.delete(fromKey)
-      const adopted = yield* inDirectory(
-        input.chat.repository.root,
-        worktrees.adopt({
-          from: input.from,
-          to: input.to,
-          name: input.name,
-          ...(input.branch ? { branch: input.branch } : {}),
-          head: input.head,
-          baseTree: input.baseTree,
-        }),
-      ).pipe(Effect.mapError(error))
-      if (!inPlace) yield* forgetSlot(adopted.directory)
+      const adopted = yield* Effect.acquireUseRelease(
+        promise(() => holdLinkedBackTrees(input.from)),
+        () =>
+          inDirectory(
+            input.chat.repository.root,
+            worktrees.adopt({
+              from: input.from,
+              to: input.to,
+              name: input.name,
+              ...(input.branch ? { branch: input.branch } : {}),
+              head: input.head,
+              baseTree: input.baseTree,
+            }),
+          ).pipe(
+            Effect.mapError(error),
+            Effect.tap((info) => (inPlace ? Effect.void : forgetSlot(info.directory))),
+          ),
+        (release, exit) => Effect.sync(() => release(Exit.isSuccess(exit) ? exit.value.directory : undefined)),
+      )
       slotStates.set(slotKey(adopted.directory), {
         ignored: state?.ignored ?? new Map(),
         marks: state?.marks ?? new Map(),
@@ -7764,6 +7785,9 @@ export const layer: Layer.Layer<
       // Sides with no warm worktree take a project spare, which may still be building.
       const waitForPrewarm =
         turn.warmPreparation?.state === "ready" || refreshing ? Effect.void : awaitProjectPrewarm(store, chat)
+      // From here to the end of both environments. Not sooner: the prewarm is background work itself.
+      let releaseBackgroundTrees = () => {}
+      yield* Effect.addFinalizer(() => Effect.sync(() => releaseBackgroundTrees()))
       // Both sides are prepared at once: each has its own host repository and its own session. The
       // claim's shared steps tolerate a concurrent twin: the trash sweep removes with `force`, and
       // the exclude and config-boundary writes are serialized per file. The whole setup still runs under
@@ -7774,6 +7798,11 @@ export const layer: Layer.Layer<
           turn._id,
           "preparing_workspaces",
           waitForPrewarm.pipe(
+            Effect.andThen(
+              Effect.sync(() => {
+                releaseBackgroundTrees = holdBackgroundTrees()
+              }),
+            ),
             Effect.andThen(
               withRepositoryMutation(
                 repositoryLock,
@@ -8057,7 +8086,9 @@ export const layer: Layer.Layer<
         ).pipe(Effect.ignore)
         return outcomes
       })
-      const finishEnvironments = yield* Effect.cached(finishEnvironmentsWork)
+      const finishEnvironments = yield* Effect.cached(
+        finishEnvironmentsWork.pipe(Effect.ensuring(Effect.sync(() => releaseBackgroundTrees()))),
+      )
       const settlePreparedSide = Effect.fnUntraced(function* (side: typeof preparedA) {
         const run = side.run
         // A side that needs no staging this turn has no gate to hold its tools, so the starting state
@@ -10588,6 +10619,7 @@ export const layer: Layer.Layer<
               changed: new Set(),
               reason: "a new worktree has no history",
             }),
+            background: true,
           })
           yield* logSlotSync(context, info.directory, {
             syncPath: "created",
@@ -11436,6 +11468,7 @@ export const layer: Layer.Layer<
                 manifest,
                 observeSlot: slot.observeSlot,
                 indexRebuilt: slot.indexRebuilt,
+                background: true,
               }),
             )
             if (Exit.isSuccess(synced)) {
@@ -11485,6 +11518,7 @@ export const layer: Layer.Layer<
               base: snapshot,
               manifest,
               observeSlot: newSlot,
+              background: true,
             })
             const sync: SlotSyncTimings = {
               syncPath: "created",

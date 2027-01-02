@@ -258,6 +258,8 @@ export type IgnoredResyncApplyInput = {
   readonly trash?: string
   /** Maximum roots discarded or cloned at once. */
   readonly concurrency?: number
+  /** Nobody waits for this worktree, so its dependency roots give way to a send being prepared. */
+  readonly background?: boolean
   /**
    * Stops the resync between roots, and a root's clone between its children, rejecting with the
    * signal's reason. The worktree is then partly synced, and its records must not be trusted.
@@ -988,6 +990,7 @@ async function seedEntry(
     readonly canonicalRoot: string
     readonly targetRoot: string
     readonly overrideClone?: boolean
+    readonly background?: boolean
   },
 ): Promise<Seeded> {
   // Whatever is already at the target is not from the base tree: git only collapses a
@@ -1017,6 +1020,7 @@ async function seedEntry(
         target,
         staging,
         ...(entry.sourceIdentity ? { sourceStamp: entry.sourceIdentity } : {}),
+        ...(linkOptions.background ? { background: true } : {}),
         ...(signal ? { signal } : {}),
       })
       if (seededFromStore) return { kind: "cloned", omitted: [] }
@@ -2364,6 +2368,7 @@ export async function applyIgnoredResync(input: IgnoredResyncApplyInput): Promis
       canonicalRoot: canonical,
       targetRoot,
       overrideClone: (snapshotCloneFn.get(input.manifest) ?? cloneTree) !== clone,
+      ...(input.background ? { background: true } : {}),
     })
     leftOut.push(...seeded.omitted)
     if (seeded.kind === "left-out") return undefined

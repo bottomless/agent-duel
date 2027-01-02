@@ -1155,7 +1155,12 @@ dependency roots (`node_modules`, `.venv`, `venv`, `__pypackages__`, `.pixi`, `P
 from a two-lane store in `.agent-duel/dependency-store/` (`arena/dependency-store.ts`) rather than
 linked to the checkout itself: the two sides of a battle take separate lanes (`lane-0` and
 `lane-1`), and a side that adopts a worktree keeps the lane it came with unless its opponent took
-that one, because moving it links every package again while the user waits. Each lane refreshes from
+that one, because moving it links every package again while the user waits. On NTFS a hard link costs
+as much as a copied file, so the worktree that needs a lane first takes its fresh copy whole
+(`handOverFreshTree`) and the lane is linked back from it behind the battle. That lane is not there
+yet when the engine quits in between, and the next worktree copies again. Anything that renames or
+deletes a slot goes through `holdLinkedBackTrees` or `abandonLinkedBackTrees`, because Windows will
+not move a folder while a file in it is being linked. Each lane refreshes from
 the checkout and heals any file a previous contestant rewrote in place before reuse, workspace
 symlinks and Windows junctions are retargeted into the slot, mutable lock manifests and native
 `.node` addons are plain-copied, and transient bundler caches (`.cache`, `.tmp`, `.vite`, `.turbo`,
@@ -1266,7 +1271,10 @@ lock, so a vote, a send, or a prompt in another chat of the same repository does
 Those holds and a spare's claim take the lock as background work
 (`withBackgroundRepositoryMutation`): one at a time, and only while no send, vote or chat opening is
 waiting on it. The lock is otherwise first come first served, and on Windows each host copy holds it
-for one to three seconds, so a vote queued behind two spare claims waited 3.6 s.
+for one to three seconds, so a vote queued behind two spare claims waited 3.6 s. Filling the package
+folders of a spare or of the next pair runs outside the lock but shares the disk, so it also pauses
+while a send prepares its sides (`holdBackgroundTrees`). Work on a store lane that a send waits for
+does not pause.
 
 A new chat has no pool to adopt from, so its first send claims two worktrees and copies every
 ignored root into both. With a copy-on-write clone that is cheap; where the project volume has none
