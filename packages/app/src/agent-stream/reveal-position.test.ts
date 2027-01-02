@@ -24,4 +24,18 @@ describe("revealScrollDelta", () => {
   it("leaves an element that covers the viewport where it is", () => {
     expect(revealScrollDelta({ viewport, element: { top: 40, bottom: 900 } })).toBe(0);
   });
+
+  it("brings the end of an element too tall to fit into view when its end is what matters", () => {
+    const tall = { top: 40, bottom: 900 };
+    expect(revealScrollDelta({ viewport, element: tall, preferEnd: true })).toBe(200);
+    const above = { top: -900, bottom: -40 };
+    expect(revealScrollDelta({ viewport, element: above, preferEnd: true })).toBe(-740);
+  });
+
+  it("treats an element that fits the same way when its end is what matters", () => {
+    const inView = { top: 180, bottom: 620 };
+    expect(revealScrollDelta({ viewport, element: inView, preferEnd: true })).toBe(0);
+    const cutOffBelow = { top: 400, bottom: 840 };
+    expect(revealScrollDelta({ viewport, element: cutOffBelow, preferEnd: true })).toBe(288);
+  });
 });

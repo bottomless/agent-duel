@@ -1,3 +1,4 @@
+import { REDACTED_THINKING } from "@agent-duel/arena-service/reasoning"
 import { METADATA_KEY } from "./attachments"
 
 /**
@@ -228,6 +229,8 @@ const PASSED =
 // Lines a runner prints only when it succeeds, which settle a check whose exit code a pipe hid. A
 // real non-zero exit outranks them: vitest prints ✓ for each passing file before failing on coverage.
 const MASKED_PASSED = /✓ built in|Finished `?\w+`? profile|use Prettier code style/
+/** The URLs a Code Mode script passes to `fetch` as they are written; one it builds is not found. */
+const FETCHED = /\bfetch\(\s*["'`](https?:\/\/[^"'`\s$]+)/g
 const BACKGROUND = /resumed automatically when the command finishes|running in the background/i
 
 // `exit` is a failure known only from a non-zero exit code; `both` printed passing and failing results.
@@ -757,7 +760,10 @@ export function activity(
         const calls = record(state.metadata) && Array.isArray(state.metadata.toolCalls) ? state.metadata.toolCalls : []
         const names = [...new Set(calls.flatMap((call) => (record(call) ? [read(call.tool)] : [])))].filter(Boolean)
         const called = names.length > 0 ? ` calling ${clip(names.join(", "), 160)}` : ""
-        lines.push(`- ran a script${called}${failed ? ` → failed: ${error}` : ""}`)
+        // Web pages are read with `fetch` here since OpenCode 2.7 removed `webfetch`, and no call records one.
+        const urls = [...new Set([...read(input.code).matchAll(FETCHED)].map((match) => match[1]!))]
+        const fetched = urls.length > 0 ? ` that looked up ${clip(urls.join(", "), 160)}` : ""
+        lines.push(`- ran a script${called}${fetched}${failed ? ` → failed: ${error}` : ""}`)
         continue
       }
       if (tool === "webfetch" || tool === "websearch") {
@@ -1057,7 +1063,8 @@ export function checkFacts(run: Activity) {
 
 /**
  * Whether a side showed the voter anything after its prompt: text, reasoning, or a tool call. The
- * panes show reasoning, so it counts here although the judge never sees it.
+ * panes show reasoning, so it counts here although the judge never sees it. The thinking marker alone
+ * does not: it says nothing about the work, and a uniform stream opens with it before the model answers.
  */
 export function showedOutput(messages: readonly unknown[], promptMessageID: string) {
   return messages.some((value) => {
@@ -1069,7 +1076,9 @@ export function showedOutput(messages: readonly unknown[], promptMessageID: stri
       if (!record(part)) return false
       if (part.type === "tool") return true
       return (
-        (part.type === "text" || part.type === "reasoning") && typeof part.text === "string" && part.text.trim() !== ""
+        (part.type === "text" || part.type === "reasoning") &&
+        typeof part.text === "string" &&
+        (part.type === "reasoning" ? part.text.replaceAll(REDACTED_THINKING, "") : part.text).trim() !== ""
       )
     })
   })

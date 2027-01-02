@@ -842,7 +842,9 @@ choice while the battle runs sits there too. While neither result is selectable,
 button. When one result becomes selectable, the row becomes the same gray pill as the vote, with
 `Stop` in the middle and each side's place holding what applies to it: `Choose A early` or
 `Choose B early` on the finished side, and the working side's status (`Agent A is still working`,
-with its colour dot) on the other, as the pill's quiet part, where `Tie` sits at the vote. The
+with its colour dot) on the other, as the pill's quiet part, where `Tie` sits at the vote. A working
+side stopped for a question or permission says so there instead, and pressing it brings that pane's
+question into view, both in its thread and in the chat. The
 running row and the vote then read as one control in two states. In every such pill both sides
 share a width, the wider side's (`ArenaBalancedChoiceGroup`), so its middle, `Stop`, then `Tie`,
 then `Tie` with the models' names around it, sits at the exact centre and never moves. A hint line above the buttons
@@ -951,9 +953,15 @@ Product decisions that are settled, so they do not get relitigated per feature:
   Keep the exchange outside folded activity and between the work before and after it, including
   in archived battles and the applied winner's conversation. Interrupted questions remain visible
   as unanswered.
-- Completion notifications are for a voter who is elsewhere. Announce each completed agent and
-  the pair once its summary settles. Desktop notification settings let the voter disable either
-  category independently; sound has its own setting. Sidebar and Dock readiness do not wait for
+- An open question or permission stands out by depth, not colour: its card is raised like the
+  composer, the thread before it fades until the pointer is on it, and the waiting status reads at
+  full strength (`packages/app/src/arena/waiting-card.tsx`). Blue, amber, green, red and violet each
+  name something in a battle already; an amber card read as Agent B's. The sidebar dot stays amber,
+  since there it means waiting in every row.
+- Battle notifications are for a voter who is elsewhere. Announce each completed agent, the pair
+  once its summary settles, and an agent each time it stops for a question or permission, since it
+  does nothing until answered. Requests open at the same time are one stop. Desktop notification
+  settings let the voter disable each category independently; sound has its own setting. Sidebar and Dock readiness do not wait for
   the summary or depend on these preferences. Watching that chat suppresses the alerts.
 - Focusing an app window clears Dock attention. Keep the sidebar's pending decision until the
   vote, and show the last known decision when disconnected rather than treating it as complete.
@@ -1890,6 +1898,15 @@ part neither reads runs unchecked, and Core's own check no longer refuses a cont
 Core's scanner cannot read. That part is broken shell, which the shell rejects with its own error, or
 syntax both scanners miss. Refusing these as a write to `/` named a path the command never wrote, and
 models rewrote harmless commands over and over (113 refusals in November 2026). Battle off still asks.
+
+On Windows without Git Bash, commands run in PowerShell, and both checks read them by PowerShell's rules
+(`engine-runtime/windows-shell.ts`). Read as Bash, `C:\x` loses its backslash and becomes a file in the
+side, and `Set-Content` is an unknown program, so a contestant wrote into the checkout before the vote.
+The `CMDLETS` table there says which parameter of a cmdlet it writes to; add a cmdlet to it when a write
+goes unnoticed. Code handed to `cmd /c`, `powershell -Command` or `bash -c` is read by that shell's rules.
+The check picks the shell as Core does without a `shell` setting. It cannot see that setting, so
+`"shell": "powershell"` in a project's `opencode.json` beside an installed Git Bash is still read as Bash.
+
 These tool checks provide no operating-system sandbox. See [Gotchas](#gotchas) for unscanned paths
 and code. Programs' internal file operations also escape the scan, and searches from an ancestor
 can enumerate restricted descendants. Do not claim that it confines arbitrary code.
@@ -2009,7 +2026,10 @@ background command its contestant started, as it waits for background child agen
 command's result reaches the contestant, so a build or test that outlives its call is part of the
 answer the user votes on. A command listening on a port is a server: it does not hold the side and
 stays available for Preview under the
-[contestant environment lifetime](#the-canonical-spine-and-contestant-environments). The side stops
+[contestant environment lifetime](#the-canonical-spine-and-contestant-environments). A command the
+contestant started with `persistent: true`, such as a watcher or a desktop app, does not hold it
+either: the contestant says it outlives the answer. The same rules cover a child agent's commands, so a child reports when its turn ends instead of holding its report
+until they do (`childReportsWithoutCommands`). The side stops
 waiting for a command still running an hour after it started, which may never end, and for a finished
 command whose result has not arrived a minute after it exited. That minute counts from the exit, so a
 command that ran past the foreground limit still holds the side while its result is delivered. The model is told it will be resumed
@@ -2070,10 +2090,20 @@ Git lists ignored files such as `.env` as new. Each Git command that reads the r
 process of the side can lock them during the save.
 
 Windows also refuses to read a file another program has open, and Git reports both the same way. The
-save opens the file itself, where the two have different codes (`refuses` in `arena/git.ts`). A file in
-use is never left out, since its edit would be lost: the save waits two seconds for it, then fails, and
-Retry works once that program lets go. Git for Windows also stages the tracked files of a folder it
-cannot open as deleted, from its cache of folder listings, so the save turns that cache off once it sees
+save opens the file itself, where the two have different codes (`refuses` in `arena/git.ts`). A file
+in use is never left out, since its edit would be lost. The save waits two seconds for it, then asks
+Windows which programs have it open (`arena/held-files.ts`). When the side's own commands started all
+of them, by their markers, the save ends them and runs again, so a dev server that locks a file loses
+its preview. Any other program may hold the developer's unsaved work and is never ended. The side
+stays in its save, its run has `waitingForFile`, and the app names the program to close
+(`finalizeWhenPossible`). The message names no file, as it is often one the developer never opened:
+the Unity editor locks `Temp/UnityLockfile` and more like it, while Word, Excel and PowerPoint share
+their documents and block no save. The engine looks every second and saves the side by itself once
+the file is closed, so there is no Retry meanwhile. The finished side can be picked, and Stop ends
+the wait. An engine that quits while it waits saves the side at the next start, or waits again. When
+Windows names no program, or the save fails for another reason once the file is closed, the side
+fails and Retry saves it again. Git for Windows also stages the tracked files of a folder it cannot
+open as deleted, from its cache of folder listings, so the save turns that cache off once it sees
 such a folder.
 
 A merge, rebase or cherry-pick left in conflict is saved with its files as they are on disk, markers
@@ -2187,6 +2217,15 @@ field. Each layer has its own file:
   blocks and preserve plaintext from chunks without them. Replaying both copies of a structured
   chunk grows the request and can change the cached prefix. Tool continuation must not see the
   marker in place of its reasoning.
+  With `uniformThinking`, off by default, every chat stream shows thinking in the same shape. It opens
+  with the marker, leaves out chunks that show nothing, and sends an empty marker every 30 seconds while
+  the provider sends only those. Each reply carries an envelope with its first output, first tool call and
+  finish, compressed and padded to 8 KB for the first, 2 KB for the others, or double that until it fits.
+  A step adds 14 to 17 KB of them to the later requests of its tool loop, so past 2 MB of request the
+  sizes drop to 1 KB and 512 bytes. A service from before this option drops such an envelope, so a
+  rollback costs the running turns their reasoning. With the option on, the
+  engine's `ttftMs` times the opening marker, not the model. Turn it on only once every supported desktop
+  ignores the marker in `showedOutput`; an older one counts it as output.
   Envelopes are authenticated against the account, scope, and assignment using a key derived from the
   service's OpenRouter key. The service drops an envelope that does not open instead of failing the
   request. Reasoning never carries into a later battle, even if both contestants have the same
@@ -2540,7 +2579,8 @@ failed single-agent send stays in the queue for editing and retry.
 ## The reveal
 
 `identitiesRevealed` in `arena/domain.ts` governs the public projection. Resolution reveals both
-identities once either side has shown text, reasoning, or a tool call. Two cases stay blind:
+identities once either side has shown text, reasoning, or a tool call. A `Thinking redacted` marker
+alone is not reasoning: with `uniformThinking` it arrives before the model answers. Two cases stay blind:
 
 - A battle that failed during creation ends locally before the control plane answers. The chat
   shows **Battle couldn't start**; **Retry** sends the same prompt with a new pair.
@@ -2692,14 +2732,19 @@ before resolution aborts the battle at once (`abortUnresolved` in `arena/service
 sides are cancelled and settled, so no pane keeps reading as working, its worktrees go, and the chat
 is ready again. A turn startup finds in `creation_failed`, because the previous process stopped
 while ending it, is ended the same way rather than parked for Keep or Discard, which would name the
-pair. `interrupted_recovery` is where a turn lands when the daemon dies mid-battle. Quitting the
-desktop stops its daemon, so a quit while an agent or a side is working, or a decided battle is still
-being applied, asks first; Keep running leaves the daemon to finish, and the next launch takes it
-over (`quit-lifecycle.ts` in desktop). An apply cut off in `canonicalizing` is not resumed at
-startup: it waits in `canonicalization_failed` for the user's retry.
+pair. So is one it stopped in before both sides' files were in place (`battleNeverSetUp`), whatever
+state the turn has reached since: an unfilled worktree saves as a result with every missing file
+deleted, and choosing it once removed those files from the project. `worktrees_ready` marks the
+point where both sides are filled. Never offer or apply a result from before it. The app shows
+**Retry**, which sends the same prompt again. `interrupted_recovery` is where a turn lands when the
+daemon dies mid-battle. Quitting the desktop stops its daemon, so a quit while an agent or a side is
+working, or a decided battle is still being applied, asks first; Keep running leaves the daemon to
+finish, and the next launch takes it over (`quit-lifecycle.ts` in desktop). An apply cut off in
+`canonicalizing` is not resumed at startup: it waits in `canonicalization_failed` for the user's
+retry.
 
 A full disk does not end a battle (`arena/disk-space.ts`). Saving a side that meets one waits and
-tries again every 15 seconds (`finalizeWhenDiskAllows`): the contestant's work is still in its
+tries again every 15 seconds (`finalizeWhenPossible`): the contestant's work is still in its
 worktree, and finalize moves the side's refs on from whatever an earlier attempt wrote. Event writes
 it refused leave a gap marker, written once there is room, and the battle goes on; any other refused
 event write still fails the turn. While either waits, the turn has `waitingForDiskSince` and the app
@@ -2750,8 +2795,9 @@ automatically at startup: it spends on both contestants before the voter returns
 be intended to stop the work. Two cases still recover as a
 stopped battle (`canReopenInterruptedBattle`): one the voter was already stopping, and one with a side
 whose environment never finished copying (`environmentReadyAt`), since a resumed contestant would
-work without those files. Engines before this parked every interrupted battle as stopped; startup
-reopens those once (`reopenParkedInterruptedTurn`).
+work without those ignored files. Its tracked and uncommitted files are complete, so a side can
+still be chosen. Engines before this parked every interrupted battle as stopped; startup reopens
+those once (`reopenParkedInterruptedTurn`).
 
 Core gives each shell its own process group, so a shell survives an engine that dies without
 teardown. It would keep writing into the worktree, and a resumed contestant that runs the command
@@ -2795,12 +2841,14 @@ steers are answered.
 The desktop lets Core budget up to 256,000 output tokens for either contestant. OpenRouter
 filters endpoints by requested output length even when the call succeeds. Using the top provider's
 limit alone can silently drop a cheaper or faster provider. Save the model ceiling privately at
-the draw. For each attempt, use the largest output shared by the endpoints that can serve the
-previous budget under that attempt's routing rules. A Gemini signature can narrow the choice to
-one provider. A retry can remove that pin or exclude a busy host, so start from the caller's
-budget each time and fit it to the remaining context. A previous answer from a provider alone
-does not pin the next request to it. Missing catalog data and older draws keep the previous
-budget of 32,000 or less on a small window. Title and other utility calls keep their smaller budget.
+the draw. The catalog has listed a wrong ceiling of 4,096, so a draw saves 256,000 for any ceiling
+below 32,000 and the endpoints set the budget. For each attempt, use the largest output shared by
+the endpoints that can serve the previous budget under that attempt's routing rules. A Gemini
+signature can narrow the choice to one provider. A retry can remove that pin or exclude a busy
+host, so start from the caller's budget each time and fit it to the remaining context. A previous
+answer from a provider alone does not pin the next request to it. Missing catalog data and older
+draws keep the previous budget of 32,000 or less on a small window. Title and other utility calls
+keep their smaller budget.
 
 Endpoints can change after the draw. If OpenRouter reports that no endpoint accepts the requested
 parameters before generation starts, the service retries a larger request once at 32,000 with
@@ -2896,6 +2944,13 @@ side only that side runs again:
 | Failed for any other reason            | Continues from its last finished step (`prompts.loop`)                     |
 | Cut off by an engine restart           | Continues its cut-off response, only with every other cut-off side (above) |
 | Answered, but its result was not saved | Saves it again with no model call (`prompts.join`)                         |
+| Its folder was deleted                 | Never: the pane says its files were deleted                                |
+
+A side's folder is inside the project, so Git run in one that lost its `.git` finds the developer's
+checkout and reads or changes that. Deleting `.agent-duel` while an agent works leaves that folder
+behind, empty, on Windows. Check `hasOwnCheckout` (`arena/git.ts`) before Git or an agent works in a
+side's folder again. A side's own commands get `.agent-duel` as `GIT_CEILING_DIRECTORIES`
+(`gitCeiling`), so an agent still running then gets "not a git repository" instead.
 
 Retry adds no visible message, so the battle stays blind. The pane and the applied turn's
 **Worked for** footer show the winner's active time across attempts, excluding the wait before

@@ -52,6 +52,17 @@ export type DiscardStage = (typeof DiscardStage)[number]
 /** What `error` on a run starts with when its result could not be saved. */
 export const RESULT_NOT_SAVED_MESSAGE = "Arena result finalization failed"
 
+/** In a run's `error` once its folder was deleted. Nothing is left there to save or to go on from. */
+export const SIDE_FILES_DELETED_MESSAGE = "This side’s files were deleted."
+
+/** A line in a run's `error` when a program kept one of its files from being saved. */
+export function fileInUseMessage(file: string, program?: string) {
+  return `${program || "Another program"} has “${file}” open, so this side’s changes could not be saved. Close it and try again.`
+}
+
+export const FILE_IN_USE_MESSAGE =
+  /^.+ has “.+” open, so this side’s changes could not be saved\. Close it and try again\.$/m
+
 export type VoteResolution = {
   readonly kind: "vote"
   readonly vote: Vote
@@ -78,6 +89,12 @@ export type AbortedResolution = {
   /** False when the battle ended before either side could show anything; see `identitiesRevealed`. */
   readonly revealed?: false
 }
+
+/** The states a battle nobody decided can be ended from. The waiting ones only for `battleNeverSetUp`. */
+export type AbortableState = Extract<
+  BattleState,
+  "creation_failed" | "finalization_failed" | "interrupted_recovery" | "awaiting_vote" | "awaiting_stop_resolution"
+>
 
 export type Resolution = VoteResolution | StoppedResolution | EarlyResolution | AbortedResolution
 
@@ -355,13 +372,13 @@ export function runFailure(run: Pick<RetryableRun, "error" | "failure" | "errorR
 
 /**
  * What Retry does for this side, or nothing when it has nothing to retry: a side that finished or
- * stopped, a content filter, a model failure out of retries, or a side whose result can never be
- * applied. A run whose save failed records no `failure` when its model had finished, so that one
- * is only saved again.
+ * stopped, a content filter, a model failure out of retries, a side whose files were deleted, or one
+ * whose result can never be applied. A run whose save failed records no `failure` when its model had
+ * finished, so that one is only saved again.
  */
 export function retryAction(run: RetryableRun): RetryAction | undefined {
   if (run.finalizedAt === undefined || run.worktreeRemovedAt !== undefined) return undefined
-  if (run.applicability === "blocked") return undefined
+  if (run.applicability === "blocked" || run.error?.includes(SIDE_FILES_DELETED_MESSAGE)) return undefined
   if (run.runState === "interrupted") return "resume"
   if (run.runState !== "error") return undefined
   if (run.error?.startsWith(RESULT_NOT_SAVED_MESSAGE) && run.failure === undefined) return "save"
@@ -449,6 +466,19 @@ export function canResumeBattle(
     interrupted.length > 0 &&
     interrupted.every((run) => run.finalizedAt !== undefined && run.worktreeRemovedAt === undefined)
   )
+}
+
+/**
+ * Did the engine stop before both contestants' files were in place?
+ *
+ * A worktree is checked out with no files, then filled. Until both are, a side's saved result can
+ * read as every file deleted, so it must never be offered or applied. `worktrees_ready` is stamped
+ * only once both are filled. A turn without the `creating` stamp says nothing either way.
+ */
+export function battleNeverSetUp(turn: {
+  readonly transitionTimestamps?: Partial<Record<BattleState, Date>>
+}): boolean {
+  return turn.transitionTimestamps?.creating !== undefined && turn.transitionTimestamps.worktrees_ready === undefined
 }
 
 /**

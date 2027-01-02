@@ -36,10 +36,15 @@ type MarkdownStyleMapping = (
 // function identity changes, so the mapping for a given set has to be stable.
 const markdownStyles = new Map<string, MarkdownStyleMapping>();
 
-function markdownStyle(compact: boolean, muted: boolean, variant: Required<MarkdownStyleVariant>) {
+function markdownStyle(
+  compact: boolean,
+  muted: boolean,
+  medium: boolean,
+  variant: Required<MarkdownStyleVariant>,
+) {
   // Muted text is for compact surfaces only.
   const mutedText = compact && muted;
-  const key = `${compact}|${mutedText}|${variant.subdued}|${variant.flatHeadings}|${variant.proseMeasure}`;
+  const key = `${compact}|${mutedText}|${medium}|${variant.subdued}|${variant.flatHeadings}|${variant.proseMeasure}`;
   let mapping = markdownStyles.get(key);
   if (!mapping) {
     // Reading the breakpoint here makes Unistyles restyle the text when the layout crosses it.
@@ -49,6 +54,7 @@ function markdownStyle(compact: boolean, muted: boolean, variant: Required<Markd
         createMarkdownStyles(theme, {
           compact,
           muted: mutedText,
+          medium,
           blockGap: resolveDensity(rt, density.blockGap),
         }),
         variant,
@@ -63,6 +69,8 @@ export interface MarkdownRendererProps extends MarkdownImageContext, MarkdownSty
   compact?: boolean;
   /** Muted text colour. Compact surfaces only. */
   muted?: boolean;
+  /** Medium weight, for text that names the surface it heads. */
+  medium?: boolean;
   selectable?: boolean;
   streaming?: boolean;
   onLinkPress?: (url: string) => unknown;
@@ -97,6 +105,7 @@ const MarkdownPart = memo(function MarkdownPart({
   text,
   compact = false,
   muted = false,
+  medium = false,
   selectable = true,
   streaming = false,
   onLinkPress,
@@ -165,7 +174,11 @@ const MarkdownPart = memo(function MarkdownPart({
             <ThemedMarkdown
               key={`${segment.kind}:${segment.id}`}
               markdown={segment.source}
-              uniProps={markdownStyle(compact, muted, { subdued, flatHeadings, proseMeasure })}
+              uniProps={markdownStyle(compact, muted, medium, {
+                subdued,
+                flatHeadings,
+                proseMeasure,
+              })}
               flavor="github"
               selectable={selectable}
               md4cFlags={MD4C_FLAGS}

@@ -424,6 +424,8 @@ export const ArenaRunSchema = z
     promptMessageID: z.string().optional(),
     // The files in conflict in a merge the side left open. Its result holds them as they are.
     unmergedPaths: z.array(z.string()).optional(),
+    // The save waits until the program closes this file of the side, and then goes on by itself.
+    waitingForFile: z.object({ file: z.string(), program: z.string() }).optional(),
     diff: z
       .object({
         files: z.number(),

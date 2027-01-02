@@ -2,6 +2,10 @@ import { timingSafeEqual } from "node:crypto"
 import { Context, Effect, Exit, Layer, Result, Scope } from "effect"
 import { HttpEffect, HttpRouter, HttpServer } from "effect/http"
 import { OpenApi } from "effect/http-api"
+import { Bus } from "@opencode/core/bus"
+import { CodeModeApi } from "@opencode/core/codemode/api"
+import { Database } from "@opencode/core/database/database"
+import { Job } from "@opencode/core/job"
 import { Session as CoreSession } from "@opencode/core/session"
 import { WellKnown } from "@opencode/core/wellknown"
 import { Agent } from "@opencode/schema/agent"
@@ -11,6 +15,7 @@ import { Provider } from "@opencode/schema/provider"
 import { createRoutes } from "@opencode/server/routes"
 import type { ServerOptions } from "@opencode/server/options"
 import { Api } from "@opencode/server/api"
+import { makeGlobalNode } from "@opencode/util/effect/app-node"
 import { Observability } from "@opencode/util/observability"
 import { sanitizeV2, type HiddenError } from "@/arena/v2-privacy"
 import { arenaCredentials, hashArenaControlToken } from "@/arena/credentials"
@@ -620,8 +625,39 @@ const noWellKnown = WellKnown.node.replace(
   ),
 )
 
+/**
+ * Code Mode scripts can call the engine's own API with `fetch("opencode://…")` since OpenCode 2.7. It lists, reads,
+ * prompts and deletes any session, so a contestant could reach the other side, and it skips this server's `boundary`.
+ * Core compares against its own `unavailable` object to leave the API out of the model's instructions too.
+ */
+const noCodeModeApi = CodeModeApi.node.replace(Layer.succeed(CodeModeApi.Service, CodeModeApi.unavailable))
+
+/**
+ * Since OpenCode 2.7 a child agent's report waits until the child's background commands end, and its job runs as
+ * long. A dev server the child leaves for Preview never ends, so its side would never finish. Here a child reports
+ * when its turn ends; a command that ends later wakes the child, which reports again, and `awaitedShells` decides
+ * which commands a side waits for. Only that hold reads `unacknowledgedBackground`.
+ */
+const childReportsWithoutCommands = Job.node.replace(
+  makeGlobalNode({
+    service: Job.Service,
+    layer: Layer.effect(
+      Job.Service,
+      Effect.map(Job.make, (jobs) =>
+        Job.Service.of({
+          ...jobs,
+          unacknowledgedBackground: jobs.unacknowledgedBackground.pipe(
+            Effect.map((items) => items.filter((item) => item.recovery.kind !== "shell")),
+          ),
+        }),
+      ),
+    ),
+    deps: [Database.node, Bus.node],
+  }),
+)
+
 /** What the engine replaces in OpenCode's standard route graph. */
-export const engineReplacements = [noWellKnown]
+export const engineReplacements = [noWellKnown, noCodeModeApi, childReportsWithoutCommands]
 
 async function buildRuntime(options: ServerOptions): Promise<Runtime> {
   // Read when each Location's flags are built, so set it before the route graph exists.

@@ -4,7 +4,11 @@ import { useTranslation } from "react-i18next";
 import { useCallback, useEffect, useState, type ReactNode } from "react";
 import { Text, View, type LayoutChangeEvent } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
-import type { ArenaSide, ArenaSnapshot } from "@getpaseo/protocol/arena/rpc-schemas";
+import type { ArenaRun, ArenaSide, ArenaSnapshot } from "@getpaseo/protocol/arena/rpc-schemas";
+import { PressHighlight } from "@/components/ui/press-highlight";
+import { readMeasuredWidth } from "@/hooks/use-container-width";
+import { announceArenaJumpToPane } from "./jump-to-pane";
+import { arenaRunWaitingReason } from "./run-stats";
 import {
   ArenaRunningPillButton,
   ArenaSideChoiceButton,
@@ -236,10 +240,13 @@ function runningRetrySide(
 
 /** The line above the pill that says why the usual choices changed, if they did. */
 function decisionHint(phase: ArenaDecisionPhase): string | null {
-  // While running, the line names only a failure that Retry beside it can continue.
+  // While running, the line names only a failure that Retry beside it can continue, or the program
+  // a save waits for, which needs no button: closing it is enough.
   if (phase.kind === "running") {
     const failed = runningRetrySide(phase);
-    return failed ? i18n.t("arena.sideFailed", { side: failed.toUpperCase() }) : null;
+    if (failed) return i18n.t("arena.sideFailed", { side: failed.toUpperCase() });
+    const held = phase.a.run?.waitingForFile ?? phase.b.run?.waitingForFile;
+    return held ? i18n.t("arena.savesWhenClosed", { program: held.program }) : null;
   }
   if (phase.kind === "awaiting_stop_resolution") return stoppedHint(phase);
   if (phase.kind !== "awaiting_vote") return null;
@@ -430,17 +437,76 @@ function DecisionChoices({
   );
 }
 
-/** A side still working, named in its own place in the row with its colour. */
-function WorkingStatus({ side }: { side: ArenaSide }) {
+/** What a side waits for, or that it works, named so the pill reads the same as the pane. */
+function workingStatusLabel(
+  waiting: "question" | "permission" | "save" | null,
+  side: string,
+): string {
+  if (waiting === "save") return i18n.t("arena.agentWaitingToSave", { side });
+  if (waiting === "question") return i18n.t("arena.agentWaitingAnswer", { side });
+  if (waiting === "permission") return i18n.t("arena.agentWaitingPermission", { side });
+  return i18n.t("arena.agentWaiting", { side });
+}
+
+/**
+ * A side still working, named in its own place in the row with its colour. A side blocked on a
+ * question or permission reads at full strength instead, and presses bring its pane's
+ * question or permission card into view.
+ */
+function WorkingStatus({
+  side,
+  run,
+  turnId,
+}: {
+  side: ArenaSide;
+  run: ArenaRun | undefined;
+  turnId: string | undefined;
+}) {
   const { t } = useTranslation();
+  const waiting = run ? arenaRunWaitingReason(run) : null;
+  const sideLabel = side.toUpperCase();
+  const handlePress = useCallback(() => {
+    if (turnId) announceArenaJumpToPane(turnId, side);
+  }, [side, turnId]);
+  if (!waiting) {
+    return (
+      <View style={styles.working} testID={`arena-working-${side}`}>
+        <View style={[styles.workingDot, side === "a" ? styles.workingDotA : styles.workingDotB]} />
+        <Text style={styles.workingText}>
+          {workingStatusLabel(run?.waitingForFile ? "save" : null, sideLabel)}
+        </Text>
+      </View>
+    );
+  }
   return (
-    <View style={styles.working} testID={`arena-working-${side}`}>
-      <View style={[styles.workingDot, side === "a" ? styles.workingDotA : styles.workingDotB]} />
-      <Text style={styles.workingText}>
-        {t("arena.agentWaiting", { side: side.toUpperCase() })}
-      </Text>
-    </View>
+    <PressHighlight
+      style={styles.working}
+      onPress={handlePress}
+      testID={`arena-working-${side}`}
+      accessibilityRole="button"
+      accessibilityLabel={t(
+        waiting === "question" ? "arena.agentWaitingAnswer" : "arena.agentWaitingPermission",
+        { side: sideLabel },
+      )}
+    >
+      <View style={[styles.workingDot, styles.workingDotWaiting]} />
+      <Text style={styles.workingTextWaiting}>{workingStatusLabel(waiting, sideLabel)}</Text>
+    </PressHighlight>
   );
+}
+
+/** Stop between the two sides, with the row's frame, gaps and the pill's padding. */
+const RUNNING_MIDDLE_ROOM = 160;
+/** Room for a side's Choose early. */
+const RUNNING_SIDE_MIN_WIDTH = 160;
+
+/**
+ * How wide a side's place may get while the battle runs: half of what the chat leaves beside Stop,
+ * so a waiting side's longer status stays on one line where there is room and wraps where not.
+ */
+export function runningSideMaxWidth(pillWidth: number | null): number {
+  if (pillWidth === null) return Number.MAX_SAFE_INTEGER;
+  return Math.max(RUNNING_SIDE_MIN_WIDTH, Math.floor((pillWidth - RUNNING_MIDDLE_ROOM) / 2));
 }
 
 /**
@@ -453,19 +519,27 @@ function WorkingStatus({ side }: { side: ArenaSide }) {
 function RunningSides({
   phase,
   actions,
+  turnId,
+  pillWidth,
 }: {
   phase: Extract<ArenaDecisionPhase, { kind: "running" }>;
   actions: ArenaBattleActions;
+  turnId: string | undefined;
+  pillWidth: number | null;
 }) {
   const waiting = arenaRunningWaitingSide(phase);
   const slot = (side: ArenaSide) => {
     const canPick = side === "a" ? phase.canPickA : phase.canPickB;
     if (canPick) return <BattlePaneDecision side={side} phase={phase} actions={actions} />;
-    return waiting === side ? <WorkingStatus side={side} /> : null;
+    const run = side === "a" ? phase.a.run : phase.b.run;
+    return waiting === side ? <WorkingStatus side={side} run={run} turnId={turnId} /> : null;
   };
   // The sides share a width, so Stop sits at the exact centre, where Tie will be at the vote.
   return (
-    <ArenaBalancedChoiceGroup testID="arena-battle-choice-row">
+    <ArenaBalancedChoiceGroup
+      testID="arena-battle-choice-row"
+      sideMaxWidth={runningSideMaxWidth(pillWidth)}
+    >
       {slot("a")}
       <BattleStopDecision phase={phase} actions={actions} />
       {slot("b")}
@@ -477,12 +551,16 @@ function RunningSides({
 function DecisionRow({
   phase,
   actions,
+  turnId,
+  pillWidth,
 }: {
   phase: ArenaDecisionPhase;
   actions: ArenaBattleActions;
+  turnId: string | undefined;
+  pillWidth: number | null;
 }) {
   if (phase.kind === "running" && (phase.canPickA || phase.canPickB)) {
-    return <RunningSides phase={phase} actions={actions} />;
+    return <RunningSides phase={phase} actions={actions} turnId={turnId} pillWidth={pillWidth} />;
   }
   if (!pillHasChoice(phase)) return null;
   return <DecisionChoices phase={phase} actions={actions} />;
@@ -519,8 +597,14 @@ export function ArenaDecisionPill({
   const hostedScope = arenaHostedButtonScope(snapshot);
   const hostedPage = useHostedButtonPage(serverId, "battle", hostedScope);
   const hostedFrames = useHostedButtonFrames(hostedScope, hostedPage, BATTLE_CHOICES);
+  const [pillWidth, setPillWidth] = useState<number | null>(null);
   const handleLayout = useCallback(
-    (event: LayoutChangeEvent) => onHeightChange(event.nativeEvent.layout.height),
+    (event: LayoutChangeEvent) => {
+      onHeightChange(event.nativeEvent.layout.height);
+      // A hidden chat measures 0, which is not its width.
+      const width = readMeasuredWidth(event);
+      if (width !== null) setPillWidth(width);
+    },
     [onHeightChange],
   );
   useEffect(() => {
@@ -554,6 +638,8 @@ export function ArenaDecisionPill({
           key={`${snapshot.turn?.id}:${snapshot.turn?.decisionRevision ?? 0}`}
           phase={phase}
           actions={actions}
+          turnId={snapshot.turn?.id}
+          pillWidth={pillWidth}
         />
       </HostedButtonFrames>
     );
@@ -625,6 +711,14 @@ const styles = StyleSheet.create((theme) => ({
   },
   workingText: {
     color: theme.colors.foregroundMuted,
+    fontSize: theme.fontSize.base,
+  },
+  // A side stopped for the user reads at full strength. Amber would name Agent B.
+  workingDotWaiting: {
+    backgroundColor: theme.colors.foreground,
+  },
+  workingTextWaiting: {
+    color: theme.colors.foreground,
     fontSize: theme.fontSize.base,
   },
 }));

@@ -393,6 +393,10 @@ test("a side waits up to an hour for its running commands and briefly for undeli
   expect(await awaited([{ shellID: "sh_done", running: false, started: now - 200_000, pid: 2 }])).toBe(1)
   // A server is kept for Preview, and a command still running after the limit would hold the side forever.
   expect(await awaited([{ shellID: "sh_server", running: true, started: now - 130_000, pid: 3 }])).toBe(0)
+  // One the contestant means to outlive its answer is not waited for either, listening or not, until it exits.
+  const persistent = { shellID: "sh_watch", running: true, started: now - 1_000, pid: 5, persistent: true }
+  expect(await awaited([persistent])).toBe(0)
+  expect(await awaited([{ ...persistent, running: false, completed: now - 1 }])).toBe(1)
   // A test suite still running past the foreground limit holds the side, up to the background wait limit.
   const slow = { shellID: "sh_slow", running: true, started: now - MAX_FOREGROUND_TIMEOUT_MS, pid: 4 }
   expect(await awaited([slow])).toBe(1)
@@ -425,13 +429,15 @@ test("a job whose shell this engine does not have ran under an engine that died,
     job("sh_live", "running"),
     job("sh_dead", "running"),
     { ...job("sh_done", "completed"), time: { started: 1_000, completed: 2_000 } } as JobInfo.Info,
+    { ...job("sh_watch", "running"), persistent: true } as JobInfo.Info,
     // Finished before its engine died, with a result nothing will deliver now.
     job("sh_lost", "completed"),
   ]
-  const pending = pendingShellsOf(jobs, [{ id: "sh_live", pid: 42 }], "ses_side", new Set(["sh_live", "sh_done"]))
+  const pending = pendingShellsOf(jobs, [{ id: "sh_live", pid: 42 }], "ses_side", new Set(["sh_live", "sh_done", "sh_watch"]))
   expect(pending).toEqual([
     { shellID: "sh_live", running: true, started: 1_000, pid: 42 },
     { shellID: "sh_done", running: false, started: 1_000, completed: 2_000 },
+    { shellID: "sh_watch", running: true, started: 1_000, persistent: true },
   ])
   // A command that just exited has left the running list but is still known: its result is on its way.
   expect(pendingShellsOf([job("sh_exited", "running")], [], "ses_side", new Set(["sh_exited"]))).toEqual([

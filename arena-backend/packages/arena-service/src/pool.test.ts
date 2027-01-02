@@ -1,6 +1,17 @@
-import { describe, expect, test } from "bun:test"
+import { describe, expect, spyOn, test } from "bun:test"
 import type { ArenaDb } from "./collection"
-import { sampleOne, samplePair, validateCatalog, validateOpenRouter, type ModelPool, type ModelProfile } from "./pool"
+import {
+  DEFAULT_MODEL_OUTPUT_LIMIT,
+  MAX_MODEL_OUTPUT_LIMIT,
+  modelLimits,
+  sampleOne,
+  samplePair,
+  validateCatalog,
+  validateOpenRouter,
+  type ModelPool,
+  type ModelProfile,
+} from "./pool"
+import { endpointOutputReader } from "./endpoint-output"
 import { createArenaService } from "./service"
 import { mediumModel } from "./default-pool"
 
@@ -71,12 +82,79 @@ describe("Arena model pool", () => {
   })
 
   test("keeps only positive integer output limits for the exact catalog models", () => {
-    const first = { ...catalogModel(pool[0]), top_provider: { max_completion_tokens: 16_384 } }
+    const first = { ...catalogModel(pool[0]), top_provider: { max_completion_tokens: 65_536 } }
     for (const invalid of [undefined, null, 0, -1, 2.5, "90000", Number.MAX_SAFE_INTEGER + 1]) {
       const second = { ...catalogModel(pool[1]), top_provider: { max_completion_tokens: invalid } }
       const outputs = validateCatalog(pool, { data: [second, catalogModel(pool[2]), first] })
-      expect(outputs).toEqual(new Map([[pool[0].canonicalSlug, 16_384]]))
+      expect(outputs).toEqual(new Map([[pool[0].canonicalSlug, 65_536]]))
     }
+  })
+
+  test("a catalog output limit below the default leaves a new assignment's cap to its endpoints", async () => {
+    const warnings: unknown[][] = []
+    const warn = spyOn(console, "warn").mockImplementation((...args: unknown[]) => void warnings.push(args))
+    const saved: { assignments: { model: ModelProfile }[] }[] = []
+    const outputs = new Map<string, number>([
+      [pool[0].canonicalSlug, 4_096],
+      [pool[1].canonicalSlug, 65_536],
+    ])
+    const arena = createArenaService({
+      resolveCaller: async () => ({ id: "user-1" }),
+      db: async () =>
+        ({
+          collection: () => ({
+            findOne: async () => null,
+            insertOne: async (document: (typeof saved)[number]) => void saved.push(document),
+          }),
+        }) as unknown as ArenaDb,
+      pool: [pool[0], pool[1]],
+      openRouterApiKey: "server-secret",
+      fetch: async () =>
+        Response.json({
+          data: [pool[0], pool[1], mediumModel].map((profile) => ({
+            ...catalogModel(profile),
+            top_provider: { max_completion_tokens: outputs.get(profile.canonicalSlug) },
+          })),
+        }),
+    })
+    try {
+      const response = await arena.assignments(
+        new Request("https://control.test/api/arena/assignments", {
+          method: "POST",
+          headers: { Authorization: "Bearer session", "Content-Type": "application/json" },
+          body: JSON.stringify({ action: "create", kind: "battle", scopeID: "turn-1" }),
+        }),
+      )
+      expect(response.status).toBe(200)
+    } finally {
+      warn.mockRestore()
+    }
+    const models = new Map(saved[0]!.assignments.map(({ model }) => [model.canonicalSlug, model]))
+    const low = models.get(pool[0].canonicalSlug)!
+    expect(low.maxCompletionTokens).toBe(MAX_MODEL_OUTPUT_LIMIT)
+    const requested = (response: () => Response) =>
+      endpointOutputReader(async () => response(), () => new Date(0))(low, modelLimits(low).output, {})
+    const endpoint = (limit: number) => () =>
+      Response.json({
+        data: {
+          endpoints: [
+            {
+              tag: "host",
+              pricing: { prompt: "0", completion: "0" },
+              supported_parameters: ["max_tokens", "reasoning", "reasoning_effort"],
+              max_completion_tokens: limit,
+            },
+          ],
+        },
+      })
+    expect(await requested(endpoint(131_072))).toBe(131_072)
+    expect(await requested(endpoint(4_096))).toBe(DEFAULT_MODEL_OUTPUT_LIMIT)
+    expect(models.get(pool[1].canonicalSlug)!.maxCompletionTokens).toBe(65_536)
+    expect(warnings).toEqual([
+      ["[arena-service] Ignoring a catalog output limit below the default", pool[0].canonicalSlug, 4_096],
+    ])
+    // A smaller limit from the profile itself still applies.
+    expect(modelLimits({ ...low, limits: { output: 4_096 } }).output).toBe(4_096)
   })
 
   test("a batch variant sharing the canonical slug cannot supply the chat limit", () => {

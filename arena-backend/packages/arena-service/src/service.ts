@@ -51,6 +51,11 @@ export type ArenaServiceOptions = {
    */
   readonly streamRecovery?: boolean
   /**
+   * Every contestant stream shows thinking in the same shape: the same events at the same points, with
+   * the sealed thinking in fixed sizes. Off by default.
+   */
+  readonly uniformThinking?: boolean
+  /**
    * Keeps every battle call's request as OpenRouter received it and its raw response
    * (`generation-capture.ts`). Off by default: only the control plane turns it on. A BYOK service
    * stores into the voter's own machine, where the real model, tool ids and reasoning would unblind
@@ -108,6 +113,7 @@ export function createArenaService(options: ArenaServiceOptions): ArenaService {
     webSearchRateLimit:
       options.webSearchRateLimit === null ? undefined : (options.webSearchRateLimit ?? defaultWebSearchRateLimit),
     streamRecovery: options.streamRecovery ?? true,
+    uniformThinking: options.uniformThinking ?? false,
     captureGenerations: options.captureGenerations ?? false,
     readEndpointLabel: options.recordEndpointLabels ? endpointLabelReader(now) : undefined,
     mediaStore: options.mediaStore,

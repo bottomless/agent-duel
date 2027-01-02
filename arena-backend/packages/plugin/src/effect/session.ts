@@ -1,5 +1,5 @@
 import type { ExperimentalSessionApi, SessionApi } from "@opencode/client/effect/api"
-import type { GenerationOptionsFields, LLMRequest, StreamOptions, SystemPart } from "@opencode/ai/effect"
+import type { GenerationOptionsFields, StreamOptions, SystemPart, TextRequest } from "@opencode/ai/effect"
 import type { Agent } from "@opencode/schema/agent"
 import type { Model } from "@opencode/schema/model"
 import type { PromptInput } from "@opencode/schema/prompt-input"
@@ -99,7 +99,7 @@ export interface SessionRequestPreflight {
   readonly agent: Agent.ID
   readonly model: Model.Ref
   readonly kind: SessionRequestKind
-  readonly request: LLMRequest
+  readonly request: TextRequest
   readonly options: StreamOptions
   decision: "send" | "compact"
 }

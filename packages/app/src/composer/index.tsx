@@ -124,7 +124,7 @@ import {
   useHostRuntimeClient,
   useHostRuntimeIsConnected,
 } from "@/runtime/host-runtime";
-import { deleteAttachments } from "@/attachments/service";
+import { deleteAttachments, holdSavedAttachments } from "@/attachments/service";
 import { persistSendableImages, UnreadableImageError } from "@/attachments/sendable-image";
 import { filesToImageAttachments, type ClipboardFiles } from "@/utils/image-attachments-from-files";
 import { resolveAgentControlsMode } from "@/composer/agent-controls/mode";
@@ -1961,19 +1961,21 @@ function ComposerContentImpl({
     [t],
   );
 
-  const addImagesAndReportErrors = useCallback(
-    (result: { attachments: ImageAttachment[]; errors: unknown[] }) => {
-      if (result.attachments.length > 0) addImages(result.attachments);
-      reportImageErrors(result.errors);
-    },
+  const attachImages = useCallback(
+    (persistImages: () => Promise<{ attachments: ImageAttachment[]; errors: unknown[] }>) =>
+      holdSavedAttachments(async () => {
+        const { attachments: images, errors } = await persistImages();
+        if (images.length > 0) addImages(images);
+        reportImageErrors(errors);
+      }),
     [addImages, reportImageErrors],
   );
 
   const handlePickImage = useCallback(async () => {
     const picked = await pickImages();
     if (!picked?.length) return;
-    addImagesAndReportErrors(await persistSendableImages(picked));
-  }, [addImagesAndReportErrors, pickImages]);
+    await attachImages(() => persistSendableImages(picked));
+  }, [attachImages, pickImages]);
 
   const handlePasteImage = useCallback(async () => {
     try {
@@ -1982,19 +1984,18 @@ function ComposerContentImpl({
         toastErrorRef.current(t("composer.errors.noClipboardImage"));
         return;
       }
-      addImagesAndReportErrors(await persistSendableImages([image]));
+      await attachImages(() => persistSendableImages([image]));
     } catch (error) {
       console.error("[Composer] Failed to paste clipboard image:", error);
       toastErrorRef.current(t("composer.errors.pasteImageFailed"));
     }
-  }, [addImagesAndReportErrors, t]);
+  }, [attachImages, t]);
 
   const handleNativePasteImages = useCallback(
     (files: readonly NativePastedFile[]) => {
       setPendingNativeImagePastes((pending) => pending + 1);
       void Promise.resolve()
-        .then(() => persistSendableImages(normalizeNativePastedImages(files)))
-        .then(addImagesAndReportErrors)
+        .then(() => attachImages(() => persistSendableImages(normalizeNativePastedImages(files))))
         .catch((error) => {
           console.error("[Composer] Failed to persist pasted image:", error);
           toastErrorRef.current(t("composer.errors.pasteImageFailed"));
@@ -2003,7 +2004,7 @@ function ComposerContentImpl({
           setPendingNativeImagePastes((pending) => Math.max(0, pending - 1));
         });
     },
-    [addImagesAndReportErrors, t],
+    [attachImages, t],
   );
 
   const uploadSelectedFiles = useCallback(
@@ -2077,10 +2078,10 @@ function ComposerContentImpl({
         );
       }
       if (files.images.length > 0) {
-        void filesToImageAttachments(files.images).then(addImagesAndReportErrors);
+        void attachImages(() => filesToImageAttachments(files.images));
       }
     },
-    [addImagesAndReportErrors, handleGenericFilesDropped],
+    [attachImages, handleGenericFilesDropped],
   );
 
   const handleRemoveAttachment = useCallback(

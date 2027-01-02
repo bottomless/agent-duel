@@ -16,6 +16,7 @@ export interface DesktopSettings {
   notifications: {
     agentFinished: boolean;
     battleReady: boolean;
+    needsInput: boolean;
     playSound: boolean;
   };
   daemon: {
@@ -35,6 +36,7 @@ export const DEFAULT_DESKTOP_SETTINGS: DesktopSettings = {
   notifications: {
     agentFinished: true,
     battleReady: true,
+    needsInput: true,
     playSound: true,
   },
   daemon: {
@@ -169,6 +171,10 @@ function parseDesktopSettings(raw: unknown): DesktopSettings {
         typeof notifications.battleReady === "boolean"
           ? notifications.battleReady
           : DEFAULT_DESKTOP_SETTINGS.notifications.battleReady,
+      needsInput:
+        typeof notifications.needsInput === "boolean"
+          ? notifications.needsInput
+          : DEFAULT_DESKTOP_SETTINGS.notifications.needsInput,
       playSound:
         typeof notifications.playSound === "boolean"
           ? notifications.playSound

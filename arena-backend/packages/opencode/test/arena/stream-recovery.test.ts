@@ -134,9 +134,13 @@ async function answerOf(fetch: (input: string | URL | Request, init?: RequestIni
 }
 
 describe("contestant stream recovery", () => {
-  test.each(["stall", "read"] as const)(
-    "replays after a %s failure without repeating delivered text or calling the model again",
-    async (failure) => {
+  test.each([
+    ["stall", false],
+    ["read", false],
+    ["stall", true],
+  ] as const)(
+    "replays after a %s failure without repeating delivered text or calling the model again (uniform thinking: %s)",
+    async (failure, uniformThinking) => {
       const registry = new AssignmentRegistry()
       registry.assign("session-root", assignment)
       const store = memoryDb()
@@ -148,6 +152,7 @@ describe("contestant stream recovery", () => {
         db: async () => store.db,
         pool: [],
         openRouterApiKey: "server-secret",
+        uniformThinking,
         fetch: async () => {
           openRouterCalls++
           return openRouterAnswer(rest)

@@ -54,6 +54,7 @@ import { KV } from "../kv.js"
 import { Location } from "../location.js"
 import { Machines } from "../machine/machines.js"
 import { ModelsDev } from "../models-dev.js"
+import { ModelResolver } from "../model-resolver.js"
 import { Mcp } from "../mcp/index.js"
 import { Npm } from "@opencode/util/npm"
 import { Permission } from "../permission.js"
@@ -90,6 +91,7 @@ import { McpEventTools } from "../tool/plugin/mcp-events.js"
 import { McpResourceTools } from "../tool/plugin/mcp-resource.js"
 import { OpenCodeTools } from "../tool/plugin/opencode.js"
 import { QuestionTool } from "../tool/plugin/question.js"
+import { HandoffTool } from "../tool/plugin/handoff.js"
 import { ReadTool } from "../tool/plugin/read.js"
 import { ArtifactTools } from "../tool/plugin/artifact.js"
 import { AutomationTools } from "../tool/plugin/automation.js"
@@ -102,11 +104,11 @@ import { SkillTool } from "../tool/plugin/skill.js"
 import { SubagentTool } from "../tool/plugin/subagent.js"
 import { CodeModeAgentsPlugin } from "../tool/plugin/codemode-agents.js"
 import { CodeModeAgents } from "../codemode/agents.js"
+import { CodeModeApi } from "../codemode/api.js"
 import { CodeModeRepl } from "../codemode/repl.js"
 import { TodoTool } from "../tool/plugin/todo.js"
 import { Tool } from "../tool.js"
 import { ToolOutput } from "../tool-output.js"
-import { WebFetchTool } from "../tool/plugin/webfetch.js"
 import { WebSearchTool } from "../tool/plugin/websearch.js"
 import { WellKnown } from "../wellknown.js"
 import { WriteTool } from "../tool/plugin/write.js"
@@ -124,8 +126,15 @@ import { McpCodeModeDefaultsPlugin } from "./mcp-codemode-defaults.js"
 import { ProviderPlugins } from "./provider.js"
 import { ProviderRefresh } from "./provider/refresh.js"
 import { DynamicProviderPlugin } from "./provider/dynamic.js"
+import { BifrostPlugin } from "./provider/bifrost.js"
 import { GoogleAIPlanPlugin } from "./provider/google-ai-plan.js"
+import { KongPlugin } from "./provider/kong.js"
+import { LiteLLMPlugin } from "./provider/litellm.js"
+import { LMStudioPlugin } from "./provider/lmstudio.js"
+import { OllamaPlugin } from "./provider/ollama.js"
 import { OpencodePlugin } from "./provider/opencode.js"
+import { PortkeyPlugin } from "./provider/portkey.js"
+import { VLLMPlugin } from "./provider/vllm.js"
 import { ClaudeWebSearch } from "./provider/claude-agent/claude/websearch.js"
 import { WebSearchPlugins } from "./websearch/index.js"
 import { SkillPlugin } from "./skill.js"
@@ -148,9 +157,11 @@ const nodes = [
   BlobStore.node,
   ClaudeWebSearch.node,
   CodeModeAgents.node,
+  CodeModeApi.node,
   CodeModeRepl.node,
   Provider.node,
   Model.node,
+  ModelResolver.node,
   Command.node,
   Config.node,
   Credential.node,
@@ -163,6 +174,7 @@ const nodes = [
   Flag.node,
   Formatter.node,
   Generate.node,
+  GoalPlugin.locksNode,
   LocationWatcherPolicy.node,
   FileSystem.node,
   FSUtil.node,
@@ -220,6 +232,19 @@ export type Requirements = LayerNode.Output<typeof requirements>
 
 export type InternalPlugin = Plugin<Requirements | Scope.Scope>
 
+// Agent Duel vendor patch: the reasons are where the provider plugins are listed below.
+const leftOut: ReadonlySet<InternalPlugin> = new Set<InternalPlugin>([
+  OpencodePlugin,
+  GoogleAIPlanPlugin,
+  BifrostPlugin,
+  KongPlugin,
+  LiteLLMPlugin,
+  LMStudioPlugin,
+  OllamaPlugin,
+  PortkeyPlugin,
+  VLLMPlugin,
+])
+
 const pre = [
   ToolInputRepairPlugin.Plugin,
   ConfigObservers.worktree,
@@ -241,7 +266,8 @@ const pre = [
   // own OpenCode data, so the Console plugin would send their OpenCode key to the Console every minute and could
   // bring their organization's instructions, skills and policies into a battle. Nor the Google AI plan provider
   // (always loaded since OpenCode 2.5): it signs in with the user's Google plan, which Arena never routes to.
-  ...ProviderPlugins.filter((plugin) => plugin !== OpencodePlugin && plugin !== GoogleAIPlanPlugin),
+  // Nor the gateway and local-server providers, which Arena never routes to either.
+  ...ProviderPlugins.filter((plugin) => !leftOut.has(plugin)),
   ...WebSearchPlugins,
   PatchTool.Plugin,
   ...OptimizePlugin.Plugins,
@@ -257,6 +283,7 @@ const pre = [
   McpEventTools.Plugin,
   McpResourceTools.Plugin,
   QuestionTool.Plugin,
+  HandoffTool.Plugin,
   ReadTool.Plugin,
   ArtifactTools.Plugin,
   AutomationTools.Plugin,
@@ -271,10 +298,14 @@ const pre = [
   SubagentTool.Plugin,
   CodeModeAgentsPlugin.Plugin,
   TodoTool.Plugin,
-  WebFetchTool.Plugin,
   WebSearchTool.Plugin,
   WriteTool.Plugin,
   WarmingPlugin.Plugin,
+  // After built-in skill plugins and before external plugins, so plugin `skill.transform` callbacks see disk and MCP
+  // skills while `ConfigPolicyPlugin` in `post` still enforces `skill.use` rules last.
+  ConfigSkillPlugin.CompatibilityPlugin,
+  ConfigSkillPlugin.Plugin,
+  McpSkillPlugin.Plugin,
 ] as const satisfies readonly InternalPlugin[]
 
 const post = [
@@ -291,9 +322,6 @@ const post = [
   ConfigSessionSearchPlugin.Plugin,
   ConfigObservers.snapshot,
   ConfigObservers.toolOutput,
-  ConfigSkillPlugin.CompatibilityPlugin,
-  ConfigSkillPlugin.Plugin,
-  McpSkillPlugin.Plugin,
   ConfigIdentityPlugin.Plugin,
   ConfigProviderPlugin.Plugin,
   // Agent Duel vendor patch: no gateway discovery. A provider's `discovery` setting in a project's opencode.json would

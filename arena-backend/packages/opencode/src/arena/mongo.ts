@@ -14,6 +14,7 @@ import {
   abortedResolution,
   earlyResolution,
   requireTransition,
+  type AbortableState,
   type BattleState,
   type Resolution,
   type Side,
@@ -1069,6 +1070,7 @@ export class Store {
         $unset: {
           error: "",
           errorBeforeSave: "",
+          waitingForFile: "",
           failure: "",
           errorRetryable: "",
           completedAt: "",
@@ -1581,7 +1583,7 @@ export class Store {
 
   async recordAbort(input: {
     readonly turnID: string
-    readonly expectedState: "creation_failed" | "finalization_failed" | "interrupted_recovery"
+    readonly expectedState: AbortableState
     readonly reason: string
     /** Left out for a battle that never started, which ends without naming either side. */
     readonly models?: Readonly<Record<Side, string>>
@@ -1603,6 +1605,7 @@ export class Store {
           comparisonState: "skipped",
           updatedAt: input.at,
         },
+        $unset: { pendingChoice: "" },
       },
       { returnDocument: "after" },
     )

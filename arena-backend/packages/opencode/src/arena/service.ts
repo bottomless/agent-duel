@@ -145,6 +145,7 @@ import { ArenaAttachments } from "./attachments"
 import { forkSessionInto, type ArenaFork } from "./fork"
 import {
   acceptedFailedSide,
+  battleNeverSetUp,
   canAcceptFailed,
   canDiscardBattle,
   canReopenInterruptedBattle,
@@ -172,6 +173,7 @@ import {
   voteDiscardedReason,
   voteResolution,
   runFailure,
+  type AbortableState,
   type BattleState,
   type RetryAction,
   type RunFailure,
@@ -179,6 +181,7 @@ import {
   type DiscardReason,
   type DiscardStage,
   RESULT_NOT_SAVED_MESSAGE,
+  SIDE_FILES_DELETED_MESSAGE,
   type StopResolution,
   type Vote,
 } from "./domain"
@@ -195,6 +198,7 @@ import {
   diffHostRefs,
   finalize,
   finishWinnerPromotion,
+  hasOwnCheckout,
   importResultRefs,
   inspectCanonical,
   readCanonicalBranch,
@@ -353,6 +357,7 @@ import { buildEnvironmentTransition } from "./transition"
 import { forgetScheduledRetry } from "./engine-runtime/request"
 import { createIgnoredJournal, createSlotWatch, watcherBackendUnavailable, type JournalMark } from "./environment-watch"
 import { processDirectories, type WorkingProcess } from "./process-directories"
+import { FileHeldError, stillHeld, withHeldFilesReleased } from "./held-files"
 import { busySlotError, heldFolderFailure, slotHolderNames, stopSlotLeftovers } from "./slot-holders"
 import { causeMessage } from "./cause-message"
 import type { Store } from "./mongo"
@@ -457,6 +462,11 @@ class DecidedTurnIndexError extends Error {
 function finalizationErrorDetail(cause: Cause.Cause<unknown>) {
   const failure = Cause.squash(cause)
   return failure instanceof GitDeadlineError ? failure.message : Cause.pretty(cause)
+}
+
+/** Whether the engine quit while this run, whose contestant had finished, waited for a file to be saved. */
+function savedWhileHeld(run: RunDocument) {
+  return run.runState === "complete" && !!run.waitingForFile
 }
 
 function error(value: unknown) {
@@ -1322,6 +1332,10 @@ function listedIndexEntries(listing: string) {
     if (tab < 0) return []
     return [{ fields: line.slice(0, tab).split(" "), path: line.slice(tab + 1) }]
   })
+}
+
+function filesDeleted(side: Side) {
+  return new Error(`Agent ${side.toUpperCase()}’s files were deleted, so it can’t continue.`)
 }
 
 /** How a Retry continues one side (`battleRetries`), with what the side needs to be told. */
@@ -2829,7 +2843,7 @@ export const layer: Layer.Layer<
         records,
         (record) =>
           Effect.gen(function* () {
-            const inputRunIDs = new Set<string>()
+            const inputRequests = new Map<string, string[]>()
             if (record.chat.status === "battle_active" && !record.turn?.resolution) {
               for (const run of record.runs) {
                 // A side that is not ready yet has asked nothing, and reading it would start its folder's
@@ -2843,11 +2857,17 @@ export const layer: Layer.Layer<
                     questions: questions.list(),
                   }),
                 )
-                const requests = [...waiting.permissions, ...waiting.questions]
-                if (requests.some((request) => sessionIDs.has(request.sessionID))) inputRunIDs.add(run._id)
+                const requests = [...waiting.permissions, ...waiting.questions].filter((request) =>
+                  sessionIDs.has(request.sessionID),
+                )
+                if (requests.length > 0)
+                  inputRequests.set(
+                    run._id,
+                    requests.map((request) => request.id),
+                  )
               }
             }
-            return ArenaActivity.project(record, inputRunIDs, yield* chatDiff(record))
+            return ArenaActivity.project(record, inputRequests, yield* chatDiff(record))
           }),
         { concurrency: 4 },
       )
@@ -5584,19 +5604,22 @@ export const layer: Layer.Layer<
             step(
               "snapshotting_changes",
               "gitFinalizeMs",
-              withGit(
-                finalize({
-                  worktree: run.worktree.directory,
-                  baseSHA: turn.frozenBaseSHA,
-                  frozenHead: turn.baseSnapshot?.canonicalHead ?? turn.frozenBaseSHA,
-                  canonical: chat.repository.root,
-                  ...(turn.baseSnapshot?.permanentRef ? { baseRef: turn.baseSnapshot.permanentRef } : {}),
-                  baseIndexTree: turn.baseSnapshot?.indexTree ?? turn.frozenBaseSHA,
-                  permanentRef,
-                  ...(previous.commit ? { expectedPermanentCommit: previous.commit } : {}),
-                  ...(previous.indexTree ? { expectedFinalIndexTree: previous.indexTree } : {}),
-                  ...(stored?.branchAtRun ? { battleBranch: stored.branchAtRun } : {}),
-                }),
+              withHeldFilesReleased(
+                run.worktree.directory,
+                withGit(
+                  finalize({
+                    worktree: run.worktree.directory,
+                    baseSHA: turn.frozenBaseSHA,
+                    frozenHead: turn.baseSnapshot?.canonicalHead ?? turn.frozenBaseSHA,
+                    canonical: chat.repository.root,
+                    ...(turn.baseSnapshot?.permanentRef ? { baseRef: turn.baseSnapshot.permanentRef } : {}),
+                    baseIndexTree: turn.baseSnapshot?.indexTree ?? turn.frozenBaseSHA,
+                    permanentRef,
+                    ...(previous.commit ? { expectedPermanentCommit: previous.commit } : {}),
+                    ...(previous.indexTree ? { expectedFinalIndexTree: previous.indexTree } : {}),
+                    ...(stored?.branchAtRun ? { battleBranch: stored.branchAtRun } : {}),
+                  }),
+                ),
               ),
             ),
           (paused) =>
@@ -6437,26 +6460,51 @@ export const layer: Layer.Layer<
       })
 
     /**
-     * Save a side, waiting for disk space when the disk is full rather than losing the result: the
-     * contestant's work is still in its worktree, and finalize moves the side's refs on from
-     * whatever an earlier attempt wrote. The battle shows it waits (`waitingForDiskSince`) and
-     * goes on by itself once a save goes through. A stop, a resolution or a discard ends the wait,
-     * and the side then fails as it did before.
+     * Save a side, waiting for disk space when the disk is full, or for the user's program that has
+     * one of the side's files open, rather than losing the result: the contestant's work is still in
+     * its worktree, and finalize moves the side's refs on from whatever an earlier attempt wrote. The
+     * battle shows what it waits for (`waitingForDiskSince`, the run's `waitingForFile`) and goes on
+     * by itself once a save goes through. A stop, a resolution or a discard ends the wait, and the
+     * side then fails as it did before.
      */
-    const finalizeWhenDiskAllows = Effect.fn("Arena.finalizeWhenDiskAllows")(function* <A, E>(
+    const finalizeWhenPossible = Effect.fn("Arena.finalizeWhenPossible")(function* <A, E>(
       store: Store,
       turn: TurnDocument,
+      run: SideRuntime,
       attempt: () => Effect.Effect<A, E>,
     ) {
       let outcome = yield* Effect.exit(attempt())
       let waiting = false
-      while (Exit.isFailure(outcome) && ArenaDiskSpace.isDiskFull(Cause.pretty(outcome.cause))) {
+      let shown: FileHeldError | undefined
+      let polls = 0
+      while (Exit.isFailure(outcome)) {
+        const failure = Cause.squash(outcome.cause)
+        const held = failure instanceof FileHeldError ? failure : undefined
+        if (!held && !ArenaDiskSpace.isDiskFull(Cause.pretty(outcome.cause))) break
         const latest = yield* promise(() => store.turn(turn._id)).pipe(Effect.orElseSucceed(() => undefined))
         if (
           latest &&
           (latest.resolution !== undefined || latest.state === "stopping" || latest.state === "discarded")
         ) {
           break
+        }
+        if (held) {
+          const { file, program } = held
+          if (shown?.file !== file || shown.program !== program) {
+            yield* Effect.logWarning("Arena is waiting for a program to close a side's file", {
+              turnID: turn._id,
+              runID: run.runID,
+              file,
+              program,
+            })
+            yield* promise(() => store.updateRun(run.runID, { waitingForFile: { file, program } })).pipe(Effect.ignore)
+          }
+          shown = held
+          yield* Effect.sleep("1 second")
+          polls++
+          if (yield* Effect.promise(() => stillHeld(run.worktree.directory, held, polls % 10 === 0))) continue
+          outcome = yield* Effect.exit(attempt())
+          continue
         }
         if (!waiting) {
           waiting = true
@@ -6474,6 +6522,12 @@ export const layer: Layer.Layer<
         yield* promise(() => store.updateTurn(turn._id, { waitingForDiskSince: null })).pipe(Effect.ignore)
         if (Exit.isSuccess(outcome))
           yield* Effect.logInfo("Arena saved a battle once disk space returned", { turnID: turn._id })
+      }
+      // Left set by an engine that quits while it waits, which tells the next one to save again.
+      if (shown) {
+        yield* promise(() => store.updateRun(run.runID, { waitingForFile: null })).pipe(Effect.ignore)
+        if (Exit.isSuccess(outcome))
+          yield* Effect.logInfo("Arena saved a side once its file was closed", { turnID: turn._id, runID: run.runID })
       }
       return outcome
     })
@@ -6612,7 +6666,7 @@ export const layer: Layer.Layer<
           ),
         )
       }
-      const outcome = yield* finalizeWhenDiskAllows(store, turn, () =>
+      const outcome = yield* finalizeWhenPossible(store, turn, run, () =>
         finalizeSide(store, turn, run, promptExit, stopped, undefined, declined),
       )
       // The run's state now routes a reply, so the closing mark has done its job.
@@ -6649,7 +6703,8 @@ export const layer: Layer.Layer<
           selectable: false,
           error: `${RESULT_NOT_SAVED_MESSAGE}\n${detail}`,
           ...(recorded?.failure && recorded.error ? { errorBeforeSave: recorded.error } : {}),
-          completedAt: new Date(),
+          // When the contestant finished. What the save then waited for is not time it worked.
+          completedAt: recorded?.completedAt ?? new Date(),
         }),
       )
       const archived = yield* Effect.exit(
@@ -9042,6 +9097,10 @@ export const layer: Layer.Layer<
       const { message: failureMessage, ...failureContext } = input.failure
       let restoring = true
       const resumedRuns = yield* Effect.gen(function* () {
+        // An agent in a deleted folder would work in the developer's checkout.
+        for (const { run } of sides) {
+          if (!(yield* Effect.promise(() => hasOwnCheckout(run.worktree)))) yield* Effect.fail(filesDeleted(run.side))
+        }
         // Every released side gets its files back before any run is reset: a reset deletes the run's
         // transcripts and takes it out of the finished set, so a restore that fails after it would
         // leave a battle that can neither resume nor be retried.
@@ -9487,8 +9546,27 @@ export const layer: Layer.Layer<
       if (!turn) return yield* Effect.fail(new Error(`Arena turn not found: ${turnID}`))
       // Retry continues the same contestant assignment. The proxy checks paid follow-up calls,
       // while an original answer or a local save can still finish.
-      const retries = battleRetries(turn, yield* promise(() => store.runsForTurn(turn._id)))
-      if (retries.length === 0) return yield* Effect.fail(new Error("This battle cannot be retried"))
+      const runs = yield* promise(() => store.runsForTurn(turn._id))
+      const deleted = new Set<Side>()
+      for (const { run } of battleRetries(turn, runs)) {
+        if (!(yield* Effect.promise(() => hasOwnCheckout(run.worktree)))) deleted.add(run.side)
+      }
+      // A side without files has failed for good. The other one goes on, or can be chosen, without it.
+      const current = yield* Effect.forEach(runs, (run) =>
+        deleted.has(run.side)
+          ? promise(() =>
+              store.updateRun(run._id, {
+                runState: "error",
+                error: [run.error, SIDE_FILES_DELETED_MESSAGE].filter(Boolean).join("\n"),
+              }),
+            )
+          : Effect.succeed(run),
+      )
+      const retries = battleRetries(turn, current)
+      if (retries.length === 0) {
+        const [side] = deleted
+        return yield* Effect.fail(side ? filesDeleted(side) : new Error("This battle cannot be retried"))
+      }
       const chat = yield* promise(() => store.chat(turn.chatID))
       if (!chat) return yield* Effect.fail(new Error(`Arena chat not found: ${turn.chatID}`))
       const source = yield* sessions.get(SessionID.make(turn.sourceCanonicalSessionID)).pipe(Effect.mapError(error))
@@ -12046,11 +12124,11 @@ export const layer: Layer.Layer<
     const abortUnresolved = Effect.fn("Arena.abortUnresolved")(function* (
       store: Store,
       turn: TurnDocument,
-      expectedState: "creation_failed" | "finalization_failed" | "interrupted_recovery",
+      expectedState: AbortableState,
       chat: ChatDocument,
       reason: string,
     ) {
-      const reveal = expectedState !== "creation_failed"
+      const reveal = expectedState !== "creation_failed" && !battleNeverSetUp(turn)
       const resolved = reveal ? yield* promise(() => resolvedPlacement(turn, "aborted")) : undefined
       // A Retry from another window can bring back a battle whose discard the control plane holds.
       if (resolved?.decision === "discard") {
@@ -12334,7 +12412,10 @@ export const layer: Layer.Layer<
             // Finalization had already committed and archived this side's finished result; only
             // its settlement was lost.
             const finished = saved.runState === "complete" && saved.archiveComplete === true && !!saved.finalCommit
-            if (!finished) {
+            // Its contestant had finished too, and only the save waited for a file.
+            const held = !finished && savedWhileHeld(saved)
+            if (held) yield* finalizeSide(store, turn, runtime, Exit.void, true, "complete")
+            else if (!finished) {
               yield* closeInterruptedResponses(saved)
               yield* finalizeSide(
                 store,
@@ -12346,8 +12427,15 @@ export const layer: Layer.Layer<
               )
             }
             const settled = yield* promise(() => store.run(saved._id))
-            const selectable = finished && !!settled?.finalCommit && !!settled.finalTree && !!settled.permanentRef
-            yield* promise(() => store.updateRun(saved._id, { selectable, finalizedAt: new Date() }))
+            const selectable =
+              (finished || held) && !!settled?.finalCommit && !!settled.finalTree && !!settled.permanentRef
+            yield* promise(() =>
+              store.updateRun(saved._id, {
+                selectable,
+                finalizedAt: new Date(),
+                ...(held ? { waitingForFile: null } : {}),
+              }),
+            )
             yield* promise(() =>
               store.markRunFinalized({ turnID: turn._id, side: saved.side, selectable, at: new Date() }),
             )
@@ -12363,11 +12451,12 @@ export const layer: Layer.Layer<
                 })
                 yield* promise(() =>
                   store.updateRun(saved._id, {
-                    runState: "interrupted",
+                    ...(savedWhileHeld(saved)
+                      ? { runState: "error", error: `${RESULT_NOT_SAVED_MESSAGE}\n${finalizationErrorDetail(cause)}` }
+                      : { runState: "interrupted", error: Cause.pretty(cause) }),
                     durationMs: null,
                     selectable: false,
-                    error: Cause.pretty(cause),
-                    completedAt: new Date(),
+                    completedAt: saved.completedAt ?? new Date(),
                     finalizedAt: new Date(),
                   }),
                 )
@@ -12443,10 +12532,70 @@ export const layer: Layer.Layer<
         )
       }).pipe(Effect.uninterruptible)
 
+    /**
+     * End a battle the previous process left before both contestants' files were in place, as a setup
+     * that failed: its sides hold part of the project or none of it, and choosing one applied the
+     * rest as deletions. Engines before this parked such a battle for a choice, so a turn can also
+     * arrive here from a later state. True when it was ended here.
+     */
+    const endBattleNeverSetUp = Effect.fn("Arena.endBattleNeverSetUp")(function* (
+      store: Store,
+      turn: TurnDocument,
+      chat: ChatDocument,
+    ) {
+      if (!battleNeverSetUp(turn) || (turn.resolution && turn.resolution.kind !== "aborted")) return false
+      if (recoveringSaves.has(turn._id)) return true
+      let state: AbortableState
+      switch (turn.state) {
+        case "creating":
+          state = "creation_failed"
+          break
+        // A Retry of a battle an earlier engine parked.
+        case "running":
+        case "finalizing":
+        case "stopping":
+          state = "interrupted_recovery"
+          break
+        case "interrupted_recovery":
+        case "finalization_failed":
+        case "awaiting_vote":
+        case "awaiting_stop_resolution":
+          state = turn.state
+          break
+        default:
+          return false
+      }
+      const claimed =
+        state === turn.state ? turn : (yield* promise(() => store.claimTransition(turn._id, turn.state, state))).turn
+      const reason = setupFailureReason(turn.failureReason)
+      // Recorded before any call is let through, so no window can still choose a side. The rest goes in
+      // the background: removing the worktrees can take a while, and recovery gates every call.
+      yield* promise(() => store.recordAbort({ turnID: turn._id, expectedState: state, reason, at: new Date() }))
+      yield* recoverSavesInBackground(claimed, abortUnresolved(store, claimed, state, chat, reason))
+      return true
+    })
+
+    /**
+     * Wait again for the file a side's save waited for when the previous process quit, as the Retry
+     * that would do the same. Not in a battle whose other side Retry would run: only the voter spends
+     * on a model again.
+     */
+    const waitAgainForHeldFile = Effect.fn("Arena.waitAgainForHeldFile")(function* (store: Store, turnID: string) {
+      const turn = yield* promise(() => store.turn(turnID))
+      if (!turn) return
+      const retries = battleRetries(turn, yield* promise(() => store.runsForTurn(turnID)))
+      if (!retries.some(({ run }) => run.waitingForFile) || retries.some(({ action }) => action !== "save")) return
+      yield* decisionLocks.withLock(turnID)(admitRetry(store, turnID))
+    })
+
     const verifyRecoveredBallot = (store: Store, turn: TurnDocument): Effect.Effect<void> =>
       resumePendingChoice(store, turn._id, turn.chatID).pipe(
         Effect.catchCause((cause) =>
           Effect.logWarning("Arena could not verify a recovered choice", { turnID: turn._id, cause }),
+        ),
+        Effect.andThen(waitAgainForHeldFile(store, turn._id)),
+        Effect.catchCause((cause) =>
+          Effect.logWarning("Arena could not wait again for a side's open file", { turnID: turn._id, cause }),
         ),
         Effect.forkIn(scope),
         Effect.asVoid,
@@ -13044,6 +13193,7 @@ export const layer: Layer.Layer<
               )
               return
             }
+            if (yield* endBattleNeverSetUp(store, turn, currentChat)) return
             if (
               turn.state === "creating" ||
               turn.state === "worktrees_ready" ||
@@ -14210,14 +14360,20 @@ export const layer: Layer.Layer<
         Effect.forkIn(scope),
       )
       const winner = runs.find((run) => run.side === side)
-      if (!hasCurrentResult(winner) || !winner.finalIndexTree || winner.applicability === "blocked") {
+      // A choice an earlier engine accepted for a battle that was never set up, and has not applied.
+      const neverSetUp =
+        battleNeverSetUp(turn) &&
+        turn.gitApplication?.state !== "applied" &&
+        turn.gitApplication?.state !== "conflicted"
+      if (neverSetUp || !hasCurrentResult(winner) || !winner.finalIndexTree || winner.applicability === "blocked") {
         yield* promise(() => store.transitionTurn(turn._id, "applying"))
         yield* promise(() =>
           store.updateTurn(turn._id, {
             gitApplication: {
               state: "blocked",
-              reason:
-                winner?.applicability === "blocked"
+              reason: neverSetUp
+                ? "Agent Duel closed before this battle's files were ready, so its result cannot be applied"
+                : winner?.applicability === "blocked"
                   ? "The selected contestant's environment setup failed, so its result cannot be applied"
                   : winner?.applicability === "unknown"
                     ? "The selected contestant's latest changes could not be saved, so its result cannot be applied"

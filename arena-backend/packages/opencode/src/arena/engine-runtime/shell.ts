@@ -5,6 +5,7 @@ import { Job } from "@opencode/core/job"
 import { ShellTool } from "@opencode/core/tool/plugin/shell"
 import type { Job as JobInfo } from "@opencode/schema/job"
 import { Shell as ShellSchema } from "@opencode/schema/shell"
+import { ShellPersistent } from "@opencode/schema/shell-persistent"
 
 export const MAX_FOREGROUND_TIMEOUT_MS = 10 * 60 * 1_000
 /**
@@ -68,6 +69,8 @@ export interface PendingShell {
   readonly completed?: number
   /** The shell's process, which leads the process group a server listens from. */
   readonly pid?: number
+  /** Started with `persistent: true`: the contestant means it to outlive its answer. */
+  readonly persistent?: boolean
 }
 
 /**
@@ -99,6 +102,7 @@ export function pendingShellsOf(
         started: item.time.started,
         ...(item.time.completed === undefined ? {} : { completed: item.time.completed }),
         ...(pid === undefined ? {} : { pid }),
+        ...(ShellPersistent.isMarked(item) ? { persistent: true } : {}),
       },
     ]
   })
@@ -130,7 +134,8 @@ export const SERVER_CHECK_INTERVAL_MS = 1_000
  * The background commands a side still waits for, as it waits for background child agents, so a build or
  * test that outlives its call reaches the contestant before the vote. A side ends when its contestant stops,
  * and a result that arrives after that is dropped (`shellNotification`). A command listening on a port is
- * a server kept for Preview, so it does not hold the side. Neither does a command still running an hour
+ * a server kept for Preview, so it does not hold the side. Neither does a command the contestant started
+ * with `persistent: true`, which it means to outlive its answer, nor one still running an hour
  * after it started (`BACKGROUND_WAIT_LIMIT_MS`), which may never end, nor a finished command whose result has
  * not arrived a minute after it exited (`RESULT_DELIVERY_GRACE_MS`), which would otherwise hold the side until
  * the child wait limit. The grace counts from the exit, so a command that ran past the foreground limit
@@ -152,6 +157,7 @@ export function awaitedShells(
         if (waited < grace) count++
         continue
       }
+      if (shell.persistent) continue
       if (now - shell.started >= BACKGROUND_WAIT_LIMIT_MS) continue
       if (shell.pid !== undefined && (yield* isServer(shell.pid))) continue
       count++

@@ -11,6 +11,7 @@ import { DIRECTORY as TOOL_OUTPUT } from "@opencode/core/tool-output"
 import type { Permission } from "@opencode/schema/permission"
 import { Global } from "@opencode/util/global"
 import type { Types } from "effect"
+import { UNREADABLE, readCmd, readPowerShell, restoreRoot, type Operand, type WindowsShell } from "./windows-shell"
 
 const ACTION = "external_directory"
 const GLOB_SUFFIX = path.sep + "*"
@@ -374,8 +375,6 @@ function wordPaths(input: readonly string[], skip: ReadonlySet<number> = new Set
  * interpreter runs (`node -e`, `python3 x.py`) is not read for paths: its writes are not visible in
  * the command text, and guessing them refused safe commands (bench 2026-11-06).
  */
-type Operand = readonly [word: string, operation: "read" | "write"]
-
 const WRITERS = new Set(Object.keys(FILE_PATH_FLAGS))
 // Every operand but the destination is a read.
 const COPIES = new Set(["cp", "install", "ln", "rsync", "scp"])
@@ -564,13 +563,14 @@ function battleOperands(words: readonly string[]): Operand[] {
   return operands(words, "read")
 }
 
-// A word the shell computes at run time (a substitution inside it). The battle split passes it over like a
-// variable's value; a `cd` to it leaves the directory unknown.
-const UNREADABLE = "\u0000"
+type ShellDialect = ShellScan.Dialect | WindowsShell
 
-/** The dialect Core's scanner reads a contestant's command in: that of the shell its shell tool runs it with. */
-function shellDialect(): ShellScan.Dialect {
-  const name = ShellSelect.name(ShellSelect.resolve({ priority: "compat" }))
+/** The dialect a command is read in: that of the shell the shell tool runs it with. */
+function shellDialect(): ShellDialect {
+  const shell = ShellSelect.resolve({ priority: "compat" })
+  const name = ShellSelect.name(shell)
+  if (ShellSelect.ps(shell)) return "powershell"
+  if (name === "cmd") return "cmd"
   return name === "bash" || name === "zsh" ? name : "posix"
 }
 
@@ -647,6 +647,11 @@ function literalWords(raw: string): string[] | undefined {
   return words
 }
 
+// The word splitting below cuts a word at `:`, so a disk's colon is another character while it runs.
+const DRIVE = "\ue000"
+const maskDrives = (word: string) => word.replace(/(^-[A-Za-z]|^|[=,;'"\s(])([A-Za-z]):(?=[\\/])/g, `$1$2${DRIVE}`)
+const unmaskDrives = (word: string) => word.replaceAll(DRIVE, ":")
+
 interface DirectoryFlow {
   success: string[]
   failure: string[]
@@ -657,7 +662,8 @@ function after(flow: DirectoryFlow) {
 }
 
 /**
- * Walk shell scopes and redirects, without running code or resolving computed path values.
+ * Walk shell scopes and redirects, without running code or resolving computed path values. PowerShell and cmd.exe have
+ * their own reader (`windows-shell.ts`).
  *
  * Battle off (`all`) asks about whatever it cannot read, as `/`. A battle (`read`, `write`) checks what it can
  * read and lets the rest run: a command tree-sitter-bash cannot parse is read again by Core's scanner in the
@@ -670,10 +676,11 @@ export async function shellPaths(
   command: string,
   cwd: string,
   access: "all" | "read" | "write" = "all",
-  dialect?: ShellScan.Dialect,
+  dialect: ShellDialect = shellDialect(),
   inspectCommand?: (words: readonly string[]) => void,
 ) {
   const battle = access !== "all"
+  const windowsShell = dialect === "powershell" || dialect === "cmd" ? dialect : undefined
   const paths = new Set<string>(access === "write" ? [] : [cwd + "/"])
   const add = (word: string, base: string, directory = false, operation: "read" | "write" = "write") => {
     if (access !== "all" && access !== operation) return
@@ -766,7 +773,8 @@ export async function shellPaths(
    * whichever branch of `&&` or `||` it was on.
    */
   const fallback = (text: string, initial: readonly string[]) => {
-    const scanned = ShellScan.scan(text, dialect ?? shellDialect(), { redirects: true })
+    // Inside a Windows shell this is code for a Bash it runs.
+    const scanned = ShellScan.scan(text, windowsShell ? "bash" : (dialect as ShellScan.Dialect), { redirects: true })
     if (scanned.kind !== "scanned") return false
     let bases = [...initial]
     for (const command of scanned.commands) {
@@ -950,7 +958,85 @@ export async function shellPaths(
       nested.delete()
     }
   }
+  /**
+   * A command of PowerShell or cmd.exe, which tree-sitter-bash misreads: it takes the `\\` in `~\\x` for an escape and
+   * knows no cmdlet. `cd` moves the later commands as in Bash, except in a block, which may not run.
+   */
+  const windowsCode = (text: string, initial: readonly string[], shell: WindowsShell) => {
+    const scanned = shell === "powershell" ? readPowerShell(text) : readCmd(text)
+    if (!scanned.complete) unreadable()
+    let bases = [...initial]
+    const pushed: string[][] = []
+    let previous = bases
+    const resolve = (word: string, base: string) => {
+      const file = restoreRoot(unmaskDrives(process.platform === "win32" ? word : word.replaceAll("\\", "/")), [
+        cwd,
+        Global.Path.home,
+        os.tmpdir(),
+      ])
+      const home = /^~(?=$|[\\/])/.test(file) ? Global.Path.home + file.slice(1) : file
+      // `C:x` is a path in the current folder of that disk, which is the command's own folder on the same one.
+      const disk = process.platform === "win32" ? /^([A-Za-z]:)(?![\\/])(.*)$/s.exec(home) : null
+      if (!disk) return path.resolve(base, home)
+      return path.resolve(base.toLowerCase().startsWith(disk[1].toLowerCase()) ? base : disk[1] + path.sep, disk[2])
+    }
+    const addFile = (word: string, operation: Operand[1], directory = false) => {
+      if ((battle && access !== operation) || !word || word.includes(UNREADABLE)) return
+      for (const base of bases) {
+        const target = resolve(word, base)
+        // Windows has no `/dev`, so the shell itself fails on `2>/dev/null`. It is a file only where the folder exists.
+        if (DEVICE_PATH.test(word) && !statSync(path.dirname(target), { throwIfNoEntry: false })) continue
+        const resolved = resolveExistingPrefix(target)
+        paths.add(directory ? resolved + "/" : resolved)
+      }
+    }
+    for (const command of scanned.commands) {
+      for (const [target, operation] of command.redirects) addFile(target, operation)
+      inspectCommand?.(command.written)
+      const [name = "", ...args] = command.words
+      if (command.directory) {
+        const { to, push, back } = command.directory
+        const before = bases
+        if (push) pushed.push(bases)
+        let next = bases
+        // `popd` with nothing pushed stays where it is.
+        if (back) next = name === "pop-location" || name === "popd" ? (pushed.pop() ?? bases) : previous
+        else if (to && !to.includes(UNREADABLE)) {
+          addFile(to, "read", true)
+          next = bases.map((base) => resolve(to, base))
+        }
+        bases = [...new Set(command.nested ? [...bases, ...next] : next)]
+        previous = before
+        continue
+      }
+      if (command.code) {
+        const code = command.code.text.replaceAll(UNREADABLE, "$_")
+        for (const base of bases)
+          if (command.code.shell === "bash") scanCode(code, base)
+          else windowsCode(code, [base], command.code.shell)
+      }
+      if (command.operands) {
+        if (battle || !command.reader) for (const [word, operation] of command.operands) addFile(word, operation)
+        continue
+      }
+      const words = [name, ...args.map(maskDrives)]
+      const executable = executableWords(words)
+      if (!battle && (READS.has(name) || gitRead(executable))) continue
+      if (path.basename(executable[0] ?? "") === "git")
+        for (const base of bases)
+          for (const directory of gitDirectories(executable.map(unmaskDrives), base))
+            if (!battle || access === (gitRead(executable) ? "read" : "write"))
+              paths.add(resolveExistingPrefix(directory) + "/")
+      const operands = battle ? battleOperands(executable) : wordPaths(words).map((word) => [word, "write"] as const)
+      for (const [word, operation] of operands) addFile(word, operation)
+      if (!battle && INTERPRETERS.has(name)) for (const word of codePaths(args.join(" "), false)) addFile(word, "write")
+    }
+  }
   const parserInstance = await parser()
+  if (windowsShell) {
+    windowsCode(command, [cwd], windowsShell)
+    return [...paths]
+  }
   const tree = parserInstance.parse(command + "\n")
   if (!tree) {
     if (!battle) return ["/"]
@@ -973,6 +1059,8 @@ export async function shellPaths(
 export async function shellOutsideDirectories(command: string, cwd: string, project: readonly string[]) {
   const roots = project.map(resolveExistingPrefix)
   const directories = (await shellPaths(command, cwd))
+    // Before the paths are resolved: on Windows that turns `/dev/null` into a file on the disk.
+    .filter((target) => !DEVICE_PATH.test(target))
     .map((target) => {
       const resolved = resolveExistingPrefix(target)
       return target.endsWith("/") && resolved !== "/" ? resolved + "/" : resolved

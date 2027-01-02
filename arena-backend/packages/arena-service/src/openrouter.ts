@@ -74,7 +74,7 @@ import {
 import { admitMediaUpload, mediaUploadLimitError } from "./media-limit"
 import { mediaPathname } from "./media-store"
 import { visibleLogprobs } from "./logprobs"
-import { createReasoningRedactor } from "./reasoning"
+import { createReasoningRedactor, envelopeSizes, thinkingEvent } from "./reasoning"
 import {
   HEARTBEAT_HEADER,
   HEARTBEAT_LINE,
@@ -166,6 +166,12 @@ function generation(value: unknown) {
  * own quiet time for that cut is never shorter.
  */
 const ENGINE_IDLE_CUT_MS = 150_000
+
+/**
+ * How often a uniform stream shows progress while the provider sends only events that show nothing.
+ * The engine's idle cut counts from the last event it received, so this shortens it by at most as much.
+ */
+const PROGRESS_MS = 30_000
 
 function metricsCollector(generationID: string, startedAt: number) {
   let usagePayload: unknown
@@ -274,6 +280,20 @@ function sanitizePayload(value: unknown, generationID: string, stream = false): 
   return sanitized
 }
 
+/** Whether an event has nothing a reader would see, such as thinking a uniform stream keeps back. */
+function showsNothing(value: unknown) {
+  if (!record(value) || !Array.isArray(value.choices) || value.usage != null || value.error !== undefined) return false
+  return value.choices.every(
+    (choice) =>
+      record(choice) &&
+      choice.finish_reason == null &&
+      Object.entries(record(choice.delta) ? choice.delta : {}).every(
+        ([key, item]) => key === "role" || item == null || item === "" || (Array.isArray(item) && item.length === 0),
+      ),
+  )
+}
+
+/** The line to send, or undefined for an event a uniform stream leaves out. */
 function sanitizeLine(
   line: string,
   generationID: string,
@@ -281,6 +301,7 @@ function sanitizeLine(
   normalize: (value: unknown) => unknown,
   observe: (value: unknown) => string | undefined,
   filtered?: (value: unknown) => void,
+  uniform = false,
 ) {
   if (!line.startsWith("data:")) return ""
   const raw = line.slice("data:".length).trimStart()
@@ -301,7 +322,8 @@ function sanitizeLine(
       const kept = record(value) && record(value.usage) ? { ...blocked, usage: sanitizeUsage(value.usage) } : blocked
       return `data: ${JSON.stringify(kept)}`
     }
-    return `data: ${JSON.stringify(reasoning.redact(sanitizePayload(value, generationID, true), true, provider))}`
+    const sanitized = reasoning.redact(sanitizePayload(value, generationID, true), true, provider)
+    return uniform && showsNothing(sanitized) ? undefined : `data: ${JSON.stringify(sanitized)}`
   } catch {
     reasoning.clear()
     return `data: ${JSON.stringify({
@@ -323,6 +345,7 @@ function sanitizeStream(
   recovery?: ReplayRecorder,
   capture?: ResponseCapture,
   signal?: AbortSignal,
+  uniform = false,
 ) {
   const { generationID } = refusal
   // The engine can only check the neutral ceiling. Apply the actual limit before replay and redaction.
@@ -334,6 +357,7 @@ function sanitizeStream(
   let cancelled = false
   let heartbeat: ReturnType<typeof setInterval> | undefined
   let lastWrite = Date.now()
+  let writes = 0
   const metrics = metricsCollector(generationID, startedAt)
   // Counts from the request, so a provider that sends nothing at all is measured from the start.
   let lastUpstreamDataAt = startedAt
@@ -378,25 +402,47 @@ function sanitizeStream(
     controller.enqueue(encoder.encode(text))
     recovery?.record(text)
     lastWrite = Date.now()
+    writes++
   }
+  // When the client last got an event, and whether the provider has sent one since that was left out.
+  let eventAt = Date.now()
+  let leftOut = false
   const writeLine = (controller: ReadableStreamDefaultController<Uint8Array>, line: string, fresh = false) => {
+    // The blank line of an event that was left out, or of a provider's own comment.
+    if (uniform && line === "" && !open) return
     if (open && (fresh || line.startsWith('data: {"error":'))) write(controller, "\n")
     write(controller, `${line}\n`)
-    if (line.startsWith("data:")) open = true
-    else if (line === "") open = false
+    if (line.startsWith("data:")) {
+      open = true
+      eventAt = Date.now()
+      leftOut = false
+    } else if (line === "") open = false
+  }
+  const writeThinking = (controller: ReadableStreamDefaultController<Uint8Array>, first: boolean) => {
+    writeLine(controller, `data: ${JSON.stringify(thinkingEvent(generationID, first))}`)
+    writeLine(controller, "")
   }
   const writeSanitized = (controller: ReadableStreamDefaultController<Uint8Array>, line: string) => {
     let fresh = false
-    const sanitized = sanitizeLine(line, generationID, reasoning, normalize, observeData, (value) => {
-      fresh = true
-      blocked = true
-      // The client only gets a neutral finish, so the reason the provider gave is logged here.
-      if (!refusalLogged) {
-        refusalLogged = true
-        logRefusal(refusal, 200, JSON.stringify(value))
-      }
-    })
-    writeLine(controller, sanitized, fresh)
+    const sanitized = sanitizeLine(
+      line,
+      generationID,
+      reasoning,
+      normalize,
+      observeData,
+      (value) => {
+        fresh = true
+        blocked = true
+        // The client only gets a neutral finish, so the reason the provider gave is logged here.
+        if (!refusalLogged) {
+          refusalLogged = true
+          logRefusal(refusal, 200, JSON.stringify(value))
+        }
+      },
+      uniform,
+    )
+    if (sanitized === undefined) leftOut = true
+    else writeLine(controller, sanitized, fresh)
   }
   // A filter finished the choice: the call is an error, but its response ended, so the replay stays
   // available and any usage the stream showed is kept. A later transport break must not turn it into
@@ -409,11 +455,15 @@ function sanitizeStream(
   }
   return new ReadableStream<Uint8Array>({
     start(controller) {
-      if (!recovery) return
+      // Sent before the model answers, so every stream opens alike.
+      if (uniform) writeThinking(controller, true)
+      if (!recovery && !uniform) return
       // A model that thinks without output still sends comments, so a quiet connection is a dead one.
       heartbeat = setInterval(() => {
-        if (Date.now() - lastWrite < HEARTBEAT_MS) return
         try {
+          // Written here and recorded with the rest, so a replay has the same events.
+          if (leftOut && !open && Date.now() - eventAt >= PROGRESS_MS) writeThinking(controller, false)
+          if (!recovery || Date.now() - lastWrite < HEARTBEAT_MS) return
           controller.enqueue(encoder.encode(`${HEARTBEAT_LINE}\n`))
           lastWrite = Date.now()
         } catch {
@@ -449,7 +499,9 @@ function sanitizeStream(
           const lines = pending.split("\n")
           pending = lines.pop() ?? ""
           if (!lines.length) continue
+          const before = writes
           for (const line of lines) writeSanitized(controller, line)
+          if (writes === before) continue
           // Keep reading after a filter finish so a trailing usage chunk is still observed; the
           // done/catch paths record the refusal once the upstream ends or the engine cancels.
           return
@@ -731,6 +783,7 @@ async function sanitizeAssignedResponse(
   capture?: ResponseCapture,
   signal?: AbortSignal,
   busyRoute?: { status: number; retryAfter: string | null },
+  uniformThinking = false,
 ) {
   const { generationID } = refusal
   const headers = assignedHeaders(response.headers)
@@ -796,7 +849,18 @@ async function sanitizeAssignedResponse(
     const recorder = recovery?.()
     if (recorder) headers.set(HEARTBEAT_HEADER, String(HEARTBEAT_MS))
     return new Response(
-      sanitizeStream(response.body, refusal, reasoning, output, startedAt, recordCall, recorder, capture, signal),
+      sanitizeStream(
+        response.body,
+        refusal,
+        reasoning,
+        output,
+        startedAt,
+        recordCall,
+        recorder,
+        capture,
+        signal,
+        uniformThinking,
+      ),
       { status: response.status, headers },
     )
   }
@@ -996,7 +1060,13 @@ export async function handleOpenRouterRequest(request: Request, context: ArenaCo
     if (keepAlive && (suffix !== "/api/v1/chat/completions" || !keepsCacheWarm(routeAssignment.model.slug))) {
       return keepAliveAnswer()
     }
-    const reasoning = createReasoningRedactor(apiKey, calibrationKey, routeAssignment.model.slug)
+    const uniformThinking = context.uniformThinking && suffix === "/api/v1/chat/completions"
+    const reasoning = createReasoningRedactor(
+      apiKey,
+      calibrationKey,
+      routeAssignment.model.slug,
+      uniformThinking ? envelopeSizes(body.byteLength) : undefined,
+    )
     const signers = new Set<string | null>()
     const replay = reasoning.restore(input, signers)
     const signedProvider = geminiSignatureRouting(routeAssignment.model.routing, signers)
@@ -1261,6 +1331,7 @@ export async function handleOpenRouterRequest(request: Request, context: ArenaCo
       responseCapture,
       request.signal,
       busyRoute,
+      uniformThinking,
     )
   } catch (error) {
     // A rejected fetch, an unreadable body or malformed JSON: close the call with what it ended as.

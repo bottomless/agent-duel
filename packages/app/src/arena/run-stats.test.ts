@@ -8,6 +8,7 @@ import {
   arenaRunStatusLabel,
   arenaRunClock,
   arenaRunSleptMs,
+  arenaRunWaitingReason,
   arenaSuspendGapMs,
   ARENA_SUSPEND_MIN_MS,
   arenaRunWaitsForSignIn,
@@ -95,6 +96,14 @@ describe("arenaRunStatusLabel", () => {
     expect(arenaRunStatusLabel(run({ runState: "error" }), NOW)).toBe("Failed");
   });
 
+  it("says that a finished side's save waits for a program", () => {
+    const waiting = run({
+      runState: "complete",
+      waitingForFile: { file: "Temp/UnityLockfile", program: "Unity Editor" },
+    });
+    expect(arenaRunStatusLabel(waiting, NOW)).toBe("Waiting to save");
+  });
+
   it("names the required user action instead of reporting a waiting run as stalled", () => {
     const quiet = { startedAt: STARTED_AT, lastEventAt: STARTED_AT };
     expect(arenaRunStatusLabel(run({ ...quiet, questions: [{ id: "q1" }] }), NOW)).toBe(
@@ -106,6 +115,18 @@ describe("arenaRunStatusLabel", () => {
     expect(
       arenaRunStatusLabel(run({ ...quiet, questions: [{ id: "q1" }], runState: "complete" }), NOW),
     ).toBe("Finished");
+  });
+
+  it("names the question or permission blocking a pending run, and neither once it is answered or settled", () => {
+    const quiet = { startedAt: STARTED_AT, lastEventAt: STARTED_AT };
+    expect(arenaRunWaitingReason(run({ ...quiet, questions: [{ id: "q1" }] }))).toBe("question");
+    expect(arenaRunWaitingReason(run({ ...quiet, permissions: [{ id: "p1" }] }))).toBe(
+      "permission",
+    );
+    expect(arenaRunWaitingReason(run(quiet))).toBe(null);
+    expect(
+      arenaRunWaitingReason(run({ ...quiet, questions: [{ id: "q1" }], runState: "complete" })),
+    ).toBe(null);
   });
 
   it("describes silence without claiming the agent is stalled", () => {

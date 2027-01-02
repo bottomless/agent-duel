@@ -61,6 +61,14 @@ vi.mock("@/components/message", () => ({
 vi.mock("@/components/question-form-card", () => ({
   QuestionFormCard: () => <div data-testid="pending-question">Choose a scope</div>,
 }));
+vi.mock("./waiting-card", () => ({
+  WaitingCard: ({ fadesThread, children }: { fadesThread: boolean; children: React.ReactNode }) => (
+    <div data-testid="waiting-card" data-fades-thread={fadesThread}>
+      {children}
+    </div>
+  ),
+  WaitingThread: ({ children }: { children: React.ReactNode }) => <div>{children}</div>,
+}));
 vi.mock("@/components/markdown/renderer", () => ({
   MarkdownRenderer: ({ text, subdued }: { text: string; subdued?: boolean }) => (
     <p data-subdued={subdued ? "true" : undefined}>{text}</p>
@@ -190,6 +198,26 @@ function questioningSubagentRun(): ArenaRun {
       "child-work": [
         { type: "tool", tool: "question", callID: "ask", state: { status: "running" } },
       ],
+    },
+  };
+}
+
+function twoQuestionsRun(): ArenaRun {
+  const calls = ["first", "second"];
+  return {
+    ...PENDING_REASONING_RUN,
+    questions: calls.map((callID) => ({
+      id: callID,
+      tool: { callID },
+      questions: [{ question: "Choose a scope", header: "Scope", options: [] }],
+    })),
+    parts: {
+      assistant: calls.map((callID) => ({
+        type: "tool",
+        tool: "question",
+        callID,
+        state: { status: "running" },
+      })),
     },
   };
 }
@@ -327,6 +355,12 @@ const OPEN_MERGE_RUN = {
   unmergedPaths: ["a.txt", "b.txt"],
 } satisfies ArenaRun;
 
+const HELD_FILE_RUN = {
+  ...PENDING_REASONING_RUN,
+  runState: "complete",
+  waitingForFile: { file: "Temp/UnityLockfile", program: "Unity Editor" },
+} satisfies ArenaRun;
+
 const LARGE_OPEN_MERGE_RUN = {
   ...OUTPUT_LIMIT_RUN,
   unmergedPaths: ["a.txt", "b.txt", "c.txt", "d.txt", "e.txt"],
@@ -373,6 +407,13 @@ describe("ArenaRunThread", () => {
 
     const none = render(<ArenaRunThread run={OUTPUT_LIMIT_RUN} />);
     expect(none.queryByTestId("arena-run-unmerged")).toBeNull();
+  });
+
+  it("says which program to close while the side's save waits for a file", () => {
+    const view = render(<ArenaRunThread run={HELD_FILE_RUN} />);
+    expect(view.getByTestId("arena-run-waiting-for-file").textContent).toBe(
+      "Unity Editor has this agent’s files open. Close it to finish saving.",
+    );
   });
 
   it("shows output-limit exhaustion while retaining partial text", () => {
@@ -643,5 +684,15 @@ describe("ArenaRunThread", () => {
     expect(
       within(view.getByTestId("arena-subagent")).getByTestId("pending-question").textContent,
     ).toBe("Choose a scope");
+    expect(view.getByTestId("waiting-card").dataset.fadesThread).toBe("true");
+  });
+
+  it("fades the thread from the first of two open questions, so neither card fades", () => {
+    const run = twoQuestionsRun();
+    const view = render(<ArenaRunThread run={run} onQuestionResponse={vi.fn()} />);
+    expect(view.getAllByTestId("waiting-card").map((card) => card.dataset.fadesThread)).toEqual([
+      "true",
+      "false",
+    ]);
   });
 });

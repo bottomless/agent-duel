@@ -1,4 +1,5 @@
 import { createCipheriv, createDecipheriv, createHash, createHmac, randomBytes } from "node:crypto"
+import { deflateRawSync, inflateRawSync } from "node:zlib"
 
 export const REDACTED_THINKING = "[Thinking redacted]"
 const prefix = "arena_reasoning_v1."
@@ -8,6 +9,24 @@ const fields = new Set([...plaintextFields, "reasoning_details"])
 // Count incoming serialized bytes, including metadata, rather than retaining an entire step.
 // A single upstream chunk can exceed this limit; it is sealed immediately.
 const batchBytes = 64 * 1024
+// A uniform stream seals once a reply ends its thinking, and earlier only past this size.
+const uniformBatchBytes = 1024 * 1024
+
+/** The smallest envelopes of a uniform stream, in bytes. Larger ones double them until they fit. */
+type EnvelopeSizes = { readonly first: number; readonly later: number }
+
+// The first envelope of a reply holds nearly all its thinking, and a later one what a provider signs with
+// a call or the finish. These sizes fit nearly every reply (measured in December 2026).
+const usualEnvelopes: EnvelopeSizes = { first: 8 * 1024, later: 2 * 1024 }
+// Every request of a tool loop carries the envelopes of its earlier steps, and a hosted request holds
+// 4.5 MB. The switch depends on the size of the request alone.
+const longLoopEnvelopes: EnvelopeSizes = { first: 1024, later: 512 }
+const longLoopRequestBytes = 2 * 1024 * 1024
+
+/** The envelope sizes for a uniform reply to a request of this many bytes. */
+export function envelopeSizes(requestBytes: number) {
+  return requestBytes > longLoopRequestBytes ? longLoopEnvelopes : usualEnvelopes
+}
 
 type Binding = { readonly userId: string; readonly scopeID: string; readonly assignmentID: string }
 type Packet = {
@@ -22,6 +41,44 @@ type Packet = {
 
 function record(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value)
+}
+
+function marker(text: string) {
+  return { type: "reasoning.text", text, format: "unknown", id: markerID }
+}
+
+/** The event a uniform stream opens with, and repeats without text while the model has nothing to show. */
+export function thinkingEvent(generationID: string, first: boolean) {
+  const delta = {
+    role: "assistant",
+    content: "",
+    reasoning: REDACTED_THINKING,
+    reasoning_details: [marker(first ? REDACTED_THINKING : "")],
+  }
+  return { id: generationID, choices: [{ index: 0, delta, finish_reason: null }] }
+}
+
+// A padded packet starts with this byte, and one that is not with the `{` of its JSON.
+const PADDED = 1
+const PADDED_HEADER = 5
+
+/**
+ * Compresses a packet and fills it up to the next step, so envelopes come in a few fixed sizes.
+ * Compressed, most thinking fits the smallest one.
+ */
+function padded(packet: Packet, minimum: number) {
+  const compressed = deflateRawSync(JSON.stringify(packet))
+  const size = PADDED_HEADER + compressed.length
+  const bytes = Buffer.alloc(minimum * 2 ** Math.max(0, Math.ceil(Math.log2(size / minimum))))
+  bytes.writeUInt8(PADDED)
+  bytes.writeUInt32BE(compressed.length, 1)
+  compressed.copy(bytes, PADDED_HEADER)
+  return bytes
+}
+
+function packetText(bytes: Buffer) {
+  if (bytes[0] !== PADDED) return bytes.toString()
+  return inflateRawSync(bytes.subarray(PADDED_HEADER, PADDED_HEADER + bytes.readUInt32BE(1))).toString()
 }
 
 function reasoningDetails(value: Record<string, unknown>): unknown[] {
@@ -77,26 +134,33 @@ function renderedReasoning(value: Record<string, unknown>, details: unknown[]) {
  * The engine must echo original reasoning (including late signatures) during tool continuation.
  * Seal it at the cloud boundary instead of disabling thinking or forwarding provider-shaped blocks.
  * Authenticated envelopes need no per-token database writes and survive cloud function restarts.
+ *
+ * With `uniform`, every reply carries envelopes of these sizes at the same points, empty ones included,
+ * and the stream sends its own thinking events (`thinkingEvent`) in place of one marker per provider chunk.
  */
-export function createReasoningRedactor(apiKey: string, binding: Binding, modelSlug?: string) {
+export function createReasoningRedactor(apiKey: string, binding: Binding, modelSlug?: string, uniform?: EnvelopeSizes) {
   const gemini = modelSlug?.startsWith("google/gemini-")
   let responseProvider: string | null | undefined
   const key = createHash("sha256").update("arena-reasoning-v1\0").update(apiKey).digest()
   const aad = Buffer.from(JSON.stringify([binding.userId, binding.scopeID, binding.assignmentID]))
   const marked = new Set<number>()
   const textStarted = new Set<number>()
+  const enveloped = new Map<number, Set<string>>()
   const buffered = new Map<number, { value: Record<string, unknown>; rendered: string; bytes: number }>()
 
   function id(value: string) {
     return "rs_arena_" + createHmac("sha256", key).update(aad).update(value).digest("hex").slice(0, 32)
   }
 
-  function seal(packet: Packet) {
+  function seal(packet: Packet, minimum = uniform?.later) {
     if (gemini && signed(packet)) packet.signatureProvider = responseProvider ?? null
     const nonce = randomBytes(12)
     const cipher = createCipheriv("aes-256-gcm", key, nonce)
     cipher.setAAD(aad)
-    const encrypted = Buffer.concat([cipher.update(JSON.stringify(packet)), cipher.final()])
+    const encrypted = Buffer.concat([
+      cipher.update(minimum === undefined ? JSON.stringify(packet) : padded(packet, minimum)),
+      cipher.final(),
+    ])
     return prefix + Buffer.concat([nonce, cipher.getAuthTag(), encrypted]).toString("base64url")
   }
 
@@ -110,7 +174,7 @@ export function createReasoningRedactor(apiKey: string, binding: Binding, modelS
       decipher.setAAD(aad)
       decipher.setAuthTag(bytes.subarray(12, 28))
       const decoded: unknown = JSON.parse(
-        Buffer.concat([decipher.update(bytes.subarray(28)), decipher.final()]).toString(),
+        packetText(Buffer.concat([decipher.update(bytes.subarray(28)), decipher.final()])),
       )
       if (
         !record(decoded) ||
@@ -137,6 +201,21 @@ export function createReasoningRedactor(apiKey: string, binding: Binding, modelS
     }
   }
 
+  /**
+   * The smallest size of the envelope due with this chunk, or undefined when none is. The first output,
+   * the first tool call and the finish each carry one. The SDK keeps the details it has by then with the
+   * reasoning, the first tool call and the finish, so later thinking can wait for the next of these points.
+   */
+  function envelopeDue(sizes: EnvelopeSizes, choice: number, text: boolean, tool: boolean, finished: boolean) {
+    const seen = enveloped.get(choice) ?? new Set<string>()
+    enveloped.set(choice, seen)
+    const before = seen.size
+    if (text || tool) seen.add("output")
+    if (tool) seen.add("tool")
+    if (finished) seen.add("finish")
+    return seen.size === before ? undefined : before === 0 ? sizes.first : sizes.later
+  }
+
   function redactMessage(message: Record<string, unknown>, stream: boolean, choice: number, finished = false) {
     const afterText = stream && textStarted.has(choice)
     if (stream && typeof message.content === "string" && message.content.length > 0) textStarted.add(choice)
@@ -150,6 +229,7 @@ export function createReasoningRedactor(apiKey: string, binding: Binding, modelS
     const chunkDetails = reasoningDetails(reasoning)
     const rendered = afterText ? "" : renderedReasoning(reasoning, chunkDetails)
     let packet: Packet | undefined
+    let minimum: number | undefined
     if (stream) {
       if (hasReasoning) {
         const pending = buffered.get(choice) ?? { value: {}, rendered: "", bytes: 0 }
@@ -164,13 +244,14 @@ export function createReasoningRedactor(apiKey: string, binding: Binding, modelS
         pending.bytes += Buffer.byteLength(JSON.stringify(reasoning))
         buffered.set(choice, pending)
       }
-      const pending = buffered.get(choice)
+      const text = typeof message.content === "string" && message.content.length > 0
+      const tool = Array.isArray(message.tool_calls) && message.tool_calls.length > 0
+      minimum = uniform && envelopeDue(uniform, choice, text, tool, finished)
+      const due = minimum !== undefined
+      const pending = buffered.get(choice) ?? (due ? { value: {}, rendered: "", bytes: 0 } : undefined)
       if (
         pending &&
-        (finished ||
-          pending.bytes >= batchBytes ||
-          (typeof message.content === "string" && message.content.length > 0) ||
-          (Array.isArray(message.tool_calls) && message.tool_calls.length > 0))
+        (due || finished || pending.bytes >= (uniform ? uniformBatchBytes : batchBytes) || (!uniform && (text || tool)))
       ) {
         packet = {
           kind: "chat",
@@ -181,21 +262,17 @@ export function createReasoningRedactor(apiKey: string, binding: Binding, modelS
         }
         buffered.delete(choice)
       }
-    } else if (hasReasoning) packet = { kind: "chat", value: reasoning, stream: false, rendered }
-    if (!hasReasoning && !packet) return safe
+    } else if (hasReasoning || uniform) packet = { kind: "chat", value: reasoning, stream: false, rendered }
+    const marks = uniform ? !stream : hasReasoning
+    if (!marks && !packet) return safe
     const details: Record<string, unknown>[] = []
     // Empty markers keep reasoning progress flowing without repeating visible text or
     // making one encrypted continuation envelope for every provider token.
-    if (hasReasoning) {
-      details.push({
-        type: "reasoning.text",
-        text: !stream || !marked.has(choice) ? REDACTED_THINKING : "",
-        format: "unknown",
-        id: markerID,
-      })
+    if (marks) {
+      details.push(marker(!stream || !marked.has(choice) ? REDACTED_THINKING : ""))
       marked.add(choice)
     }
-    if (packet) details.push({ type: "reasoning.encrypted", data: seal(packet), format: "unknown" })
+    if (packet) details.push({ type: "reasoning.encrypted", data: seal(packet, minimum), format: "unknown" })
     return { ...safe, reasoning: REDACTED_THINKING, reasoning_details: details }
   }
 
@@ -213,6 +290,7 @@ export function createReasoningRedactor(apiKey: string, binding: Binding, modelS
     buffered.clear()
     marked.clear()
     textStarted.clear()
+    enveloped.clear()
   }
 
   function redactItem(item: Record<string, unknown>, stream: boolean) {

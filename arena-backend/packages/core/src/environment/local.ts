@@ -67,13 +67,16 @@ export const localFiles: Files = {
     }),
   write: (value, bytes) =>
     attempt(value, async () => {
-      await fs.mkdir(path.dirname(value), { recursive: true })
       const existing = await fs.lstat(value).catch(() => undefined)
       if (existing?.isFile() && existing.nlink > 1) {
         await replaceHardlinkedFile(value, bytes, existing.mode)
         return
       }
-      await fs.writeFile(value, bytes)
+      await fs.writeFile(value, bytes).catch(async (cause: unknown) => {
+        if (errorCode(cause) !== "ENOENT") throw cause
+        await mkdir(path.dirname(value))
+        await fs.writeFile(value, bytes)
+      })
     }),
   remove: (value) => attempt(value, () => fs.rm(value, { recursive: true, force: true })),
   move: (from, to) =>
@@ -88,7 +91,7 @@ export const localFiles: Files = {
       )
       yield* attempt(from, () => fs.rename(from, destination))
     }),
-  mkdir: (value) => attempt(value, () => fs.mkdir(value, { recursive: true }).then(() => undefined)),
+  mkdir: (value) => attempt(value, () => mkdir(value)),
   append: (value, bytes) =>
     attempt(value, async () => {
       const existing = await fs.lstat(value).catch(() => undefined)
@@ -251,8 +254,23 @@ function attempt<A>(value: string, run: () => Promise<A>, missing = false) {
   })
 }
 
-const isMissing = (cause: unknown) =>
-  cause !== null &&
-  typeof cause === "object" &&
-  "code" in cause &&
-  (cause.code === "ENOENT" || cause.code === "ENOTDIR")
+const mkdir = (value: string): Promise<void> =>
+  fs.mkdir(value, { recursive: true }).then(
+    () => undefined,
+    async (cause: unknown) => {
+      const code = errorCode(cause)
+      // Bun on Windows can throw EEXIST in recursive mode (oven-sh/bun#21901), and
+      // CreateDirectoryW returns ERROR_ACCESS_DENIED (EPERM) on existing volume roots.
+      if (code !== "EEXIST" && code !== "EPERM" && code !== "EACCES") throw cause
+      const existing = await fs.stat(value).catch(() => undefined)
+      if (!existing?.isDirectory()) throw cause
+    },
+  )
+
+const errorCode = (cause: unknown) =>
+  cause !== null && typeof cause === "object" && "code" in cause ? cause.code : undefined
+
+const isMissing = (cause: unknown) => {
+  const code = errorCode(cause)
+  return code === "ENOENT" || code === "ENOTDIR"
+}

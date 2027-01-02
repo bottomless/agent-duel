@@ -48,10 +48,10 @@ describe("read-only batched Arena activity", () => {
   })
   test("exposes only blinded status, and never reads transcript or model metadata into the projection", async () => {
     const [record] = await store.activity(["canonical-now"])
-    const projected = ArenaActivity.project(record, new Set(["a"]))
+    const projected = ArenaActivity.project(record, new Map([["a", ["que_1"]]]))
     expect(projected).toEqual({
       sessionID: "canonical-now", chatID: "chat", turnID: "turn", state: "running", resolved: false, requiresDecision: false, comparisonState: undefined, summary: undefined,
-      runs: ["a", "b"].map((side) => ({ id: side, side, runState: "pending", startedAt: start.toISOString(), completedAt: undefined, needsInput: side === "a", diff: undefined })),
+      runs: ["a", "b"].map((side) => ({ id: side, side, runState: "pending", startedAt: start.toISOString(), completedAt: undefined, needsInput: side === "a", inputRequestIDs: side === "a" ? ["que_1"] : [], diff: undefined })),
     })
     expect(JSON.stringify(record)).not.toContain("hidden/model")
     expect(JSON.stringify(record)).not.toContain("large private transcript")
@@ -66,10 +66,10 @@ describe("read-only batched Arena activity", () => {
     await db.collection<SeedDocument>("runs").updateMany({ turnID: "turn" }, { $set: { runState: "complete", completedAt: start } })
     await db.collection<SeedDocument>("turns").updateOne({ _id: "turn" }, { $set: { state: "awaiting_vote", comparisonState: "running" } })
     let [record] = await store.activity(["canonical-now"])
-    expect(ArenaActivity.project(record, new Set()).requiresDecision).toBe(true)
+    expect(ArenaActivity.project(record, new Map()).requiresDecision).toBe(true)
     await db.collection<SeedDocument>("turns").updateOne({ _id: "turn" }, { $set: { state: "applying", resolution: { kind: "vote", vote: "a", appliedSide: "a" } } })
     ;[record] = await store.activity(["canonical-now"])
-    expect(ArenaActivity.project(record, new Set())).toMatchObject({ requiresDecision: false, resolved: true })
+    expect(ArenaActivity.project(record, new Map())).toMatchObject({ requiresDecision: false, resolved: true })
   })
 })
 
@@ -80,7 +80,7 @@ test("projects counts and only the current comparison, bounded inside Mongo", as
   await db.collection<SeedDocument>("turns").updateOne({ _id: "turn" }, { $set: { comparisonID: "summary", comparisonState: "complete" } });
   let [record] = await store.activity(["canonical-now"])
   expect([...record.summary!].length).toBe(4096)
-  const projected = ArenaActivity.project(record, new Set())
+  const projected = ArenaActivity.project(record, new Map())
   expect(projected.runs[0].diff).toEqual({ files: 2, additions: 10, deletions: 3 })
   expect(projected.runs[1].diff).toBeUndefined()
   expect(JSON.stringify(record)).not.toContain("private transcript")
@@ -88,7 +88,7 @@ test("projects counts and only the current comparison, bounded inside Mongo", as
   await db.collection<SeedDocument>("turns").updateOne({ _id: "turn" }, { $set: { comparisonState: "pending" }, $unset: { comparisonID: "" } });
   ;[record] = await store.activity(["canonical-now"])
   expect(record.summary).toBeUndefined()
-  expect(ArenaActivity.project(record, new Set()).comparisonState).toBe("pending")
+  expect(ArenaActivity.project(record, new Map()).comparisonState).toBe("pending")
 })
 
 describe("a chat's own work", () => {

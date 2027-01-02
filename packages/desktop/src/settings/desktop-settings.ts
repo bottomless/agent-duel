@@ -12,6 +12,7 @@ export interface DesktopSettings {
   notifications: {
     agentFinished: boolean;
     battleReady: boolean;
+    needsInput: boolean;
     playSound: boolean;
   };
   daemon: {
@@ -37,6 +38,7 @@ export const DEFAULT_DESKTOP_SETTINGS: DesktopSettings = {
   notifications: {
     agentFinished: true,
     battleReady: true,
+    needsInput: true,
     playSound: true,
   },
   daemon: {
@@ -53,6 +55,7 @@ const NotificationsSchema = z
   .looseObject({
     agentFinished: z.boolean().catch(DEFAULT_DESKTOP_SETTINGS.notifications.agentFinished),
     battleReady: z.boolean().catch(DEFAULT_DESKTOP_SETTINGS.notifications.battleReady),
+    needsInput: z.boolean().catch(DEFAULT_DESKTOP_SETTINGS.notifications.needsInput),
     playSound: z.boolean().catch(DEFAULT_DESKTOP_SETTINGS.notifications.playSound),
   })
   .catch(() => ({ ...DEFAULT_DESKTOP_SETTINGS.notifications }));
@@ -135,6 +138,7 @@ function toDesktopSettings(stored: StoredDesktopSettings): DesktopSettings {
     notifications: {
       agentFinished: stored.notifications.agentFinished,
       battleReady: stored.notifications.battleReady,
+      needsInput: stored.notifications.needsInput,
       playSound: stored.notifications.playSound,
     },
     daemon: {
@@ -157,7 +161,7 @@ function coerceDesktopSettingsPatch(input: unknown): DesktopSettingsPatch {
 
   if (isRecord(input.notifications)) {
     const notifications: Partial<DesktopSettings["notifications"]> = {};
-    for (const key of ["agentFinished", "battleReady", "playSound"] as const) {
+    for (const key of ["agentFinished", "battleReady", "needsInput", "playSound"] as const) {
       const value = coerceBoolean(input.notifications[key]);
       if (value !== null) notifications[key] = value;
     }
