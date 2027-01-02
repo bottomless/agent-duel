@@ -19,7 +19,7 @@ mkdirSync(side)
 mkdirSync(out)
 afterAll(() => rmSync(root, { recursive: true, force: true }))
 const windows = process.platform === "win32"
-const home = (name: string) => path.join(Global.Path.home, name)
+const home = (name: string) => path.join(realpathSync(Global.Path.home), name)
 
 type Shell = "powershell" | "cmd"
 const outside = (found: readonly string[]) =>
@@ -118,8 +118,6 @@ const SAFE = [
   "Remove-Item HKCU:\\Software\\Foo",
   "cd ..\\out; cd ..\\side; echo x > f.txt",
   "pushd ..\\out; git status; popd; echo x > f.txt",
-  // The shell itself fails on it: Windows has no `/dev`.
-  "npm test 2>/dev/null",
 ]
 
 describe("PowerShell writes", () => {
@@ -136,6 +134,12 @@ describe("PowerShell writes", () => {
   it("does not ask for work inside the project", async () => {
     for (const command of SAFE.filter((command) => !command.includes("..\\out;")))
       expect({ command, asks: await asks(command) }).toEqual({ command, asks: [] })
+  })
+
+  // The shell itself fails on it there. Elsewhere it is a real device, which the callers let pass.
+  it.skipIf(!windows)("names nothing for /dev/null on Windows, which has no such folder", async () => {
+    expect(await writes("npm test 2>/dev/null")).toEqual([])
+    expect(await asks("npm test 2>/dev/null")).toEqual([])
   })
 
   it.skipIf(!windows)("reads the Unix names as the cmdlets Windows gives them to", async () => {
