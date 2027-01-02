@@ -355,6 +355,12 @@ const OPEN_MERGE_RUN = {
   unmergedPaths: ["a.txt", "b.txt"],
 } satisfies ArenaRun;
 
+const HELD_FILE_RUN = {
+  ...PENDING_REASONING_RUN,
+  runState: "complete",
+  waitingForFile: { file: "Temp/UnityLockfile", program: "Unity Editor" },
+} satisfies ArenaRun;
+
 const LARGE_OPEN_MERGE_RUN = {
   ...OUTPUT_LIMIT_RUN,
   unmergedPaths: ["a.txt", "b.txt", "c.txt", "d.txt", "e.txt"],
@@ -401,6 +407,13 @@ describe("ArenaRunThread", () => {
 
     const none = render(<ArenaRunThread run={OUTPUT_LIMIT_RUN} />);
     expect(none.queryByTestId("arena-run-unmerged")).toBeNull();
+  });
+
+  it("says which program to close while the side's save waits for a file", () => {
+    const view = render(<ArenaRunThread run={HELD_FILE_RUN} />);
+    expect(view.getByTestId("arena-run-waiting-for-file").textContent).toBe(
+      "Unity Editor has this agent’s files open. Close it to finish saving.",
+    );
   });
 
   it("shows output-limit exhaustion while retaining partial text", () => {

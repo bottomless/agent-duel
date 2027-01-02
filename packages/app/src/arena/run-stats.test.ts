@@ -96,6 +96,14 @@ describe("arenaRunStatusLabel", () => {
     expect(arenaRunStatusLabel(run({ runState: "error" }), NOW)).toBe("Failed");
   });
 
+  it("says that a finished side's save waits for a program", () => {
+    const waiting = run({
+      runState: "complete",
+      waitingForFile: { file: "Temp/UnityLockfile", program: "Unity Editor" },
+    });
+    expect(arenaRunStatusLabel(waiting, NOW)).toBe("Waiting to save");
+  });
+
   it("names the required user action instead of reporting a waiting run as stalled", () => {
     const quiet = { startedAt: STARTED_AT, lastEventAt: STARTED_AT };
     expect(arenaRunStatusLabel(run({ ...quiet, questions: [{ id: "q1" }] }), NOW)).toBe(

@@ -254,6 +254,10 @@ export const es: TranslationResources = {
     continuingTimeout: "Continuando tras agotarse el tiempo del modelo",
     waitingAnswer: "Esperando tu respuesta",
     permissionWait: "Esperando permiso",
+    waitingToSave: "Esperando para guardar",
+    closeProgramToSave:
+      "{{program}} tiene abiertos archivos de este agente. Ciérralo para terminar de guardar.",
+    savesWhenClosed: "Se guarda solo al cerrar {{program}}",
     retryingStatus: "Reintentando",
     runningCommand: "Ejecutando un comando",
     runningTool: "Ejecutando una herramienta",
@@ -362,6 +366,7 @@ export const es: TranslationResources = {
     agentWaiting: "El agente {{side}} sigue trabajando",
     agentWaitingAnswer: "El agente {{side}} espera tu respuesta",
     agentWaitingPermission: "El agente {{side}} espera permiso",
+    agentWaitingToSave: "El agente {{side}} espera para guardar",
     agentUnavailable: "El agente {{side}} no puede recibir un mensaje ahora",
     currentAgent: "Agente actual {{side}}",
     agentWorktree: "Árbol de trabajo del agente {{side}}",

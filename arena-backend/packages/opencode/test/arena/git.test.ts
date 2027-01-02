@@ -19,6 +19,7 @@ import {
   comparisonFiles,
   containsCommit,
   diffHostRefs,
+  FilesInUseError,
   finalize,
   OperationError,
   preparePromotion,
@@ -728,7 +729,9 @@ describe("ArenaGit", () => {
       const save = (ref: string) => finalize({ worktree: cwd, baseSHA, permanentRef: `refs/battles/${ref}/a` })
       for (const file of ["answer.txt", ".gitignore"]) {
         const held = yield* hold(path.join(cwd, file))
-        expect(Exit.isFailure(yield* Effect.exit(save("held")))).toBe(true)
+        const refused = yield* Effect.flip(save("held"))
+        expect(refused).toBeInstanceOf(FilesInUseError)
+        expect((refused as FilesInUseError).paths).toEqual([file])
         yield* Effect.promise(held.release)
         // Let go while the save runs.
         yield* hold(path.join(cwd, file), 1_500)
@@ -736,6 +739,18 @@ describe("ArenaGit", () => {
         expect(yield* git(cwd, "diff", "--name-only", baseSHA, saved.finalCommit)).toBe(".gitignore\nanswer.txt")
         expect(saved.leftOutPaths).toEqual(["locked.txt"])
       }
+    }),
+  )
+
+  windowsTest("names the file another program holds open in a nested repository", () =>
+    Effect.gen(function* () {
+      const { path: cwd } = yield* scopedTmpdir({ git: true })
+      yield* embeddedRepository(cwd, "nested", { "held.txt": "held", "kept.txt": "kept" })
+      const baseSHA = yield* git(cwd, "rev-parse", "HEAD")
+      yield* hold(path.join(cwd, "nested", "held.txt"))
+      const refused = yield* Effect.flip(finalize({ worktree: cwd, baseSHA, permanentRef: "refs/battles/nested/a" }))
+      expect(refused).toBeInstanceOf(FilesInUseError)
+      expect((refused as FilesInUseError).paths).toEqual(["nested/held.txt"])
     }),
   )
 

@@ -1,5 +1,5 @@
 import { gitFailureCases } from "./git-failure-cases"
-import { SIDE_FILES_DELETED_MESSAGE } from "@/arena/domain"
+import { fileInUseMessage, SIDE_FILES_DELETED_MESSAGE } from "@/arena/domain"
 import { ArenaResponseRecovery } from "@/arena/response-recovery"
 import { conversationBlockedMessage, requestTooLargeMessage } from "@agent-duel/arena-service/request-error"
 import { afterEach, describe, expect, test } from "bun:test"
@@ -415,6 +415,9 @@ describe("ArenaPublic", () => {
     expect(shown(requestTooLargeMessage, SIDE_FILES_DELETED_MESSAGE)).toBe(
       `${requestTooLargeMessage} ${SIDE_FILES_DELETED_MESSAGE}`,
     )
+    expect(shown(requestTooLargeMessage, `fatal: adding files failed\n${fileInUseMessage("a.txt", "Word")}`)).toBe(
+      `${requestTooLargeMessage} ${fileInUseMessage("a.txt", "Word")}`,
+    )
     expect(shown("Contestant assistant error: No space left on device")).not.toContain("Free some space")
     // The setup's failure can replace the save's afterwards. It is what ended the side.
     input.runs[0]!.error = "Arena environment setup failed\nprivate-path"
@@ -450,6 +453,16 @@ describe("ArenaPublic", () => {
     // The changes were saved, and something after that failed.
     run.refVerifiedAt = new Date("2026-08-05T12:01:00.000Z")
     expect(shown()).toBe(revealed ? run.error : "Something went wrong while saving this side’s result.")
+  })
+
+  test.each([false, true])("names the program that kept a file from being saved, revealed=%s", (revealed) => {
+    const input = snapshot(revealed)
+    input.runs[0]!.runState = "error"
+    const message = fileInUseMessage("Temp/UnityLockfile", "Unity Editor")
+    input.runs[0]!.error = `Arena result finalization failed\nArenaGitOperationError: error: open("Temp/UnityLockfile"): Permission denied\n${message}\n    at private-path`
+    expect(project(input).runs[0]?.error).toBe(
+      "Unity Editor has “Temp/UnityLockfile” open, so this side’s changes could not be saved. Close it and try again.",
+    )
   })
 
   test.each([false, true])("hides billing details in payment errors, revealed=%s", (revealed) => {

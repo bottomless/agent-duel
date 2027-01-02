@@ -1070,6 +1070,7 @@ export class Store {
         $unset: {
           error: "",
           errorBeforeSave: "",
+          waitingForFile: "",
           failure: "",
           errorRetryable: "",
           completedAt: "",

@@ -12,6 +12,7 @@ import {
   hasCurrentResult,
   identitiesRevealed,
   INTERRUPTED_RUN_MESSAGE,
+  FILE_IN_USE_MESSAGE,
   RESULT_NOT_SAVED_MESSAGE,
   SIDE_FILES_DELETED_MESSAGE,
   type Resolution,
@@ -299,6 +300,8 @@ const ACTIVE_TURN_STATES = new Set([
 /** Why a save failed, where the voter can act on it. Its other diagnostics stay out of the panes. */
 function saveErrorMessage(detail: string) {
   if (detail.includes(SIDE_FILES_DELETED_MESSAGE)) return SIDE_FILES_DELETED_MESSAGE
+  const inUse = FILE_IN_USE_MESSAGE.exec(detail)
+  if (inUse) return inUse[0]
   if (ArenaDiskSpace.isDiskFull(detail)) {
     return "The disk filled up while saving this side’s changes. Free some space and try again."
   }
@@ -588,6 +591,7 @@ export function project(snapshot: BattleSnapshot, decision?: "submitting" | "ret
         ...(run.runState !== "pending" && hasCurrentResult(run) && run.unmergedPaths?.length
           ? { unmergedPaths: run.unmergedPaths }
           : {}),
+        ...(run.waitingForFile && !run.finalizedAt && !turn?.resolution ? { waitingForFile: run.waitingForFile } : {}),
         ...(run.finalCommit ? { finalCommit: run.finalCommit } : {}),
         ...(run.blockedPublishing && run.runState !== "pending" ? { blockedPublishing: run.blockedPublishing } : {}),
         ...(run.pushProposal && run.runState === "complete" && (!turn?.resolution || (turn.appliedSide === run.side && turn.gitApplication?.publishOffer?.id === run.pushProposal.id))

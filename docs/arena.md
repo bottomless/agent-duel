@@ -2050,10 +2050,20 @@ Git lists ignored files such as `.env` as new. Each Git command that reads the r
 process of the side can lock them during the save.
 
 Windows also refuses to read a file another program has open, and Git reports both the same way. The
-save opens the file itself, where the two have different codes (`refuses` in `arena/git.ts`). A file in
-use is never left out, since its edit would be lost: the save waits two seconds for it, then fails, and
-Retry works once that program lets go. Git for Windows also stages the tracked files of a folder it
-cannot open as deleted, from its cache of folder listings, so the save turns that cache off once it sees
+save opens the file itself, where the two have different codes (`refuses` in `arena/git.ts`). A file
+in use is never left out, since its edit would be lost. The save waits two seconds for it, then asks
+Windows which programs have it open (`arena/held-files.ts`). When the side's own commands started all
+of them, by their markers, the save ends them and runs again, so a dev server that locks a file loses
+its preview. Any other program may hold the developer's unsaved work and is never ended. The side
+stays in its save, its run has `waitingForFile`, and the app names the program to close
+(`finalizeWhenPossible`). The message names no file, as it is often one the developer never opened:
+the Unity editor locks `Temp/UnityLockfile` and more like it, while Word, Excel and PowerPoint share
+their documents and block no save. The engine looks every second and saves the side by itself once
+the file is closed, so there is no Retry meanwhile. The finished side can be picked, and Stop ends
+the wait. An engine that quits while it waits saves the side at the next start, or waits again. When
+Windows names no program, or the save fails for another reason once the file is closed, the side
+fails and Retry saves it again. Git for Windows also stages the tracked files of a folder it cannot
+open as deleted, from its cache of folder listings, so the save turns that cache off once it sees
 such a folder.
 
 A merge, rebase or cherry-pick left in conflict is saved with its files as they are on disk, markers
@@ -2694,7 +2704,7 @@ finish, and the next launch takes it over (`quit-lifecycle.ts` in desktop). An a
 retry.
 
 A full disk does not end a battle (`arena/disk-space.ts`). Saving a side that meets one waits and
-tries again every 15 seconds (`finalizeWhenDiskAllows`): the contestant's work is still in its
+tries again every 15 seconds (`finalizeWhenPossible`): the contestant's work is still in its
 worktree, and finalize moves the side's refs on from whatever an earlier attempt wrote. Event writes
 it refused leave a gap marker, written once there is room, and the battle goes on; any other refused
 event write still fails the turn. While either waits, the turn has `waitingForDiskSince` and the app

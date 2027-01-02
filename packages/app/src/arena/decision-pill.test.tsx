@@ -281,6 +281,34 @@ describe("ArenaDecisionPill", () => {
     expect(view.queryByTestId("arena-stopped-discard")).toBeNull();
   });
 
+  it("says a side saves by itself once its file is closed, with no Retry beside it", () => {
+    const view = render(
+      <ArenaDecisionPill
+        serverId="server"
+        agentId="agent"
+        snapshot={awaitingVote(
+          [
+            run({}),
+            run({
+              id: "run-b",
+              side: "b",
+              runState: "complete",
+              selectable: false,
+              waitingForFile: { file: "Temp/UnityLockfile", program: "Unity Editor" },
+            }),
+          ],
+          { canTie: false, canDiscardBattle: false, canRetry: false, state: "running" },
+        )}
+        onHeightChange={noop}
+      />,
+    );
+    expect(view.getByText("Saves by itself when Unity Editor is closed")).toBeTruthy();
+    expect(view.getByText("Agent B is waiting to save")).toBeTruthy();
+    expect(view.queryByTestId("arena-retry-battle")).toBeNull();
+    expect(view.queryByTestId("arena-pick-early-a-now")).not.toBeNull();
+    expect(view.queryByTestId("arena-stop-battle")).not.toBeNull();
+  });
+
   it("names a side's open question or permission instead of still working, and presses to it", () => {
     const view = render(
       <ArenaDecisionPill

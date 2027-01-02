@@ -240,10 +240,13 @@ function runningRetrySide(
 
 /** The line above the pill that says why the usual choices changed, if they did. */
 function decisionHint(phase: ArenaDecisionPhase): string | null {
-  // While running, the line names only a failure that Retry beside it can continue.
+  // While running, the line names only a failure that Retry beside it can continue, or the program
+  // a save waits for, which needs no button: closing it is enough.
   if (phase.kind === "running") {
     const failed = runningRetrySide(phase);
-    return failed ? i18n.t("arena.sideFailed", { side: failed.toUpperCase() }) : null;
+    if (failed) return i18n.t("arena.sideFailed", { side: failed.toUpperCase() });
+    const held = phase.a.run?.waitingForFile ?? phase.b.run?.waitingForFile;
+    return held ? i18n.t("arena.savesWhenClosed", { program: held.program }) : null;
   }
   if (phase.kind === "awaiting_stop_resolution") return stoppedHint(phase);
   if (phase.kind !== "awaiting_vote") return null;
@@ -434,8 +437,12 @@ function DecisionChoices({
   );
 }
 
-/** A side's question or permission, or neither, named so the pill reads the same as the pane. */
-function workingStatusLabel(waiting: "question" | "permission" | null, side: string): string {
+/** What a side waits for, or that it works, named so the pill reads the same as the pane. */
+function workingStatusLabel(
+  waiting: "question" | "permission" | "save" | null,
+  side: string,
+): string {
+  if (waiting === "save") return i18n.t("arena.agentWaitingToSave", { side });
   if (waiting === "question") return i18n.t("arena.agentWaitingAnswer", { side });
   if (waiting === "permission") return i18n.t("arena.agentWaitingPermission", { side });
   return i18n.t("arena.agentWaiting", { side });
@@ -465,7 +472,9 @@ function WorkingStatus({
     return (
       <View style={styles.working} testID={`arena-working-${side}`}>
         <View style={[styles.workingDot, side === "a" ? styles.workingDotA : styles.workingDotB]} />
-        <Text style={styles.workingText}>{workingStatusLabel(null, sideLabel)}</Text>
+        <Text style={styles.workingText}>
+          {workingStatusLabel(run?.waitingForFile ? "save" : null, sideLabel)}
+        </Text>
       </View>
     );
   }

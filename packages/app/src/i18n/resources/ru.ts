@@ -248,6 +248,10 @@ export const ru: TranslationResources = {
     continuingTimeout: "Продолжение после тайм-аута модели",
     waitingAnswer: "Ожидание вашего ответа",
     permissionWait: "Ожидание разрешения",
+    waitingToSave: "Ожидает сохранения",
+    closeProgramToSave:
+      "Файлы этого агента открыты в {{program}}. Закройте программу, чтобы завершить сохранение.",
+    savesWhenClosed: "Сохранится само, когда программа {{program}} будет закрыта",
     retryingStatus: "Повторная попытка",
     runningCommand: "Выполнение команды",
     runningTool: "Выполнение инструмента",
@@ -353,6 +357,7 @@ export const ru: TranslationResources = {
     agentWaiting: "Агент {{side}} ещё работает",
     agentWaitingAnswer: "Агент {{side}} ждёт вашего ответа",
     agentWaitingPermission: "Агент {{side}} ждёт разрешения",
+    agentWaitingToSave: "Агент {{side}} ждёт сохранения",
     agentUnavailable: "Агент {{side}} сейчас не может принять сообщение",
     currentAgent: "Текущий агент {{side}}",
     agentWorktree: "Рабочее дерево агента {{side}}",

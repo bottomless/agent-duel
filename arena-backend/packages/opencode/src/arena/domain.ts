@@ -55,6 +55,14 @@ export const RESULT_NOT_SAVED_MESSAGE = "Arena result finalization failed"
 /** In a run's `error` once its folder was deleted. Nothing is left there to save or to go on from. */
 export const SIDE_FILES_DELETED_MESSAGE = "This side’s files were deleted."
 
+/** A line in a run's `error` when a program kept one of its files from being saved. */
+export function fileInUseMessage(file: string, program?: string) {
+  return `${program || "Another program"} has “${file}” open, so this side’s changes could not be saved. Close it and try again.`
+}
+
+export const FILE_IN_USE_MESSAGE =
+  /^.+ has “.+” open, so this side’s changes could not be saved\. Close it and try again\.$/m
+
 export type VoteResolution = {
   readonly kind: "vote"
   readonly vote: Vote

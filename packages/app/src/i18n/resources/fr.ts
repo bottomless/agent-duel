@@ -257,6 +257,10 @@ export const fr: TranslationResources = {
     continuingTimeout: "Reprise après le délai du modèle",
     waitingAnswer: "En attente de votre réponse",
     permissionWait: "En attente d’autorisation",
+    waitingToSave: "En attente d’enregistrement",
+    closeProgramToSave:
+      "{{program}} a ouvert des fichiers de cet agent. Fermez-le pour terminer l’enregistrement.",
+    savesWhenClosed: "S’enregistre tout seul à la fermeture de {{program}}",
     retryingStatus: "Nouvelle tentative",
     runningCommand: "Exécution d’une commande",
     runningTool: "Exécution d’un outil",
@@ -367,6 +371,7 @@ export const fr: TranslationResources = {
     agentWaiting: "L’agent {{side}} travaille encore",
     agentWaitingAnswer: "L’agent {{side}} attend votre réponse",
     agentWaitingPermission: "L’agent {{side}} attend une autorisation",
+    agentWaitingToSave: "L’agent {{side}} attend d’être enregistré",
     agentUnavailable: "L’agent {{side}} ne peut pas recevoir de message actuellement",
     currentAgent: "Agent actuel {{side}}",
     agentWorktree: "Arbre de travail de l’agent {{side}}",
