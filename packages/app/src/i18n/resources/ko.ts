@@ -2921,6 +2921,13 @@ export const ko: TranslationResources = {
       dismiss: "나중에",
       send: "보내기",
       successTitle: "감사합니다. 큰 도움이 됩니다.",
+      starTitle: "Agent Duel이 마음에 드신다니 기뻐요!",
+      starDescription:
+        "GitHub에서 별표를 주시면 다른 분들이 Agent Duel을 발견하는 데 도움이 됩니다.",
+      starAction: "GitHub에서 별표 주기",
+      starLater: "나중에",
+      starred: "GitHub에서 별표를 주셔서 감사합니다!",
+      starFailed: "GitHub 별표 등록을 확인하지 못했습니다.",
     },
     crashReports: {
       title: "Agent Duel이 예기치 않게 중지되었습니다",

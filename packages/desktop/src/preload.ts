@@ -47,6 +47,13 @@ contextBridge.exposeInMainWorld("paseoDesktop", {
         agentId: string;
       } | null>,
   },
+  githubStar: {
+    check: () => ipcRenderer.invoke("paseo:github-star:check") as Promise<string | null>,
+    add: (login: string) =>
+      navigator.userActivation.isActive
+        ? (ipcRenderer.invoke("paseo:github-star:add", login) as Promise<boolean>)
+        : Promise.resolve(false),
+  },
   accounts: {
     createReturnUrl: () => ipcRenderer.invoke("paseo:accounts:createReturnUrl") as Promise<string>,
     installOpenedBefore: () =>

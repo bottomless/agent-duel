@@ -2982,6 +2982,12 @@ export const es: TranslationResources = {
       dismiss: "Ahora no",
       send: "Enviar",
       successTitle: "Gracias, nos ayuda mucho.",
+      starTitle: "¡Nos alegra que te guste Agent Duel!",
+      starDescription: "Una estrella en GitHub ayuda a que otras personas descubran Agent Duel.",
+      starAction: "Danos una estrella en GitHub",
+      starLater: "Quizá más tarde",
+      starred: "¡Gracias por la estrella en GitHub!",
+      starFailed: "No se pudo confirmar la estrella en GitHub.",
     },
     crashReports: {
       title: "Agent Duel se detuvo inesperadamente",

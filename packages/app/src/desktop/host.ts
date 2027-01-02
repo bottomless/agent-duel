@@ -192,6 +192,10 @@ export interface DesktopHostBridge {
   window?: DesktopWindowModuleBridge;
   dialog?: DesktopDialogBridge;
   notification?: DesktopNotificationBridge;
+  githubStar?: {
+    check(): Promise<string | null>;
+    add(login: string): Promise<boolean>;
+  };
   accounts?: DesktopAccountsBridge;
   byok?: DesktopByokBridge;
   /** A desktop build's optional native module. `call` answers null where the build has none. */

@@ -2848,6 +2848,12 @@ export const zhCN: TranslationResources = {
       dismiss: "暂不",
       send: "发送",
       successTitle: "谢谢，这很有帮助。",
+      starTitle: "很高兴你喜欢 Agent Duel！",
+      starDescription: "在 GitHub 上点星可以帮助其他人发现 Agent Duel。",
+      starAction: "在 GitHub 上点星",
+      starLater: "以后再说",
+      starred: "感谢你在 GitHub 上点星！",
+      starFailed: "无法确认是否已在 GitHub 上点星。",
     },
     crashReports: {
       title: "Agent Duel 意外停止",
