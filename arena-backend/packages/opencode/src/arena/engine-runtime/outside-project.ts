@@ -973,6 +973,8 @@ export async function shellPaths(
 export async function shellOutsideDirectories(command: string, cwd: string, project: readonly string[]) {
   const roots = project.map(resolveExistingPrefix)
   const directories = (await shellPaths(command, cwd))
+    // Before the paths are resolved: on Windows that turns `/dev/null` into a file on the disk.
+    .filter((target) => !DEVICE_PATH.test(target))
     .map((target) => {
       const resolved = resolveExistingPrefix(target)
       return target.endsWith("/") && resolved !== "/" ? resolved + "/" : resolved
