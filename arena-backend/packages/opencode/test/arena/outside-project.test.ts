@@ -130,6 +130,17 @@ describe("shell paths outside the project", async () => {
     expect(await outside(`rm -rf ${root}/sub`)).toEqual([path.join(realpathSync(root), "sub", "*")])
   })
 
+  // On Windows `/dev/null` became a file in a `dev` folder on the disk, and every command that silences its errors asked.
+  it("asks about the file a command writes, not the device its errors go to", async () => {
+    const root = realpathSync(mkdtempSync(path.join(os.tmpdir(), "outside-")))
+    const inside = path.join(root, "project")
+    mkdirSync(inside)
+    expect(await shellOutsideDirectories("npm test > out.txt 2>/dev/null", inside, [inside])).toEqual([])
+    expect(await shellOutsideDirectories("npm test > ../out.txt 2>/dev/null", inside, [inside])).toEqual([
+      path.join(root, "*"),
+    ])
+  })
+
   it.each([
     ["echo two > inside.txt"],
     [`echo two > ${project}/inside.txt`],
