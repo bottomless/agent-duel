@@ -35,7 +35,15 @@ export type CopyOmissionReason =
   | "outside_root"
   | "copy_failed"
 
-export type ArenaCopyMethod = "clonefile" | "reflink" | "copy" | "directory" | "symlink" | "git" | "omitted"
+export type ArenaCopyMethod =
+  | "clonefile"
+  | "reflink"
+  | "hardlink"
+  | "copy"
+  | "directory"
+  | "symlink"
+  | "git"
+  | "omitted"
 
 export type CopyManifestEntry = {
   readonly relativePath: string

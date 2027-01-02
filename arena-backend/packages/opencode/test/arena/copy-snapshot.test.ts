@@ -1,5 +1,5 @@
 import { $ } from "bun"
-import { describe, expect, test } from "bun:test"
+import { afterEach, describe, expect, test } from "bun:test"
 import {
   chmod,
   cp,
@@ -9,6 +9,7 @@ import {
   readFile,
   readdir,
   readlink,
+  realpath,
   rename,
   rm,
   symlink,
@@ -32,13 +33,23 @@ import {
   PATCH_PATH_LIMIT,
   planIgnoredResync,
   recordIgnoredSeed,
+  seedWorktreeIgnoredContent,
   type CopyManifest,
   type RootObservation,
   type SlotRootRecord,
 } from "@/arena/copy-snapshot"
-import { copyDirectory } from "@/util/copy-tree"
+import {
+  abandonLinkedBackTrees,
+  dependencyStorePath,
+  evictDependencyStore,
+  holdBackgroundTrees,
+  holdLinkedBackTrees,
+  resolveDependencyLane,
+  settleLinkedBackTrees,
+} from "@/arena/dependency-store"
+import { canCloneDirectory, copyDirectory } from "@/util/copy-tree"
 
-const canClone = process.platform === "darwin" || process.platform === "linux"
+const canClone = await canCloneDirectory(tmpdir())
 /** File modes deny nothing to root, and Windows has none. */
 const cannotDenyReads = process.platform === "win32" || process.getuid?.() === 0
 
@@ -262,6 +273,758 @@ describe("Arena ignored-content snapshot", () => {
     const cloned = await createIgnoredContentSnapshot({ canonical: root, policy })
     expect(cloned.entries.every((entry) => entry.state === "copied")).toBe(true)
     expect(cloned.entries.find((entry) => entry.relativePath === "ignored")?.logicalBytes).toBe(0)
+  })
+
+  test("hardlinks dependency roots beyond the plain-copy cap without calling clone on non-CoW volumes", async () => {
+    const root = await repository("node_modules/\n.venv/\ndist/\n*.secret\n")
+    await mkdir(join(root, "node_modules", "pkg"), { recursive: true })
+    await mkdir(join(root, "node_modules", ".cache", "vite"), { recursive: true })
+    await writeFile(join(root, "node_modules", "pkg", "index.js"), "x".repeat(128))
+    await writeFile(join(root, "node_modules", ".package-lock.json"), '{"lockfileVersion":3}\n')
+    await writeFile(join(root, "node_modules", ".cache", "vite", "chunk.js"), "cached\n")
+    await mkdir(join(root, ".venv", "lib"), { recursive: true })
+    await writeFile(join(root, ".venv", "lib", "mod.py"), "y".repeat(128))
+    await writeFile(join(root, ".venv", "pyvenv.cfg"), "home = /usr/bin\n")
+    await mkdir(join(root, "dist"), { recursive: true })
+    await writeFile(join(root, "dist", "bundle.js"), "z".repeat(64))
+    await writeFile(join(root, "config.secret"), "secret\n")
+
+    let cloneCalls = 0
+    const noCowClone = async () => {
+      cloneCalls++
+      return undefined
+    }
+    const policy = { ignoredFileMaxBytes: 32, ignoredTotalMaxBytes: 32 }
+    const manifest = await createIgnoredContentSnapshot({
+      canonical: root,
+      policy,
+      clone: noCowClone,
+      scan: true,
+    })
+    // Only the initial probe tried `clone`; non-CoW entries honour that answer.
+    expect(cloneCalls).toBe(1)
+
+    expect(manifest.entries.find((entry) => entry.relativePath === "node_modules")).toMatchObject({
+      state: "copied",
+      method: "hardlink",
+      logicalBytes: 0,
+    })
+    expect(manifest.entries.find((entry) => entry.relativePath === ".venv")).toMatchObject({
+      state: "copied",
+      method: "hardlink",
+      logicalBytes: 0,
+    })
+    // Non-dependency build folders still obey the plain-copy byte cap.
+    expect(manifest.entries.find((entry) => entry.relativePath === "dist")).toMatchObject({
+      state: "omitted",
+      omissionReason: "ignored_total_limit",
+    })
+    expect(manifest.entries.find((entry) => entry.relativePath === "config.secret")).toMatchObject({
+      state: "copied",
+      method: "copy",
+      logicalBytes: 7,
+    })
+
+    const a = join(await mkdtemp(join(tmpdir(), "arena-hardlink-a-")), "slot-a")
+    const b = join(await mkdtemp(join(tmpdir(), "arena-hardlink-b-")), "slot-b")
+    const a2 = join(await mkdtemp(join(tmpdir(), "arena-hardlink-a2-")), "generation-2-a")
+    await $`git clone -q ${root} ${a}`
+    await $`git clone -q ${root} ${b}`
+    await $`git clone -q ${root} ${a2}`
+
+    const seededA = await copyIgnoredSeed({ targetRoot: a, manifest, clone: noCowClone })
+    const recordsA = await recordIgnoredSeed({ targetRoot: a, manifest })
+    const seededB = await copyIgnoredSeed({ targetRoot: b, manifest, clone: noCowClone })
+    const seededA2 = await copyIgnoredSeed({ targetRoot: a2, manifest, clone: noCowClone })
+    // Neither seed retried `clone` after the snapshot recorded `hardlink` and `copy`.
+    expect(cloneCalls).toBe(1)
+    expect(seededA).toEqual({ entries: 3, cloned: 2, copied: 1 })
+    expect(seededB).toEqual({ entries: 3, cloned: 2, copied: 1 })
+    expect(seededA2).toEqual({ entries: 3, cloned: 2, copied: 1 })
+
+    // Contestants never share an inode with the user's checkout or with their opponent side,
+    // while same-lane slots share the Arena store lane's inode.
+    const canonicalPkgIno = (await lstat(join(root, "node_modules", "pkg", "index.js"))).ino
+    const sideAPkgIno = (await lstat(join(a, "node_modules", "pkg", "index.js"))).ino
+    const sideBPkgIno = (await lstat(join(b, "node_modules", "pkg", "index.js"))).ino
+    const sideA2PkgIno = (await lstat(join(a2, "node_modules", "pkg", "index.js"))).ino
+    expect(sideAPkgIno).not.toBe(canonicalPkgIno)
+    expect(sideBPkgIno).not.toBe(canonicalPkgIno)
+    expect(sideAPkgIno).not.toBe(sideBPkgIno)
+    expect(sideAPkgIno).toBe(sideA2PkgIno)
+    expect((await lstat(join(a, "node_modules", ".package-lock.json"))).ino).not.toBe(
+      (await lstat(join(a2, "node_modules", ".package-lock.json"))).ino,
+    )
+    expect(await exists(join(a, "node_modules", ".cache"))).toBe(false)
+
+    // Removing other slots decrements st_nlink (updating ctime on shared lane inodes), yet side A's
+    // scanned resync keeps both hardlinked dependency trees without re-linking them.
+    await rm(b, { recursive: true, force: true })
+    await rm(a2, { recursive: true, force: true })
+    const unwatched: RootObservation = { complete: false, changed: new Set(), reason: "no watcher" }
+    const resyncPlan = await planIgnoredResync({
+      targetRoot: a,
+      manifest,
+      slotRoots: await listIgnoredRoots(a),
+      records: recordsA,
+      canonical: unwatched,
+      slot: unwatched,
+    })
+    expect(resyncPlan.keep.sort()).toEqual([".venv", "config.secret", "node_modules"])
+    expect(resyncPlan.reclone).toEqual([])
+
+    // Patching a changed package file under a hardlinked root syncs it through the isolated lane,
+    // never linking directly to the user's checkout.
+    await writeFile(join(root, "node_modules", "pkg", "added.js"), "added\n")
+    const updatedManifest = await createIgnoredContentSnapshot({ canonical: root, policy, clone: noCowClone })
+    cloneCalls = 0
+    const patchPlan = await planIgnoredResync({
+      targetRoot: a,
+      manifest: updatedManifest,
+      slotRoots: await listIgnoredRoots(a),
+      records: recordsA,
+      canonical: {
+        complete: true,
+        changed: new Set(["node_modules"]),
+        paths: new Map([["node_modules", new Set(["pkg/added.js"])]]),
+      },
+      slot: quiet,
+    })
+    expect([...patchPlan.patch.keys()]).toEqual(["node_modules"])
+    const patched = await applyIgnoredResync({
+      targetRoot: a,
+      manifest: updatedManifest,
+      plan: patchPlan,
+      clone: noCowClone,
+    })
+    expect(cloneCalls).toBe(0)
+    expect(patched.patched).toBe(1)
+    expect(await readFile(join(a, "node_modules", "pkg", "added.js"), "utf8")).toBe("added\n")
+    expect((await lstat(join(a, "node_modules", "pkg", "added.js"))).ino).not.toBe(
+      (await lstat(join(root, "node_modules", "pkg", "added.js"))).ino,
+    )
+  })
+
+  test("isolates in-place mutations from the checkout and opponent, and self-heals lanes and kept spares", async () => {
+    const root = await repository("node_modules/\n.agent-duel/\n")
+    await mkdir(join(root, "node_modules", "lodash"), { recursive: true })
+    await mkdir(join(root, "node_modules", "better-sqlite3", "build", "Release"), { recursive: true })
+    await writeFile(join(root, "node_modules", "lodash", "lodash.js"), "export const v = 'clean'\n")
+    await writeFile(
+      join(root, "node_modules", "better-sqlite3", "build", "Release", "better_sqlite3.node"),
+      "abi-128\n",
+    )
+
+    const noCowClone = async () => undefined
+    const manifest = await createIgnoredContentSnapshot({ canonical: root, clone: noCowClone })
+
+    // Build two anonymous spares concurrently in `_spares/`: they must take separate lanes.
+    const sparesDir = join(root, ".agent-duel", "worktrees", "_spares")
+    const spare0 = join(sparesDir, "spare-aaaa1111")
+    const spare1 = join(sparesDir, "spare-bbbb2222")
+    await mkdir(sparesDir, { recursive: true })
+    await Promise.all([$`git clone -q ${root} ${spare0}`, $`git clone -q ${root} ${spare1}`])
+    await Promise.all([
+      copyIgnoredSeed({ targetRoot: spare0, manifest, clone: noCowClone }),
+      copyIgnoredSeed({ targetRoot: spare1, manifest, clone: noCowClone }),
+    ])
+    expect((await lstat(join(spare0, "node_modules", "lodash", "lodash.js"))).ino).not.toBe(
+      (await lstat(join(spare1, "node_modules", "lodash", "lodash.js"))).ino,
+    )
+    const spare0Records = await recordIgnoredSeed({ targetRoot: spare0, manifest })
+
+    // Seed an active battle pair (`chat-1/a` and `chat-1/b`).
+    const chat1 = join(root, ".agent-duel", "worktrees", "chat-1")
+    const sideA = join(chat1, "a")
+    const sideB = join(chat1, "b")
+    await mkdir(chat1, { recursive: true })
+    await Promise.all([$`git clone -q ${root} ${sideA}`, $`git clone -q ${root} ${sideB}`])
+    await copyIgnoredSeed({ targetRoot: sideA, manifest, clone: noCowClone })
+    await copyIgnoredSeed({ targetRoot: sideB, manifest, clone: noCowClone })
+
+    // Simulate in-place postinstall / shell overwrite inside Side A (O_TRUNC without unlink).
+    await writeFile(join(sideA, "node_modules", "lodash", "lodash.js"), "export const v = 'mutated-in-place'\n")
+    await writeFile(
+      join(sideA, "node_modules", "better-sqlite3", "build", "Release", "better_sqlite3.node"),
+      "abi-130\n",
+    )
+
+    // Neither the user's checkout nor Opponent Side B sees either write.
+    expect(await readFile(join(root, "node_modules", "lodash", "lodash.js"), "utf8")).toBe("export const v = 'clean'\n")
+    expect(
+      await readFile(join(root, "node_modules", "better-sqlite3", "build", "Release", "better_sqlite3.node"), "utf8"),
+    ).toBe("abi-128\n")
+    expect(await readFile(join(sideB, "node_modules", "lodash", "lodash.js"), "utf8")).toBe(
+      "export const v = 'clean'\n",
+    )
+    expect(
+      await readFile(join(sideB, "node_modules", "better-sqlite3", "build", "Release", "better_sqlite3.node"), "utf8"),
+    ).toBe("abi-128\n")
+
+    // Pre-warmed `spare0` (even when its own slot watcher saw no write!) self-heals on resync keep,
+    // without overwriting retained Side A's mutated file.
+    const quietObs: RootObservation = { complete: true, changed: new Set() }
+    const keepPlan = await planIgnoredResync({
+      targetRoot: spare0,
+      manifest,
+      slotRoots: await listIgnoredRoots(spare0),
+      records: spare0Records,
+      canonical: quietObs,
+      slot: quietObs,
+    })
+    await applyIgnoredResync({ targetRoot: spare0, manifest, plan: keepPlan, clone: noCowClone })
+    expect(await readFile(join(spare0, "node_modules", "lodash", "lodash.js"), "utf8")).toBe(
+      "export const v = 'clean'\n",
+    )
+    expect(await readFile(join(sideA, "node_modules", "lodash", "lodash.js"), "utf8")).toBe(
+      "export const v = 'mutated-in-place'\n",
+    )
+
+    // A brand-new battle pair also receives pristine files, and reverse-direction in-place rebuilds
+    // in the user's checkout do not mutate existing sides until a new snapshot refreshes the store.
+    const nextSideA = join(chat1, "generation-2-a")
+    await $`git clone -q ${root} ${nextSideA}`
+    await copyIgnoredSeed({ targetRoot: nextSideA, manifest, clone: noCowClone })
+    expect(await readFile(join(nextSideA, "node_modules", "lodash", "lodash.js"), "utf8")).toBe(
+      "export const v = 'clean'\n",
+    )
+
+    await writeFile(join(root, "node_modules", "lodash", "lodash.js"), "export const v = 'user-rebuilt'\n")
+    expect(await readFile(join(nextSideA, "node_modules", "lodash", "lodash.js"), "utf8")).toBe(
+      "export const v = 'clean'\n",
+    )
+    const refreshed = await createIgnoredContentSnapshot({ canonical: root, clone: noCowClone })
+    const sideAfterUserRebuild = join(chat1, "generation-3-a")
+    await $`git clone -q ${root} ${sideAfterUserRebuild}`
+    await copyIgnoredSeed({ targetRoot: sideAfterUserRebuild, manifest: refreshed, clone: noCowClone })
+    expect(await readFile(join(sideAfterUserRebuild, "node_modules", "lodash", "lodash.js"), "utf8")).toBe(
+      "export const v = 'user-rebuilt'\n",
+    )
+
+    // Multi-turn rename (`loser` -> generation-4-a, same-lane `spare` -> generation-4-b) moves `-b`
+    // onto lane 1 so opponents never share files in later turns.
+    const turn3A = join(chat1, "generation-3-side-a")
+    const turn3B = join(chat1, "generation-3-side-b")
+    const chatSpare = join(chat1, "spare-cccc3333")
+    await Promise.all([
+      $`git clone -q ${root} ${turn3A}`,
+      $`git clone -q ${root} ${turn3B}`,
+      $`git clone -q ${root} ${chatSpare}`,
+    ])
+    const scannedManifest = await createIgnoredContentSnapshot({ canonical: root, clone: noCowClone, scan: true })
+    await copyIgnoredSeed({ targetRoot: turn3A, manifest: scannedManifest, clone: noCowClone })
+    const rec3A = await recordIgnoredSeed({ targetRoot: turn3A, manifest: scannedManifest })
+    await copyIgnoredSeed({ targetRoot: turn3B, manifest: scannedManifest, clone: noCowClone })
+    await copyIgnoredSeed({ targetRoot: chatSpare, manifest: scannedManifest, clone: noCowClone })
+    const recSpare = await recordIgnoredSeed({ targetRoot: chatSpare, manifest: scannedManifest })
+
+    const turn4A = join(chat1, "generation-4-a")
+    const turn4B = join(chat1, "generation-4-b")
+    await settleLinkedBackTrees(root)
+    await rename(turn3A, turn4A)
+    await rename(chatSpare, turn4B)
+    const unseen: RootObservation = { complete: false, changed: new Set(), reason: "scan only" }
+    const plan4A = await planIgnoredResync({
+      targetRoot: turn4A,
+      manifest: scannedManifest,
+      slotRoots: await listIgnoredRoots(turn4A),
+      records: rec3A,
+      canonical: unseen,
+      slot: unseen,
+    })
+    const plan4B = await planIgnoredResync({
+      targetRoot: turn4B,
+      manifest: scannedManifest,
+      slotRoots: await listIgnoredRoots(turn4B),
+      records: recSpare,
+      canonical: unseen,
+      slot: unseen,
+    })
+    await applyIgnoredResync({ targetRoot: turn4A, manifest: scannedManifest, plan: plan4A, clone: noCowClone })
+    await applyIgnoredResync({ targetRoot: turn4B, manifest: scannedManifest, plan: plan4B, clone: noCowClone })
+    expect((await lstat(join(turn4A, "node_modules", "lodash", "lodash.js"))).ino).not.toBe(
+      (await lstat(join(turn4B, "node_modules", "lodash", "lodash.js"))).ino,
+    )
+    await writeFile(join(turn4A, "node_modules", "lodash", "lodash.js"), "export const v = 'turn4-a-only'\n")
+    expect(await readFile(join(turn4B, "node_modules", "lodash", "lodash.js"), "utf8")).toBe(
+      "export const v = 'user-rebuilt'\n",
+    )
+
+    // User-owned Paseo worktrees (`seedWorktreeIgnoredContent`) receive plain copies on non-CoW volumes,
+    // copy dependency roots larger than the battle plain-copy cap, and never share inodes with battle lanes.
+    if (!canClone) {
+      await writeFile(
+        join(root, "paseo.json"),
+        JSON.stringify({ worktree: { arenaCopy: { ignoredFileMaxBytes: 8, ignoredTotalMaxBytes: 8 } } }),
+      )
+      const userWt = join(await mkdtemp(join(tmpdir(), "arena-user-wt-")), "my-feature")
+      await $`git clone -q ${root} ${userWt}`
+      await seedWorktreeIgnoredContent({ source: root, target: userWt })
+      await rm(join(root, "paseo.json"), { force: true })
+      const battleA = join(chat1, "generation-5-a")
+      const battleB = join(chat1, "generation-5-b")
+      await Promise.all([$`git clone -q ${root} ${battleA}`, $`git clone -q ${root} ${battleB}`])
+      await copyIgnoredSeed({ targetRoot: battleA, manifest: scannedManifest, clone: noCowClone })
+      await copyIgnoredSeed({ targetRoot: battleB, manifest: scannedManifest, clone: noCowClone })
+      await writeFile(join(battleA, "node_modules", "lodash", "lodash.js"), "export const v = 'battle-5-a'\n")
+      await writeFile(join(battleB, "node_modules", "lodash", "lodash.js"), "export const v = 'battle-5-b'\n")
+      expect(await readFile(join(userWt, "node_modules", "lodash", "lodash.js"), "utf8")).toBe(
+        "export const v = 'user-rebuilt'\n",
+      )
+    }
+
+    // Switching a spare onto the opposite lane after a nested package edit refreshes that target lane
+    // from the checkout instead of serving stale files (`stale.ts` / `stale2.ts`).
+    await writeFile(join(root, "node_modules", "lodash", "lodash.js"), "export const v = 'before-edit'\n")
+    let staleManifest = await createIgnoredContentSnapshot({ canonical: root, clone: noCowClone, scan: true })
+    const oldSpare = join(sparesDir, "spare-old-1")
+    await $`git clone -q ${root} ${oldSpare}`
+    await copyIgnoredSeed({ targetRoot: oldSpare, manifest: staleManifest, clone: noCowClone })
+    const oldSpareRec = await recordIgnoredSeed({ targetRoot: oldSpare, manifest: staleManifest })
+
+    await writeFile(join(root, "node_modules", "lodash", "lodash.js"), "export const v = 'after-nested-user-edit'\n")
+    staleManifest = await createIgnoredContentSnapshot({ canonical: root, clone: noCowClone, scan: true })
+    const newSpare = join(sparesDir, "spare-new-2")
+    await $`git clone -q ${root} ${newSpare}`
+    await copyIgnoredSeed({ targetRoot: newSpare, manifest: staleManifest, clone: noCowClone })
+    const newSpareRec = await recordIgnoredSeed({ targetRoot: newSpare, manifest: staleManifest })
+
+    const adoptedA = join(chat1, "generation-6-a")
+    const adoptedB = join(chat1, "generation-6-b")
+    await settleLinkedBackTrees(root)
+    await rename(newSpare, adoptedA)
+    await rename(oldSpare, adoptedB)
+    const plan6A = await planIgnoredResync({
+      targetRoot: adoptedA,
+      manifest: staleManifest,
+      slotRoots: await listIgnoredRoots(adoptedA),
+      records: newSpareRec,
+      canonical: unseen,
+      slot: unseen,
+    })
+    const plan6B = await planIgnoredResync({
+      targetRoot: adoptedB,
+      manifest: staleManifest,
+      slotRoots: await listIgnoredRoots(adoptedB),
+      records: oldSpareRec,
+      canonical: unseen,
+      slot: unseen,
+    })
+    const res6A = await applyIgnoredResync({
+      targetRoot: adoptedA,
+      manifest: staleManifest,
+      plan: plan6A,
+      clone: noCowClone,
+    })
+    const res6B = await applyIgnoredResync({
+      targetRoot: adoptedB,
+      manifest: staleManifest,
+      plan: plan6B,
+      clone: noCowClone,
+    })
+    await matchCopiedContent({
+      manifest: staleManifest,
+      sides: [
+        { targetRoot: adoptedA, records: res6A.records, leftOut: [] },
+        { targetRoot: adoptedB, records: res6B.records, leftOut: [] },
+      ],
+      clone: noCowClone,
+    })
+    expect(await readFile(join(adoptedA, "node_modules", "lodash", "lodash.js"), "utf8")).toBe(
+      "export const v = 'after-nested-user-edit'\n",
+    )
+    expect(await readFile(join(adoptedB, "node_modules", "lodash", "lodash.js"), "utf8")).toBe(
+      "export const v = 'after-nested-user-edit'\n",
+    )
+
+    // Evicting the checkout cleans up `.agent-duel/dependency-store`.
+    expect(await exists(dependencyStorePath(root))).toBe(true)
+    await evictDependencyStore(root)
+    expect(await exists(dependencyStorePath(root))).toBe(false)
+  })
+
+  test("keeps the store lane each adopted side holds, and never gives both sides of a pair one lane", async () => {
+    const root = await repository("node_modules/\n.agent-duel/\n")
+    await mkdir(join(root, "node_modules", "lodash"), { recursive: true })
+    await writeFile(join(root, "node_modules", "lodash", "lodash.js"), "export const v = 1\n")
+    const noCowClone = async () => undefined
+    const manifest = await createIgnoredContentSnapshot({ canonical: root, clone: noCowClone })
+    const entry = manifest.entries.find((item) => item.relativePath === "node_modules")
+    expect(entry?.state === "copied" && entry.method).toBe("hardlink")
+
+    const unseen: RootObservation = { complete: false, changed: new Set(), reason: "scan" }
+    const worktrees = join(root, ".agent-duel", "worktrees")
+    const inode = async (directory: string) =>
+      (await lstat(join(directory, "node_modules", "lodash", "lodash.js"), { bigint: true })).ino
+    const seed = async (directory: string) => {
+      await $`git clone -q ${root} ${directory}`
+      await copyIgnoredSeed({ targetRoot: directory, manifest, clone: noCowClone })
+      return await recordIgnoredSeed({ targetRoot: directory, manifest })
+    }
+    const adopt = async (directory: string, records: Awaited<ReturnType<typeof seed>>) => {
+      const plan = await planIgnoredResync({
+        targetRoot: directory,
+        manifest,
+        slotRoots: await listIgnoredRoots(directory),
+        records,
+        canonical: unseen,
+        slot: unseen,
+      })
+      await applyIgnoredResync({ targetRoot: directory, manifest, plan, clone: noCowClone })
+    }
+
+    // The names `x-0` and `x-1` pick the lane, so each round hands the pair the spares it means to.
+    const spares = join(worktrees, "_spares")
+    await mkdir(spares, { recursive: true })
+    const laneInode: bigint[] = []
+    for (const [round, lanes] of [
+      [0, 1],
+      [1, 0],
+      [0, 0],
+      [1, 1],
+    ].entries()) {
+      const chat = join(worktrees, `chat-${round}x`)
+      await mkdir(chat, { recursive: true })
+      const sides = [join(chat, "generation-1-a"), join(chat, "generation-1-b")]
+      const held: bigint[] = []
+      const recordsBySide = new Map<string, Awaited<ReturnType<typeof seed>>>()
+      for (const [index, lane] of lanes.entries()) {
+        const spare = join(spares, `round${round}s${index}-${lane}`)
+        const records = await seed(spare)
+        await settleLinkedBackTrees(root)
+        held.push((laneInode[lane!] ??= await inode(spare)))
+        expect(await inode(spare)).toBe(laneInode[lane!]!)
+        await rename(spare, sides[index]!)
+        recordsBySide.set(sides[index]!, records)
+      }
+      await Promise.all(sides.map((side) => adopt(side, recordsBySide.get(side)!)))
+      const after = await Promise.all(sides.map(inode))
+      expect(after[0]).not.toBe(after[1]!)
+      // Spares from different lanes stay as they came, crossed or not; of two from one lane, one moves.
+      const moved = after.filter((ino, index) => ino !== held[index]).length
+      expect(moved).toBe(lanes[0] === lanes[1] ? 1 : 0)
+    }
+
+    // One side adopts a spare while the other is copied from nothing.
+    for (const lane of [0, 1]) {
+      const chat = join(worktrees, `chat-mixed-${lane}x`)
+      await mkdir(chat, { recursive: true })
+      const spare = join(spares, `mixed${lane}-${lane}`)
+      const records = await seed(spare)
+      const adopted = join(chat, "generation-1-a")
+      const created = join(chat, "generation-1-b")
+      await rename(spare, adopted)
+      await Promise.all([adopt(adopted, records), seed(created)])
+      expect(await inode(adopted)).not.toBe(await inode(created))
+    }
+  })
+
+  test("gives a side one store lane for all its dependency roots", async () => {
+    const root = await repository("node_modules/\n.agent-duel/\n")
+    const roots = ["node_modules", "packages/app/node_modules"]
+    await mkdir(join(root, "packages", "app"), { recursive: true })
+    await writeFile(join(root, "packages", "app", "package.json"), "{}\n")
+    await $`git add packages && git commit -q -m app`.cwd(root)
+    for (const relativePath of roots) {
+      await mkdir(join(root, relativePath, "lodash"), { recursive: true })
+      await writeFile(join(root, relativePath, "lodash", "lodash.js"), "export const v = 1\n")
+    }
+    const noCowClone = async () => undefined
+    const manifest = await createIgnoredContentSnapshot({ canonical: root, clone: noCowClone })
+    const chat = join(root, ".agent-duel", "worktrees", "chat-rootsx")
+    await mkdir(chat, { recursive: true })
+
+    // The adopted side holds `lane-1` in one root and lost the other, whose lane its name suggests.
+    const spare = join(chat, "spare-1")
+    await $`git clone -q ${root} ${spare}`
+    await copyIgnoredSeed({ targetRoot: spare, manifest, clone: noCowClone })
+    await settleLinkedBackTrees(root)
+    await rm(join(spare, "node_modules"), { recursive: true })
+    const [left, right] = [join(chat, "generation-1-a"), join(chat, "generation-1-b")]
+    await rename(spare, left)
+    const lanes = async (side: string) => {
+      const taken: number[] = []
+      for (const relativePath of roots) taken.push(await resolveDependencyLane(root, relativePath, side))
+      return taken
+    }
+    const held = await lanes(left)
+    expect(held[0]).toBe(held[1]!)
+    expect(await lanes(right)).toEqual(held.map((lane) => 1 - lane))
+  })
+
+  describe("a lane linked back from the worktree that got its first copy", () => {
+    const noCowClone = async () => undefined
+    const holds: Array<() => void> = []
+    const holdBackground = () => {
+      const release = holdBackgroundTrees()
+      holds.push(release)
+      return release
+    }
+    afterEach(() => {
+      for (const release of holds.splice(0)) release()
+    })
+    const names = ["edited", "replaced", "deleted", "kept"]
+    const checkout = async () => {
+      const root = await repository("node_modules/\n.agent-duel/\n")
+      const modules = join(root, "node_modules")
+      await mkdir(join(modules, "pkg"), { recursive: true })
+      for (const name of names) await writeFile(join(modules, "pkg", `${name}.js`), `checkout ${name}\n`)
+      await writeFile(join(modules, ".package-lock.json"), "{}\n")
+      await mkdir(join(root, "packages"))
+      await writeFile(join(root, "packages", "index.js"), "export {}\n")
+      await $`git add packages && git commit -q -m packages`.cwd(root)
+      await symlink(join(root, "packages"), join(modules, "workspace"), "junction")
+      const manifest = await createIgnoredContentSnapshot({ canonical: root, clone: noCowClone })
+      const entry = manifest.entries.find((item) => item.relativePath === "node_modules")
+      expect(entry?.state === "copied" && entry.method).toBe("hardlink")
+      const worktrees = join(root, ".agent-duel", "worktrees", "chatx")
+      await mkdir(worktrees, { recursive: true })
+      const clone = async (name: string) => {
+        await $`git clone -q ${root} ${join(worktrees, name)}`
+        return join(worktrees, name)
+      }
+      const seed = async (name: string) => {
+        const directory = await clone(name)
+        await copyIgnoredSeed({ targetRoot: directory, manifest, clone: noCowClone })
+        return directory
+      }
+      const lane = async (side: string) => {
+        const [key] = (await readdir(dependencyStorePath(root))).filter((name) => !name.startsWith("."))
+        return join(dependencyStorePath(root), key ?? "no-lane-yet", `lane-${side === "a" ? 0 : 1}`, "tree")
+      }
+      return { root, manifest, clone, seed, lane }
+    }
+    const inode = async (tree: string, name = "kept") =>
+      (await lstat(join(tree, "pkg", `${name}.js`), { bigint: true })).ino
+    const contents = (tree: string) =>
+      Promise.all(names.map((name) => readFile(join(tree, "pkg", `${name}.js`), "utf8").catch(() => undefined)))
+    const fromCheckout = names.map((name) => `checkout ${name}\n`)
+    const storeStaging = (root: string) =>
+      readdir(join(dependencyStorePath(root), ".staging")).catch(() => [] as string[])
+
+    test("leaves the worktree, its lane and the next worktree sharing one copy, apart from the checkout", async () => {
+      const { root, seed, lane } = await checkout()
+      const first = await seed("generation-1-a")
+      expect(await contents(join(first, "node_modules"))).toEqual(fromCheckout)
+      expect(await realpath(join(first, "node_modules", "workspace"))).not.toBe(await realpath(join(root, "packages")))
+      await settleLinkedBackTrees(root)
+      const copy = await inode(join(first, "node_modules"))
+      expect(copy).not.toBe(await inode(join(root, "node_modules")))
+      expect(await inode(await lane("a"))).toBe(copy)
+      expect(await inode(join(await seed("generation-2-a"), "node_modules"))).toBe(copy)
+      expect(await inode(join(await seed("generation-1-b"), "node_modules"))).not.toBe(copy)
+      // npm rewrites its own lockfile in place, so nobody shares that one.
+      const lockfile = async (tree: string) => (await lstat(join(tree, ".package-lock.json"), { bigint: true })).ino
+      expect(await lockfile(await lane("a"))).not.toBe(await lockfile(join(first, "node_modules")))
+      await settleLinkedBackTrees(root)
+      expect(await storeStaging(root)).toEqual([])
+    })
+
+    test("gives the next worktree the checkout's files, whatever the contestant did before the lane was back", async () => {
+      const { root, seed, lane } = await checkout()
+      const release = holdBackground()
+      const first = await seed("generation-1-a")
+      const pkg = join(first, "node_modules", "pkg")
+      await writeFile(join(pkg, "edited.js"), "contestant\n")
+      await rm(join(pkg, "replaced.js"))
+      await writeFile(join(pkg, "replaced.js"), "contestant\n")
+      await rm(join(pkg, "deleted.js"))
+      await writeFile(join(pkg, "added.js"), "contestant\n")
+      expect(await exists(await lane("a"))).toBe(false)
+      release()
+      await settleLinkedBackTrees(root)
+
+      const next = join(await seed("generation-2-a"), "node_modules")
+      expect(await contents(next)).toEqual(fromCheckout)
+      expect(await exists(join(next, "pkg", "added.js"))).toBe(false)
+      expect(await inode(next)).toBe(await inode(join(first, "node_modules")))
+      for (const name of ["edited", "replaced"]) {
+        expect(await inode(next, name)).not.toBe(await inode(join(first, "node_modules"), name))
+      }
+      expect(await contents(join(first, "node_modules"))).toEqual([
+        "contestant\n",
+        "contestant\n",
+        undefined,
+        "checkout kept\n",
+      ])
+      expect(await contents(join(root, "node_modules"))).toEqual(fromCheckout)
+    })
+
+    test("goes on from where the worktree was renamed to, and adopting it waits for nothing", async () => {
+      const { root, manifest, seed, lane } = await checkout()
+      const release = holdBackground()
+      const spare = await seed("spare-0")
+      const records = await recordIgnoredSeed({ targetRoot: spare, manifest })
+      const adopted = join(spare, "..", "generation-1-a")
+      const moved = await holdLinkedBackTrees(spare)
+      await rename(spare, adopted)
+      moved(adopted)
+      const plan = await planIgnoredResync({
+        targetRoot: adopted,
+        manifest,
+        slotRoots: await listIgnoredRoots(adopted),
+        records,
+        canonical: quiet,
+        slot: quiet,
+      })
+      const applied = await applyIgnoredResync({ targetRoot: adopted, manifest, plan, clone: noCowClone })
+      expect(applied.kept).toBe(1)
+      expect(await exists(await lane("a"))).toBe(false)
+      release()
+      await settleLinkedBackTrees(root)
+      expect(await inode(await lane("a"))).toBe(await inode(join(adopted, "node_modules")))
+    })
+
+    test("gives way to a send, except one that waits for this lane", async () => {
+      const { root, manifest, clone, seed, lane } = await checkout()
+      const release = holdBackground()
+      await seed("generation-1-a")
+      const spare = await clone("spare-1")
+      let built = false
+      const background = applyIgnoredResync({
+        targetRoot: spare,
+        manifest,
+        plan: {
+          discard: [],
+          keep: [],
+          patch: new Map(),
+          reclone: ["node_modules"],
+          records: new Map(),
+          reasons: {},
+        },
+        clone: noCowClone,
+        background: true,
+      }).then(() => (built = true))
+      await Bun.sleep(300)
+      expect(built).toBe(false)
+      expect(await exists(await lane("a"))).toBe(false)
+      // Both lanes are held by work that stands aside, and a send needs one of each.
+      const sides = await Promise.all([seed("generation-2-a"), seed("generation-2-b")])
+      expect(await exists(await lane("a"))).toBe(true)
+      for (const side of sides) expect(await contents(join(side, "node_modules"))).toEqual(fromCheckout)
+      release()
+      await background
+      await settleLinkedBackTrees(root)
+      expect(await inode(join(spare, "node_modules"))).toBe(await inode(join(sides[1]!, "node_modules")))
+    })
+
+    test("leaves no lane and nothing in staging when the worktree goes first", async () => {
+      const { root, seed, lane } = await checkout()
+      for (const removal of ["abandoned", "deleted", "evicted"]) {
+        const release = holdBackground()
+        const side = await seed(`${removal}-0`)
+        if (removal === "abandoned") await abandonLinkedBackTrees(side)
+        if (removal === "deleted") await rm(side, { recursive: true })
+        if (removal === "evicted") await evictDependencyStore(root)
+        release()
+        await settleLinkedBackTrees(root)
+        expect(await storeStaging(root)).toEqual([])
+        if (removal === "evicted") expect(await exists(dependencyStorePath(root))).toBe(false)
+        else expect(await exists(await lane("a"))).toBe(false)
+      }
+      const side = await seed("generation-1-a")
+      await settleLinkedBackTrees(root)
+      expect(await inode(await lane("a"))).toBe(await inode(join(side, "node_modules")))
+    })
+
+    test("clears the staging of an engine that is gone, and no other", async () => {
+      const { root, seed } = await checkout()
+      const gone = Bun.spawnSync(["git", "--version"]).pid
+      const staging = join(dependencyStorePath(root), ".staging")
+      await mkdir(join(staging, `${gone}-left`, "pkg"), { recursive: true })
+      await mkdir(join(staging, `${process.ppid}-busy`), { recursive: true })
+      await seed("generation-1-a")
+      await settleLinkedBackTrees(root)
+      for (let look = 0; look < 40 && (await exists(join(staging, `${gone}-left`))); look++) await Bun.sleep(25)
+      expect(await storeStaging(root)).toEqual([`${process.ppid}-busy`])
+    })
+  })
+
+  test("retargets workspace junctions inside a kept hardlinked node_modules when a spare or slot is renamed", async () => {
+    const root = await repository("node_modules/\n.agent-duel/\n")
+    await mkdir(join(root, "packages", "shared"), { recursive: true })
+    await writeFile(join(root, "packages", "shared", "index.js"), "export const where = 'canonical'\n")
+    await $`git -C ${root} add packages/shared/index.js`
+    await $`git -C ${root} commit -qm shared`
+    await mkdir(join(root, "node_modules", "pkg"), { recursive: true })
+    await mkdir(join(root, "node_modules", "@scope"), { recursive: true })
+    await writeFile(join(root, "node_modules", "pkg", "index.js"), "export const ok = 1\n")
+    if (process.platform === "win32") {
+      await symlink(join(root, "packages", "shared"), join(root, "node_modules", "@scope", "shared"), "junction")
+    } else {
+      await symlink(join(root, "packages", "shared"), join(root, "node_modules", "@scope", "shared"))
+    }
+
+    const noCowClone = async () => undefined
+    const manifest = await createIgnoredContentSnapshot({ canonical: root, clone: noCowClone, scan: true })
+    const spareDir = join(root, ".agent-duel", "worktrees", "_spares")
+    const spare = join(spareDir, "spare-1")
+    await mkdir(spareDir, { recursive: true })
+    await $`git clone -q ${root} ${spare}`
+    await writeFile(join(spare, "packages", "shared", "index.js"), "export const where = 'spare-1'\n")
+    await copyIgnoredSeed({ targetRoot: spare, manifest, clone: noCowClone })
+    const spareRecords = await recordIgnoredSeed({ targetRoot: spare, manifest })
+    expect(await readFile(join(spare, "node_modules", "@scope", "shared", "index.js"), "utf8")).toContain("spare-1")
+
+    // Worktree.adopt moves the spare slot to the chat's generation-1-a path by rename.
+    const chatPool = join(root, ".agent-duel", "worktrees", "chat-1")
+    const slotGen1 = join(chatPool, "generation-1-a")
+    await mkdir(chatPool, { recursive: true })
+    await settleLinkedBackTrees(root)
+    await rename(spare, slotGen1)
+    await writeFile(join(slotGen1, "packages", "shared", "index.js"), "export const where = 'generation-1-a'\n")
+
+    const unwatched: RootObservation = { complete: false, changed: new Set(), reason: "no watcher" }
+    const adoptPlan = await planIgnoredResync({
+      targetRoot: slotGen1,
+      manifest,
+      slotRoots: await listIgnoredRoots(slotGen1),
+      records: spareRecords,
+      canonical: unwatched,
+      slot: unwatched,
+    })
+    expect(adoptPlan.keep).toEqual(["node_modules"])
+    expect(adoptPlan.reclone).toEqual([])
+
+    const adopted = await applyIgnoredResync({
+      targetRoot: slotGen1,
+      manifest,
+      plan: adoptPlan,
+      clone: noCowClone,
+    })
+    expect(adopted.kept).toBe(1)
+    expect(adopted.recloned).toBe(0)
+    expect(await readFile(join(slotGen1, "node_modules", "@scope", "shared", "index.js"), "utf8")).toContain(
+      "generation-1-a",
+    )
+
+    // And a subsequent scanned check at the adopted path still trusts the warm pair without recloning.
+    const reusePlan = await planIgnoredResync({
+      targetRoot: slotGen1,
+      manifest,
+      slotRoots: await listIgnoredRoots(slotGen1),
+      records: adopted.records,
+      canonical: unwatched,
+      slot: unwatched,
+    })
+    expect(reusePlan.keep).toEqual(["node_modules"])
+    expect(reusePlan.reclone).toEqual([])
+
+    // Pair comparison (`matchCopiedContent`, #593) recognizes each side's self-worktree workspace junction as equal.
+    const slotGen1B = join(chatPool, "generation-1-b")
+    await $`git clone -q ${root} ${slotGen1B}`
+    await copyIgnoredSeed({ targetRoot: slotGen1B, manifest, clone: noCowClone })
+    const recordsB = await recordIgnoredSeed({ targetRoot: slotGen1B, manifest })
+    const matched = await matchCopiedContent({
+      manifest,
+      sides: [
+        { targetRoot: slotGen1, records: adopted.records, leftOut: [] },
+        { targetRoot: slotGen1B, records: recordsB, leftOut: [] },
+      ],
+      clone: noCowClone,
+    })
+    expect(matched.paths).toEqual([])
+    expect(matched.recopied.size).toBe(0)
   })
 
   test.skipIf(cannotDenyReads)("leaves out of both contestants alike what this process cannot read", async () => {

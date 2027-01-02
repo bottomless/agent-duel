@@ -1,7 +1,10 @@
 import { describe, expect, it } from "vitest";
 import {
   contestantWorktreeDisplayPath,
+  copyOmissionReasonLabel,
+  effectiveArenaTransition,
   environmentTransitionCounts,
+  hasSizeLimitOmissions,
   lifecycleServiceEntries,
   readinessSummary,
   serviceDisplayName,
@@ -9,6 +12,7 @@ import {
   summarizeServices,
   transitionListenerLabels,
   transitionSummaryLabel,
+  type ArenaTransition,
   type LifecycleServiceEntry,
 } from "./environment";
 
@@ -228,5 +232,73 @@ describe("Arena environment metadata", () => {
       retained: { tone: "danger" },
       next: { text: "Next battle preparation failed", tone: "danger" },
     });
+  });
+
+  it("folds first-turn run copy omissions into a transition report when no transition event exists", () => {
+    expect(effectiveArenaTransition(undefined, undefined)).toBeUndefined();
+    expect(effectiveArenaTransition(undefined, [])).toBeUndefined();
+
+    const firstTurn = effectiveArenaTransition(undefined, [
+      { relativePath: "datasets/raw.bin", omissionReason: "ignored_file_too_large" },
+    ]);
+    expect(firstTurn).toEqual({
+      stoppedCommands: [],
+      copyOmissions: [
+        { relativePath: "datasets/raw.bin", omissionReason: "ignored_file_too_large" },
+      ],
+    });
+    expect(firstTurn && transitionSummaryLabel(firstTurn)).toBe(
+      "1 path skipped when copying the environment",
+    );
+
+    const persisted: ArenaTransition = {
+      id: "turn-2|environment-transition",
+      previousWinningRunID: "run-1-a",
+      createdAt: "2026-01-01T00:00:00Z",
+      stoppedCommands: [
+        { command: "npm run dev", relativeCwd: ".", status: "stopped", verified: true },
+      ],
+      copyOmissions: [{ relativePath: ".cache", omissionReason: "excluded" }],
+    };
+    expect(
+      effectiveArenaTransition(persisted, [
+        { relativePath: "ignored", omissionReason: "ignored_total_limit" },
+      ]),
+    ).toBe(persisted);
+  });
+
+  it("translates copy omission codes into human-readable explanations and flags size limits", () => {
+    expect(copyOmissionReasonLabel("ignored_total_limit")).toBe(
+      "Too large to copy within the total size limit",
+    );
+    expect(copyOmissionReasonLabel("ignored_file_too_large")).toBe(
+      "File exceeds the single-file copy limit",
+    );
+    expect(copyOmissionReasonLabel("excluded")).toBe("Excluded in paseo.json");
+    expect(copyOmissionReasonLabel("copy_failed")).toBe(
+      "Could not be read while preparing the battle",
+    );
+    expect(copyOmissionReasonLabel("outside_root")).toBe("Links outside the project folder");
+    expect(copyOmissionReasonLabel("nested_worktree")).toBe("Separate Git worktree");
+    expect(copyOmissionReasonLabel("special_file")).toBe("Special file");
+    expect(copyOmissionReasonLabel("git_admin")).toBe("Special file");
+    expect(copyOmissionReasonLabel("changed_during_snapshot")).toBe(
+      "Changed while preparing the battle",
+    );
+    expect(copyOmissionReasonLabel("unknown_future_code")).toBe("Not copied");
+    expect(copyOmissionReasonLabel(undefined)).toBe("Not copied");
+
+    expect(hasSizeLimitOmissions([{ relativePath: "dist", omissionReason: "excluded" }])).toBe(
+      false,
+    );
+    expect(
+      hasSizeLimitOmissions([
+        { relativePath: "dist", omissionReason: "excluded" },
+        { relativePath: "weights.bin", omissionReason: "ignored_file_too_large" },
+      ]),
+    ).toBe(true);
+    expect(
+      hasSizeLimitOmissions([{ relativePath: "build", omissionReason: "ignored_total_limit" }]),
+    ).toBe(true);
   });
 });

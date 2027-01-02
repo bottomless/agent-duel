@@ -97,10 +97,17 @@ import { Form } from "@opencode/schema/form"
 import type { Goal } from "@opencode/schema/goal"
 const QuestionID = Form.ID
 import { hostRepoPath, isolatedRoot, Worktree } from "@/worktree"
+import { canCloneDirectory, canHardlinkDirectory } from "@/util/copy-tree"
 import { TRASH_DIRNAME } from "@/util/discard-tree"
 import { ArenaOrphanPools } from "./orphan-pools"
 import { ArenaUnvotedRelease } from "./unvoted-release"
 import { arenaDirectory } from "./database-upgrade"
+import {
+  abandonLinkedBackTrees,
+  evictDependencyStore,
+  holdBackgroundTrees,
+  holdLinkedBackTrees,
+} from "./dependency-store"
 import { ArenaDiskSpace } from "./disk-space"
 import { ArenaGitCorruption } from "./git-corruption"
 import { ArenaMemorySpace } from "./memory-space"
@@ -316,6 +323,7 @@ import {
 } from "./preview"
 import {
   applyIgnoredResync,
+  copiedRootDigest,
   createIgnoredContentSnapshot,
   differentlyLeftOut,
   fingerprintCopiedContent,
@@ -979,12 +987,20 @@ const PROJECT_PREWARM_WAIT_MS = 30_000
 
 /**
  * Whether a repository keeps a spare pair for its next new chat (`ensureProjectSpares`). On by
- * default only on Windows, which has no copy-on-write clone; `OPENCODE_ARENA_PROJECT_SPARES`
- * turns them on (`1`) or off (`0`) anywhere.
+ * default where the project's volume has no copy-on-write clone (Windows and Linux `ext4`);
+ * `OPENCODE_ARENA_PROJECT_SPARES` turns them on (`1`) or off (`0`) anywhere.
  */
-const projectSparesEnabled = () => {
+const projectSparesAllowed = () => {
   const setting = process.env.OPENCODE_ARENA_PROJECT_SPARES
-  return setting === undefined ? process.platform === "win32" : setting === "1"
+  return setting === undefined ? process.platform === "win32" || process.platform === "linux" : setting === "1"
+}
+
+const projectSparesEnabled = async (directory: string) => {
+  const setting = process.env.OPENCODE_ARENA_PROJECT_SPARES
+  if (setting !== undefined) return setting === "1"
+  if (process.platform === "win32") return true
+  if (process.platform !== "linux") return false
+  return !(await canCloneDirectory(localStatePath(directory)))
 }
 /** How long removing a chat's pool waits for background deletes into its trash to finish. */
 const POOL_EMPTY_WAIT_MS = 10_000
@@ -2476,7 +2492,10 @@ export const layer: Layer.Layer<
       )
       if (unscanned) return { usable: false as const, reason: `${basename(unscanned)} has no scan of its copied roots` }
       // Every tree at once; a root that cannot be read digests as nothing, which matches no record.
-      const digestAll = (base: string) => Promise.all(roots.map((root) => treeDigest(join(base, root)).catch(() => "")))
+      const digestAll = (base: string) =>
+        Promise.all(
+          roots.map((root) => copiedRootDigest(join(base, root), records[0]?.get(root)?.method).catch(() => "")),
+        )
       const [checkout, ...slots] = yield* Effect.promise(() => Promise.all([canonical, ...directories].map(digestAll)))
       for (const [index, directory] of directories.entries()) {
         for (const [position, root] of roots.entries()) {
@@ -3779,6 +3798,7 @@ export const layer: Layer.Layer<
     const forgetSlot = Effect.fnUntraced(function* (directory: string) {
       yield* stopPreparation(directory)
       yield* promise(() => slotWatch.stop(directory)).pipe(Effect.ignore)
+      yield* promise(() => abandonLinkedBackTrees(directory)).pipe(Effect.ignore)
       slotStates.delete(slotKey(directory))
     })
 
@@ -4253,6 +4273,8 @@ export const layer: Layer.Layer<
       readonly observeSlot: Effect.Effect<RootObservation>
       /** The index was rebuilt without stat data, so every file is written anyway. */
       readonly indexRebuilt?: boolean
+      /** Nobody waits for this worktree, so copying into it gives way to a send. */
+      readonly background?: boolean
       readonly signal?: AbortSignal
     }) {
       const key = slotKey(input.directory)
@@ -4330,7 +4352,13 @@ export const layer: Layer.Layer<
       )
       const complete = Effect.gen(function* () {
         const applied = yield* promise(() =>
-          applyIgnoredResync({ targetRoot: input.directory, manifest: input.manifest, plan, signal: input.signal }),
+          applyIgnoredResync({
+            targetRoot: input.directory,
+            manifest: input.manifest,
+            plan,
+            background: input.background,
+            signal: input.signal,
+          }),
         ).pipe(
           // A stopped copy leaves some roots discarded and others half cloned. With no record, the
           // next sync of this worktree checks out and clones everything again.
@@ -4826,18 +4854,25 @@ export const layer: Layer.Layer<
       yield* stopPreparation(input.from)
       if (!inPlace) yield* promise(() => slotWatch.stop(input.from)).pipe(Effect.ignore)
       slotStates.delete(fromKey)
-      const adopted = yield* inDirectory(
-        input.chat.repository.root,
-        worktrees.adopt({
-          from: input.from,
-          to: input.to,
-          name: input.name,
-          ...(input.branch ? { branch: input.branch } : {}),
-          head: input.head,
-          baseTree: input.baseTree,
-        }),
-      ).pipe(Effect.mapError(error))
-      if (!inPlace) yield* forgetSlot(adopted.directory)
+      const adopted = yield* Effect.acquireUseRelease(
+        promise(() => holdLinkedBackTrees(input.from)),
+        () =>
+          inDirectory(
+            input.chat.repository.root,
+            worktrees.adopt({
+              from: input.from,
+              to: input.to,
+              name: input.name,
+              ...(input.branch ? { branch: input.branch } : {}),
+              head: input.head,
+              baseTree: input.baseTree,
+            }),
+          ).pipe(
+            Effect.mapError(error),
+            Effect.tap((info) => (inPlace ? Effect.void : forgetSlot(info.directory))),
+          ),
+        (release, exit) => Effect.sync(() => release(Exit.isSuccess(exit) ? exit.value.directory : undefined)),
+      )
       slotStates.set(slotKey(adopted.directory), {
         ignored: state?.ignored ?? new Map(),
         marks: state?.marks ?? new Map(),
@@ -5690,7 +5725,11 @@ export const layer: Layer.Layer<
         const attempt = yield* withGit(
           readPushProposal(ArenaContestant.tmpDirectory(run.sessionID), run.worktree.directory, result.rawHead),
         )
-        const pullRequest = attempt ? yield* withGit(requestedWinnerPr(chat.repository.root, ArenaContestant.tmpDirectory(run.sessionID), attempt)) : undefined
+        const pullRequest = attempt
+          ? yield* withGit(
+              requestedWinnerPr(chat.repository.root, ArenaContestant.tmpDirectory(run.sessionID), attempt),
+            )
+          : undefined
         yield* promise(() =>
           store.updateRun(run.runID, {
             rawHead: result.rawHead,
@@ -5731,7 +5770,8 @@ export const layer: Layer.Layer<
       }).pipe(
         Effect.onExit((exit) =>
           Effect.gen(function* () {
-            if (resultObjectStore && Exit.isFailure(exit)) gitCorruption.remember(resultObjectStore, Cause.pretty(exit.cause))
+            if (resultObjectStore && Exit.isFailure(exit))
+              gitCorruption.remember(resultObjectStore, Cause.pretty(exit.cause))
             const finalizationTimings: RunFinalizationTimings = {
               ...timings,
               totalMs: Math.round(performance.now() - finalizeStarted),
@@ -6025,7 +6065,9 @@ export const layer: Layer.Layer<
         queuedGoals.delete(messageID)
         // Goals queued after this one decide what the goal is now. None may bring this one back when it
         // is withdrawn in turn.
-        const later = [...queuedGoals].filter(([, other]) => other.sessionID === queued.sessionID && other.at > queued.at)
+        const later = [...queuedGoals].filter(
+          ([, other]) => other.sessionID === queued.sessionID && other.at > queued.at,
+        )
         for (const [id, other] of later) {
           if (other.previous?.id === queued.goalID) queuedGoals.set(id, { ...other, previous: queued.previous })
         }
@@ -6271,9 +6313,7 @@ export const layer: Layer.Layer<
         })
       // A finished side's compaction changes no answer, so one that fails leaves the result it had.
       const compact = prompts.compact({ sessionID: run.sessionID, wait: true }).pipe(
-        Effect.catch((cause) =>
-          Effect.logWarning("Arena could not compact a contestant", { runID: run.runID, cause }),
-        ),
+        Effect.catch((cause) => Effect.logWarning("Arena could not compact a contestant", { runID: run.runID, cause })),
         Effect.andThen(prompts.join({ sessionID: run.sessionID })),
       )
       // A retried side goes on with the goal that ended with it.
@@ -6292,9 +6332,7 @@ export const layer: Layer.Layer<
               Effect.tap(() =>
                 goalRuns.has(run.runID) ? promise(() => store.updateRun(run.runID, { goal: true })) : Effect.void,
               ),
-              Effect.flatMap((expanded) =>
-                expanded ? dispatch(send(expanded)) : Effect.succeed(undefined),
-              ),
+              Effect.flatMap((expanded) => (expanded ? dispatch(send(expanded)) : Effect.succeed(undefined))),
             )
           : dispatch(prompt ? (prompt.command ? compact : send(prompt)) : continueSide(run, stoppedShellIDs)),
       )
@@ -7802,6 +7840,9 @@ export const layer: Layer.Layer<
       // Sides with no warm worktree take a project spare, which may still be building.
       const waitForPrewarm =
         turn.warmPreparation?.state === "ready" || refreshing ? Effect.void : awaitProjectPrewarm(store, chat)
+      // From here to the end of both environments. Not sooner: the prewarm is background work itself.
+      let releaseBackgroundTrees = () => {}
+      yield* Effect.addFinalizer(() => Effect.sync(() => releaseBackgroundTrees()))
       // Both sides are prepared at once: each has its own host repository and its own session. The
       // claim's shared steps tolerate a concurrent twin: the trash sweep removes with `force`, and
       // the exclude and config-boundary writes are serialized per file. The whole setup still runs under
@@ -7812,6 +7853,11 @@ export const layer: Layer.Layer<
           turn._id,
           "preparing_workspaces",
           waitForPrewarm.pipe(
+            Effect.andThen(
+              Effect.sync(() => {
+                releaseBackgroundTrees = holdBackgroundTrees()
+              }),
+            ),
             Effect.andThen(
               withRepositoryMutation(
                 repositoryLock,
@@ -8095,7 +8141,9 @@ export const layer: Layer.Layer<
         ).pipe(Effect.ignore)
         return outcomes
       })
-      const finishEnvironments = yield* Effect.cached(finishEnvironmentsWork)
+      const finishEnvironments = yield* Effect.cached(
+        finishEnvironmentsWork.pipe(Effect.ensuring(Effect.sync(() => releaseBackgroundTrees()))),
+      )
       const settlePreparedSide = Effect.fnUntraced(function* (side: typeof preparedA) {
         const run = side.run
         // A side that needs no staging this turn has no gate to hold its tools, so the starting state
@@ -8244,17 +8292,25 @@ export const layer: Layer.Layer<
       // A prepared pair is already on disk; one refreshed in place rewrites only what differs.
       const worktrees = input.warmPath === "cold" ? 2 + (input.chat.turnCount === 0 ? 1 : 0) : 0
       const copied = input.manifest.entries.filter((entry) => entry.state === "copied")
-      const cloned = copied.length > 0 ? copied.some((entry) => entry.method !== "copy") : process.platform === "darwin"
+      const cloned =
+        copied.length > 0
+          ? copied.every((entry) => entry.method === "clonefile" || entry.method === "reflink")
+          : yield* Effect.promise(() => canCloneDirectory(localStatePath(input.root)))
+      const objectsShared = cloned || (yield* Effect.promise(() => canHardlinkDirectory(localStatePath(input.root))))
       let estimate = 0
       if (worktrees > 0) {
         const listing = yield* git.run(["ls-tree", "-r", "-l", "-z", input.baseTree], { cwd: input.root })
-        const objects = cloned ? undefined : yield* git.run(["count-objects", "-v"], { cwd: input.root })
+        const objects = objectsShared ? undefined : yield* git.run(["count-objects", "-v"], { cwd: input.root })
         estimate = ArenaDiskSpace.battleWriteEstimate({
           worktrees,
           cloned,
+          objectsShared,
           trackedBytes: listing.exitCode === 0 ? ArenaDiskSpace.trackedBytesFromListing(listing.text()) : 0,
           objectBytes: objects?.exitCode === 0 ? ArenaDiskSpace.objectBytesFromCount(objects.text()) : 0,
-          copiedIgnoredBytes: copied.reduce((total, entry) => total + (entry.logicalBytes ?? 0), 0),
+          copiedIgnoredBytes: copied.reduce(
+            (total, entry) => total + (entry.method === "copy" ? (entry.logicalBytes ?? 0) : 0),
+            0,
+          ),
         })
       }
       const neededBytes = estimate + ArenaDiskSpace.diskHeadroomBytes()
@@ -8762,11 +8818,13 @@ export const layer: Layer.Layer<
       }
       const activeTurn = activation.turn
       // The battle owns the chat now, so a goal the chat was left with must not wake it.
-      yield* prompts.endGoal(sourceID, "A battle started in this chat").pipe(
-        Effect.catchCause((cause) =>
-          Effect.logWarning("Arena could not pause the chat's goal", { chatID: chat._id, cause }),
-        ),
-      )
+      yield* prompts
+        .endGoal(sourceID, "A battle started in this chat")
+        .pipe(
+          Effect.catchCause((cause) =>
+            Effect.logWarning("Arena could not pause the chat's goal", { chatID: chat._id, cause }),
+          ),
+        )
       yield* executeBattle(
         store,
         activeTurn,
@@ -10089,6 +10147,7 @@ export const layer: Layer.Layer<
             }
             // Released worktrees nobody adopted yet, spares, and anything else each chat left.
             yield* Effect.forEach(claimed.claimedChats, (chat) => retireSlotPool(store, chat), { discard: true })
+            yield* promise(() => evictDependencyStore(worktreeRoot))
             yield* promise(() =>
               store.chats.updateMany(checkoutChatFilter(claimed.claimedChats), {
                 $set: { checkoutEvicted: true },
@@ -10638,6 +10697,7 @@ export const layer: Layer.Layer<
               changed: new Set(),
               reason: "a new worktree has no history",
             }),
+            background: true,
           })
           yield* logSlotSync(context, info.directory, {
             syncPath: "created",
@@ -10705,7 +10765,7 @@ export const layer: Layer.Layer<
      * Undefined when spares are off or none is ready.
      */
     const takeProjectSpare = (store: Store, chat: ChatDocument) => {
-      if (!projectSparesEnabled()) return undefined
+      if (!projectSparesAllowed()) return undefined
       return projectSpareState(store).ready.get(directoryIdentity(chat.repository.root))?.shift()
     }
 
@@ -10785,7 +10845,7 @@ export const layer: Layer.Layer<
      * for no longer than PROJECT_PREWARM_WAIT_MS.
      */
     const awaitProjectPrewarm = Effect.fnUntraced(function* (store: Store, chat: ChatDocument) {
-      if (!projectSparesEnabled()) return
+      if (!projectSparesAllowed()) return
       const build = projectSpareState(store).builds.get(directoryIdentity(chat.repository.root))
       if (!build?.prewarm) return
       yield* Fiber.await(build.fiber).pipe(Effect.timeoutOption(Duration.millis(PROJECT_PREWARM_WAIT_MS)))
@@ -10796,9 +10856,10 @@ export const layer: Layer.Layer<
       turn: TurnDocument,
       after: Effect.Effect<void> = Effect.void,
     ) {
-      if (!projectSparesEnabled()) return
+      if (!projectSparesAllowed()) return
       const chat = yield* promise(() => store.chat(turn.chatID))
       if (!chat) return
+      if (!(yield* Effect.promise(() => projectSparesEnabled(chat.repository.root)))) return
       yield* forkProjectSpareBuild(
         store,
         chat,
@@ -10822,7 +10883,7 @@ export const layer: Layer.Layer<
      * battles (`forkProjectSpares`).
      */
     const prewarmProject = Effect.fn("Arena.prewarmProject")(function* (directory: string) {
-      if (!projectSparesEnabled()) return
+      if (!(yield* Effect.promise(() => projectSparesEnabled(directory)))) return
       if (yield* criticalVolume(directory)) return
       const store = yield* available()
       const inspected = yield* Effect.exit(withGit(inspectCanonical(directory)))
@@ -10877,12 +10938,13 @@ export const layer: Layer.Layer<
      * a next send as the latest chat itself. Other repositories wait for their next battle.
      */
     const respareLatestRepository = Effect.fnUntraced(function* (store: Store) {
-      if (!projectSparesEnabled()) return
+      if (!projectSparesAllowed()) return
       const chats = yield* promise(() => store.chats.find({}).toArray())
       const latest = chats
         .filter((chat) => chat.status !== "archived" && !chat.checkoutEvicted && chat.turnCount > 0)
         .toSorted((left, right) => right.updatedAt.getTime() - left.updatedAt.getTime())[0]
       if (!latest) return
+      if (!(yield* Effect.promise(() => projectSparesEnabled(latest.repository.root)))) return
       const [turn] = yield* promise(() =>
         store.turns.find({ chatID: latest._id }).sort({ turnIndex: -1 }).limit(1).toArray(),
       )
@@ -11484,6 +11546,7 @@ export const layer: Layer.Layer<
                 manifest,
                 observeSlot: slot.observeSlot,
                 indexRebuilt: slot.indexRebuilt,
+                background: true,
               }),
             )
             if (Exit.isSuccess(synced)) {
@@ -11533,6 +11596,7 @@ export const layer: Layer.Layer<
               base: snapshot,
               manifest,
               observeSlot: newSlot,
+              background: true,
             })
             const sync: SlotSyncTimings = {
               syncPath: "created",
@@ -13366,7 +13430,8 @@ export const layer: Layer.Layer<
                   startedByOtherAccount(turn)
                 )
                   return
-                if (!turn.pendingChoice) yield* promise(() => store.updateTurn(turn._id, { pendingChoice: { verify: true } }))
+                if (!turn.pendingChoice)
+                  yield* promise(() => store.updateTurn(turn._id, { pendingChoice: { verify: true } }))
                 pending.push(turn)
               }),
             ),
@@ -13580,7 +13645,10 @@ export const layer: Layer.Layer<
             if (native.type !== "user" || copied.type !== "user") return copied
             const split = messagePieces(native.text, copied.metadata)
             if (!split) return copied
-            return { ...copied, ...split.join(yield* Effect.forEach(split.pieces, (piece) => canonicalize(piece.text))) }
+            return {
+              ...copied,
+              ...split.join(yield* Effect.forEach(split.pieces, (piece) => canonicalize(piece.text))),
+            }
           }),
         // Persisted before the rest of the turn is copied so an interrupted graft is recoverable.
         onCopied: (message, cloned) =>
@@ -14267,13 +14335,22 @@ export const layer: Layer.Layer<
       const damaged = ArenaGitCorruption.isCorruption(failure.message)
       if (!damaged && !ArenaGitCorruption.accessFailed(failure.message)) return failure
       if (failure instanceof PartialApplyError) {
-        return new Error("Arena applied part of the winning changes and could not undo them. Back up your changes and check the repository before continuing.")
+        return new Error(
+          "Arena applied part of the winning changes and could not undo them. Back up your changes and check the repository before continuing.",
+        )
       }
       if (damaged) return new ArenaGitCorruption.DamagedRepositoryError()
-      return new ArenaGitCorruption.CheckFailedError("Git could not apply the winning changes. Check read and write access to the repository and try again.")
+      return new ArenaGitCorruption.CheckFailedError(
+        "Git could not apply the winning changes. Check read and write access to the repository and try again.",
+      )
     }
 
-    const promoteImpl = Effect.fn("Arena.promote")(function* (store: Store, turn: TurnDocument, side: Side, chat: ChatDocument) {
+    const promoteImpl = Effect.fn("Arena.promote")(function* (
+      store: Store,
+      turn: TurnDocument,
+      side: Side,
+      chat: ChatDocument,
+    ) {
       yield* abandonStoppedSaves(store, turn)
       const runs = yield* trackOperation(store, turn._id, "preserving_results", ensureArchives(store, turn))
       // Analytics only. Forked and swallowed so a metrics failure can never
@@ -14685,7 +14762,8 @@ export const layer: Layer.Layer<
       const canonicalID = SessionID.make(chat.canonicalSessionID)
       yield* Fiber.join(grafting)
       const messages = yield* sessions.messages({ sessionID: canonicalID }).pipe(Effect.mapError(error))
-      const publishOffer = turn.resolution?.kind === "vote" ? winnerPublishOffer(winner.pushProposal, applied.resultingHead) : undefined
+      const publishOffer =
+        turn.resolution?.kind === "vote" ? winnerPublishOffer(winner.pushProposal, applied.resultingHead) : undefined
       yield* promise(() =>
         store.updateTurn(turn._id, {
           resultingCanonicalSHA: applied.resultingHead,
@@ -14743,7 +14821,9 @@ export const layer: Layer.Layer<
         const chat = yield* promise(() => store.chat(turn.chatID))
         if (!chat) return yield* Effect.fail(new Error(`Arena chat not found: ${turn.chatID}`))
         return yield* promoteImpl(store, turn, side, chat).pipe(
-          Effect.tapError((cause) => Effect.sync(() => gitCorruption.remember(objectStoreKey(chat), error(cause).message))),
+          Effect.tapError((cause) =>
+            Effect.sync(() => gitCorruption.remember(objectStoreKey(chat), error(cause).message)),
+          ),
           Effect.mapError(applicationFailure),
         )
       })
@@ -14759,7 +14839,10 @@ export const layer: Layer.Layer<
       dismissPush?: boolean,
     ) {
       const store = yield* available()
-      return yield* runDecision(id, admitVote(store, id, selected, rawParticipantID, acceptFailed, token, context, pushChoiceId, dismissPush))
+      return yield* runDecision(
+        id,
+        admitVote(store, id, selected, rawParticipantID, acceptFailed, token, context, pushChoiceId, dismissPush),
+      )
     })
 
     const admitVote = Effect.fnUntraced(function* (
@@ -14819,28 +14902,43 @@ export const layer: Layer.Layer<
             const { publishOffer, ...closed } = current
             if (dismissPush) {
               // A previous process may have sent the push before it stopped. Preserve that uncertainty on dismissal.
-              const push = closed.push ?? (latest?.pushClaimedAt ? {
-                branch: proposal.branch, branches: proposal.branches, state: "unknown" as const,
-                reason: "Publication was interrupted. Check the remote branches.",
-              } : undefined)
+              const push =
+                closed.push ??
+                (latest?.pushClaimedAt
+                  ? {
+                      branch: proposal.branch,
+                      branches: proposal.branches,
+                      state: "unknown" as const,
+                      reason: "Publication was interrupted. Check the remote branches.",
+                    }
+                  : undefined)
               yield* promise(() => store.finishWinnerPush(id, claim, { ...closed, push }))
               return
             }
             let push: PushOutcome | undefined = current.push
             if (push?.state !== "published") {
-              push = yield* withGit(publishWinner(
-                chat.repository.root, proposal, canonicalHead, !!latest?.pushClaimedAt || push?.state === "unknown",
-              ))
+              push = yield* withGit(
+                publishWinner(
+                  chat.repository.root,
+                  proposal,
+                  canonicalHead,
+                  !!latest?.pushClaimedAt || push?.state === "unknown",
+                ),
+              )
             }
             if (proposal.pullRequest && push.state === "published" && !push.pullRequestUrl) {
-              const opened = yield* withGit(createWinnerPullRequest(chat.repository.root, { ...proposal, pullRequest: publishOffer.pullRequest })).pipe(Effect.timeout("25 seconds"), Effect.mapError(error), Effect.result)
+              const opened = yield* withGit(
+                createWinnerPullRequest(chat.repository.root, { ...proposal, pullRequest: publishOffer.pullRequest }),
+              ).pipe(Effect.timeout("25 seconds"), Effect.mapError(error), Effect.result)
               if (opened._tag === "Failure") {
                 yield* promise(() => store.finishWinnerPush(id, claim, { ...current, push }))
                 return yield* Effect.fail(opened.failure)
               }
               push = { ...push, pullRequestUrl: opened.success }
             }
-            yield* promise(() => store.finishWinnerPush(id, claim, { ...(push?.state === "published" ? closed : current), push }))
+            yield* promise(() =>
+              store.finishWinnerPush(id, claim, { ...(push?.state === "published" ? closed : current), push }),
+            )
           }),
         )
         return yield* respond(store, turn.chatID)
@@ -16052,8 +16150,7 @@ export const layer: Layer.Layer<
         interruptSteer(runID, expectedMessageID).pipe(Effect.mapError(error)),
       discardSteer,
       retryBattle: (turnID) => forChat({ turnID }, retryBattle(turnID)),
-      vote: (turnID, ...rest) =>
-        forChat({ turnID }, vote(turnID, ...rest)).pipe(Effect.mapError(error)),
+      vote: (turnID, ...rest) => forChat({ turnID }, vote(turnID, ...rest)).pipe(Effect.mapError(error)),
       recordReview,
       retryResolution: (turnID, ...rest) => forChat({ turnID }, retryResolution(turnID, ...rest)),
       retryComparison,

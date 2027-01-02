@@ -475,6 +475,36 @@ describe("WriteTool", () => {
     })
   })
 
+  it.live("breaks a hardlink before writing so shared dependency files are never mutated in place", () =>
+    withTempDir((tmp) => {
+      const fixture = makeWriteFixture()
+      const shared = path.join(tmp.path, "canonical.js")
+      const linked = path.join(tmp.path, "node_modules", "pkg", "index.js")
+      return Effect.promise(async () => {
+        await fs.mkdir(path.dirname(linked), { recursive: true })
+        await fs.writeFile(shared, "export const v = 1\n")
+        await fs.link(shared, linked)
+      }).pipe(
+        Effect.andThen(
+          withTool(tmp.path, fixture, (registry) =>
+            executeTool(registry, call({ path: "node_modules/pkg/index.js", content: "export const v = 2\n" })),
+          ),
+        ),
+        Effect.andThen((settled) =>
+          Effect.gen(function* () {
+            expect(settled.status).toBe("completed")
+            expect(yield* Effect.promise(() => fs.readFile(linked, "utf8"))).toBe("export const v = 2\n")
+            expect(yield* Effect.promise(() => fs.readFile(shared, "utf8"))).toBe("export const v = 1\n")
+            const [sharedStat, linkedStat] = yield* Effect.promise(() =>
+              Promise.all([fs.stat(shared), fs.stat(linked)]),
+            )
+            expect(linkedStat.ino).not.toBe(sharedStat.ino)
+          }),
+        ),
+      )
+    }),
+  )
+
   it.live("isolates returned metadata from permission hooks that mutate the preview diff", () =>
     withTempDir((tmp) => {
       const fixture = makeWriteFixture()

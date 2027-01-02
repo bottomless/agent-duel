@@ -1027,6 +1027,24 @@ export function ArenaQueuedBattleView({
   );
 }
 
+function BattleTransitionSection({
+  transition,
+  runA,
+  runB,
+}: {
+  transition: NonNullable<ArenaSnapshot["turn"]>["transition"];
+  runA: ArenaRun | undefined;
+  runB: ArenaRun | undefined;
+}) {
+  const copyOmissions = runA?.copyOmissions ?? runB?.copyOmissions;
+  if (!arenaTransitionRowVisible(transition, copyOmissions)) return null;
+  return (
+    <View style={styles.rootSection}>
+      <ArenaTransitionRow transition={transition} copyOmissions={copyOmissions} />
+    </View>
+  );
+}
+
 export function ArenaBattleView({
   serverId,
   workspaceId,
@@ -1177,11 +1195,7 @@ export function ArenaBattleView({
               />
             </View>
           ) : null}
-          {arenaTransitionRowVisible(turn.transition) ? (
-            <View style={styles.rootSection}>
-              <ArenaTransitionRow transition={turn.transition} />
-            </View>
-          ) : null}
+          <BattleTransitionSection transition={turn.transition} runA={runA} runB={runB} />
           {/* The review's file rows stick under the pane headings, which stay stuck through it. */}
           <ArenaStickyTopProvider value={paneHeadersHeight}>
             <View style={styles.reviewSection}>

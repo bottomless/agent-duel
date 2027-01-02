@@ -1098,7 +1098,11 @@ stays stat-clean.
 
 Taking a slot (`Worktree.adopt`) builds a fresh host for it: a copy-on-write clone of the checkout's
 git directory without Arena's private refs (`refs/battles/`, `refs/heads/agent-duel/`,
-`refs/agent-duel/`), with the slot's index moved in. The host uses the developer's exact branch name,
+`refs/agent-duel/`), with the slot's index moved in. Volume clone and hardlink support are cached per
+device (`util/copy-tree.ts`), so volumes without copy-on-write (`ext4`, `NTFS`) skip `cp --reflink`
+probes. There the host hardlinks immutable pack and loose files under `objects/` (skipping locks and
+`tmp_*` files) and copies the rest of `.git`, sharing existing object bytes without `alternates`. The
+host uses the developer's exact branch name,
 or a detached `HEAD` when the developer is detached. The fresh host is what keeps config, hooks,
 refs, reflogs and stash equal to the checkout's, whatever a previous contestant did to its
 repository. During a battle, `origin` keeps its fetch URL but gets a disabled push URL in each
@@ -1154,7 +1158,29 @@ name, reports only its return, and the rename moves the ctime alone. A patch nev
 the worktree still holds; if one answers (a name APFS matches but no fold here does), the patch fails
 and the root is cloned. Everything else is re-cloned whole too: a write a watch could not name (the
 root moved or deleted, an ancestor moved, an event on the root itself), too many paths, a failed
-patch. Ignored paths the checkout does not have go to trash.
+patch. Ignored paths the checkout does not have go to trash. Where the volume cannot clone, package
+dependency roots (`node_modules`, `.venv`, `venv`, `__pypackages__`, `.pixi`, `Pods`) are staged
+from a two-lane store in `.agent-duel/dependency-store/` (`arena/dependency-store.ts`) rather than
+linked to the checkout itself: the two sides of a battle take separate lanes (`lane-0` and
+`lane-1`), and a side that adopts a worktree keeps the lane it came with unless its opponent took
+that one, because moving it links every package again while the user waits. On NTFS a hard link costs
+as much as a copied file, so the worktree that needs a lane first takes its fresh copy whole
+(`handOverFreshTree`) and the lane is linked back from it behind the battle. That lane is not there
+yet when the engine quits in between, and the next worktree copies again. Anything that renames or
+deletes a slot goes through `holdLinkedBackTrees` or `abandonLinkedBackTrees`, because Windows will
+not move a folder while a file in it is being linked. Each lane refreshes from
+the checkout and heals any file a previous contestant rewrote in place before reuse, workspace
+symlinks and Windows junctions are retargeted into the slot, mutable lock manifests and native
+`.node` addons are plain-copied, and transient bundler caches (`.cache`, `.tmp`, `.vite`, `.turbo`,
+`.parcel-cache`) stay out (`linkDependencyTree` in
+`util/copy-tree.ts`). Core's file write and append tools replace a file whose link count exceeds
+one (`core/src/environment/local.ts`), so a contestant tool write never mutates a shared file in
+place. User-owned Paseo worktrees (`seedWorktreeIgnoredContent`) use plain copies on those volumes
+instead of the battle store, keeping dependency roots exempt from the battle byte cap. Hardlinked
+roots count zero bytes toward the plain-copy limits (`ARENA_COPY_DEFAULTS` in
+`arena/copy-policy.ts`: 64 MiB per file, 512 MiB total, configurable under `worktree.arenaCopy` in
+`paseo.json`), and their scan digests omit regular files' `ctimeNs` so link-count updates from
+seeding or trashing sibling slots do not mark an untouched root stale.
 
 The per-slot records, journal marks and tracked-file keys live only in the engine process. After an
 engine restart the first sync of each kept slot re-clones every copied root, file roots included,
@@ -1253,12 +1279,16 @@ lock, so a vote, a send, or a prompt in another chat of the same repository does
 Those holds and a spare's claim take the lock as background work
 (`withBackgroundRepositoryMutation`): one at a time, and only while no send, vote or chat opening is
 waiting on it. The lock is otherwise first come first served, and on Windows each host copy holds it
-for one to three seconds, so a vote queued behind two spare claims waited 3.6 s.
+for one to three seconds, so a vote queued behind two spare claims waited 3.6 s. Filling the package
+folders of a spare or of the next pair runs outside the lock but shares the disk, so it also pauses
+while a send prepares its sides (`holdBackgroundTrees`). Work on a store lane that a send waits for
+does not pause.
 
 A new chat has no pool to adopt from, so its first send claims two worktrees and copies every
-ignored root into both. With a copy-on-write clone that is cheap; Windows has none, and a 14k-file
-project took 8.7 s per side. There a repository also keeps a spare pair for its next new chat in
-`.agent-duel/worktrees/_spares/` (`ensureProjectSpares`): a battle reaching its vote builds it in
+ignored root into both. With a copy-on-write clone that is cheap; where the project volume has none
+(Windows NTFS, Linux ext4), a 14k-file project took 8.7 s per side. On those volumes a repository
+also keeps a spare pair for its next new chat in `.agent-duel/worktrees/_spares/`
+(`ensureProjectSpares`): a battle reaching its vote builds it in
 the background when it is short, synced to that battle's base, and a new chat's first send adopts
 it, so the scan keeps the ignored roots instead of copying them (4.0 s per side). This pair and a first
 battle's spare start building only once the difference summary's Git step is done: on a slow Windows
@@ -1339,7 +1369,7 @@ every refresh costs seconds. `treeDigest` cannot answer this: it covers inodes a
 two copies never share. A cold send is compared only by what each copy left out, since its sides open
 their tools independently, so it can still start with two versions of a file that is being written.
 
-Stop does not wait for the copy. It aborts the clone between two `clonefile(2)` calls, the worktree
+Stop does not wait for the copy. It aborts the copy between file operations or `clonefile(2)` calls, the worktree
 loses its sync record so its next sync clones every root again, and both sides finalize at once as
 stopped sides that can still be kept. A side whose preparation fails is different: tools that passed
 the guard before the failure are refused before they run, both sides stop, and the failed side is
@@ -1362,7 +1392,8 @@ later (`REPLAY_MS`).
 
 Release the retained winner in the background at send, but wait if any of its ports still accepts
 connections: an old preview URL in history must not reach the previous environment. Put this
-transition in the UI report, never a contestant prompt. A failed release marks `cleanup_failed`
+transition and any skipped copy paths (`copyOmissions`, first turn included) in the UI report, never
+a contestant prompt. A failed release marks `cleanup_failed`
 and retries on the next send.
 
 A losing or discarded run whose cleanup failed also stays `cleanup_failed`. The next send stops its
@@ -2725,8 +2756,8 @@ user to free space and retry before starting a battle. Background worktree prepa
 fail to launch Git or terminate the engine before a write reports a full disk.
 
 Before building worktrees, the engine estimates what they will write. Each new worktree
-gets the tracked files fresh, and where the checkout cannot clone, also the object store and the
-copied ignored content. A prepared pair it reuses or refreshes counts as nothing. When the volume
+gets the tracked files fresh, plus plain-copied ignored content where the checkout cannot clone, and
+the object store only where it cannot hardlink either. A prepared pair it reuses or refreshes counts as nothing. When the volume
 would keep less than 10 GB, the daemon's low-disk line, the engine first releases other idle chats'
 worktrees on it, skipping a chat whose start lock is busy so two short sends cannot wait on each
 other. If it is still short, the battle starts anyway with `lowDiskSpace` on the turn, and the app

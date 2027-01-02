@@ -66,13 +66,18 @@ export const localFiles: Files = {
       return entries.map((entry) => ({ name: entry.name, type: fileType(entry) }))
     }),
   write: (value, bytes) =>
-    attempt(value, () =>
-      fs.writeFile(value, bytes).catch(async (cause: unknown) => {
+    attempt(value, async () => {
+      const existing = await fs.lstat(value).catch(() => undefined)
+      if (existing?.isFile() && existing.nlink > 1) {
+        await replaceHardlinkedFile(value, bytes, existing.mode)
+        return
+      }
+      await fs.writeFile(value, bytes).catch(async (cause: unknown) => {
         if (errorCode(cause) !== "ENOENT") throw cause
         await mkdir(path.dirname(value))
         await fs.writeFile(value, bytes)
-      }),
-    ),
+      })
+    }),
   remove: (value) => attempt(value, () => fs.rm(value, { recursive: true, force: true })),
   move: (from, to) =>
     Effect.gen(function* () {
@@ -87,7 +92,19 @@ export const localFiles: Files = {
       yield* attempt(from, () => fs.rename(from, destination))
     }),
   mkdir: (value) => attempt(value, () => mkdir(value)),
-  append: (value, bytes) => attempt(value, () => fs.appendFile(value, bytes)),
+  append: (value, bytes) =>
+    attempt(value, async () => {
+      const existing = await fs.lstat(value).catch(() => undefined)
+      if (existing?.isFile() && existing.nlink > 1) {
+        const current = await fs.readFile(value)
+        const combined = new Uint8Array(current.byteLength + bytes.byteLength)
+        combined.set(current, 0)
+        combined.set(bytes, current.byteLength)
+        await replaceHardlinkedFile(value, combined, existing.mode)
+        return
+      }
+      await fs.appendFile(value, bytes)
+    }),
   realpath: (value) => attempt(value, () => fs.realpath(value), true),
   stream: (value, options) =>
     options?.bytesToRead !== undefined && options.bytesToRead <= 0
@@ -156,6 +173,22 @@ export const closeStagedFile = (file: Pick<fs.FileHandle, "close">, temporary: s
       moved ? Effect.void : Effect.tryPromise(() => fs.rm(temporary, { force: true })).pipe(Effect.ignore),
     ),
   )
+
+/**
+ * Replace a file that shares its inode with other paths (`nlink > 1`) through a staged sibling
+ * rename so neither a hardlinked dependency store nor another worktree sees the write.
+ */
+const replaceHardlinkedFile = async (value: string, bytes: Uint8Array, mode: number) => {
+  const temporary = path.join(path.dirname(value), `.opencode-write-${randomUUID()}.tmp`)
+  try {
+    await fs.writeFile(temporary, bytes, { mode: 0o600 })
+    if (process.platform !== "win32") await fs.chmod(temporary, mode & 0o777)
+    await fs.rename(temporary, value)
+  } catch (error) {
+    await fs.rm(temporary, { force: true }).catch(() => undefined)
+    throw error
+  }
+}
 
 const writeAll = async (handle: fs.FileHandle, bytes: Uint8Array) => {
   let offset = 0

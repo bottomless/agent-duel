@@ -210,10 +210,122 @@ function assemble(chunks: readonly ReadChunk[]) {
   }
 }
 
+const PLAIN_COPY_PROBE_CONCURRENCY = 64
+
 interface CopyBudget {
   bytes: number
   files: number
   readonly deadline: number
+}
+
+/** Copies a symbolic link, falling back to a directory junction on Windows without symlink privilege. */
+async function copyFrozenLink(source: string, destination: string) {
+  const target = await readlink(source)
+  if (process.platform !== "win32") {
+    await symlink(target, destination)
+    return
+  }
+  try {
+    await symlink(target, destination)
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException | null)?.code !== "EPERM") throw error
+    const clean = target.startsWith("\\\\?\\") ? target.slice(4) : target
+    const resolved = path.isAbsolute(clean) ? clean : path.resolve(path.dirname(source), clean)
+    const targetStats = await stat(source).catch(() => stat(resolved).catch(() => undefined))
+    if (!targetStats?.isDirectory()) throw error
+    await symlink(resolved, destination, "junction")
+  }
+}
+
+/**
+ * Checks whether a directory root fits the remaining plain-copy budget via `lstat` before writing
+ * any file bytes, so an oversized dependency tree not matched by Kondo does not spend the turn's
+ * 20 s budget copying and deleting hundreds of megabytes ahead of smaller user roots.
+ */
+async function fitsPlainCopyBudget(
+  source: string,
+  budget: CopyBudget,
+  splits?: ReadonlySet<string>,
+): Promise<boolean> {
+  let remainingBytes = budget.bytes
+  let remainingFiles = budget.files
+  let exceeded = false
+  let probeFailed = false
+  let spare = PLAIN_COPY_PROBE_CONCURRENCY
+
+  const visit = async (target: string): Promise<void> => {
+    if (exceeded || probeFailed) return
+    if (Date.now() > budget.deadline) {
+      exceeded = true
+      return
+    }
+    if (splits?.has(target)) {
+      const children = await readdir(target, { withFileTypes: true }).catch(() => undefined)
+      if (!children) {
+        probeFailed = true
+        return
+      }
+      const pending: Promise<void>[] = []
+      for (const child of children) {
+        if (exceeded || probeFailed) break
+        if (isEnvironmentFile(child.name) || child.name.toLowerCase() === ".git") continue
+        const childPath = path.join(target, child.name)
+        if (spare > 0) {
+          spare--
+          pending.push(
+            visit(childPath).finally(() => {
+              spare++
+            }),
+          )
+        } else {
+          await visit(childPath)
+        }
+      }
+      await Promise.all(pending)
+      return
+    }
+    const stats = await lstat(target).catch(() => undefined)
+    if (!stats) {
+      probeFailed = true
+      return
+    }
+    if (--remainingFiles < 0 || Date.now() > budget.deadline) {
+      exceeded = true
+      return
+    }
+    if (stats.isSymbolicLink()) return
+    if (stats.isDirectory()) {
+      const names = await readdir(target).catch(() => undefined)
+      if (!names) {
+        probeFailed = true
+        return
+      }
+      const pending: Promise<void>[] = []
+      for (const name of names) {
+        if (exceeded || probeFailed) break
+        const childPath = path.join(target, name)
+        if (spare > 0) {
+          spare--
+          pending.push(
+            visit(childPath).finally(() => {
+              spare++
+            }),
+          )
+        } else {
+          await visit(childPath)
+        }
+      }
+      await Promise.all(pending)
+      return
+    }
+    if (!stats.isFile()) return
+    remainingBytes -= Number(stats.size)
+    if (remainingBytes < 0) exceeded = true
+  }
+
+  await visit(source)
+  if (probeFailed) return true
+  return !exceeded
 }
 
 /** Copies a file or tree without following links. False as soon as it no longer fits the budget. */
@@ -221,7 +333,7 @@ async function copyBounded(source: string, destination: string, budget: CopyBudg
   const stats = await lstat(source)
   if (--budget.files < 0 || Date.now() > budget.deadline) return false
   if (stats.isSymbolicLink()) {
-    await symlink(await readlink(source), destination)
+    await copyFrozenLink(source, destination)
     return true
   }
   if (stats.isDirectory()) {
@@ -518,7 +630,7 @@ export class SnapshotInputs {
   ): Promise<string | { readonly reason: string }> {
     await mkdir(path.dirname(destination), { recursive: true })
     if (type === "symlink") {
-      await symlink(await readlink(source), destination)
+      await copyFrozenLink(source, destination)
       return "symlink"
     }
     if (splits?.has(source)) {
@@ -545,7 +657,7 @@ export class SnapshotInputs {
     // Without copy-on-write the root is copied byte for byte while it fits what is left of the
     // turn's allowance. One that does not fit is left out whole and named, never kept in part.
     const { bytes, files } = budget
-    if (await copyBounded(source, destination, budget)) return "copy"
+    if ((type !== "directory" || (await fitsPlainCopyBudget(source, budget))) && (await copyBounded(source, destination, budget))) return "copy"
     await rm(destination, { recursive: true, force: true })
     // What the refused root used is free again for the roots after it; the deadline is not.
     Object.assign(budget, { bytes, files })

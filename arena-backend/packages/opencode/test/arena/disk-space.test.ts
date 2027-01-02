@@ -1,5 +1,11 @@
 import { describe, expect, test } from "bun:test"
-import { battleWriteEstimate, criticalVolume, isDiskFull, objectBytesFromCount, trackedBytesFromListing } from "@/arena/disk-space"
+import {
+  battleWriteEstimate,
+  criticalVolume,
+  isDiskFull,
+  objectBytesFromCount,
+  trackedBytesFromListing,
+} from "@/arena/disk-space"
 
 describe("isDiskFull", () => {
   test("recognises a full disk from Node, git, SQLite and Windows, however deep the cause", () => {
@@ -53,6 +59,7 @@ describe("battle size", () => {
   test("counts tracked files in every new worktree, and the object store and ignored copy only without clones", () => {
     const sizes = { trackedBytes: 100, objectBytes: 1_000, copiedIgnoredBytes: 10_000 }
     expect(battleWriteEstimate({ worktrees: 2, cloned: true, ...sizes })).toBe(200)
+    expect(battleWriteEstimate({ worktrees: 2, cloned: false, objectsShared: true, ...sizes })).toBe(2 * 10_100)
     expect(battleWriteEstimate({ worktrees: 3, cloned: false, ...sizes })).toBe(3 * 11_100)
     expect(battleWriteEstimate({ worktrees: 0, cloned: false, ...sizes })).toBe(0)
   })
