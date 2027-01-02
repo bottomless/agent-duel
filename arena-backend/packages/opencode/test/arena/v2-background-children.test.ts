@@ -262,9 +262,15 @@ describe("Arena background child agents", () => {
         sessionID: string
         runState: string
         worktreeActive: boolean
+        selectable: boolean
         error?: string
       }[]
-      turn?: { id: string; state: string; canVote?: boolean }
+      turn?: {
+        id: string
+        state: string
+        canVote?: boolean
+        resolution?: { kind: string; appliedSide?: string }
+      }
       environment?: { warmPair?: { state: string } }
     }
     const snapshot = async () => (await (await call(`/arena/sessions/${source.id}`)).json()) as Snapshot
@@ -667,6 +673,76 @@ http.server.test(port=0, bind="127.0.0.1")'`,
       expect(run.runState).toBe("stopped")
       expect(occurrences(await exportedMessages(run.sessionID), 'state=\\"cancelled\\"')).toBe(1)
     }
+  }, 60_000)
+
+  // Side B answers at once and leaves a command running that outlives the test.
+  const answerWithCommandRunning = async (
+    other: (request: ModelRequest) => Promise<Response | undefined>,
+    command = "sleep 60",
+  ) => {
+    const started = await battle({
+      answer: async (request) => {
+        if (request.kind !== "step") return undefined
+        if (request.side === "a") return other(request)
+        if (shellResult.test(request.messages)) return text("the command ended")
+        return request.messages.includes("call_shell") ? text("answered, command left running") : shellCall(command)
+      },
+    })
+    const sideB = (current: Awaited<ReturnType<typeof started.snapshot>>) =>
+      current.runs?.find((run) => run.side === "b")
+    const vote = async (turnID: string | undefined, context = { revision: 0, early: true }) => {
+      const response = await started.call(`/arena/turns/${turnID}/vote`, {
+        method: "POST",
+        body: JSON.stringify({ vote: "b", context }),
+      })
+      await response.text()
+      return response.status
+    }
+    return { ...started, sideB, vote }
+  }
+
+  test("a side that only waits for a background command can be chosen while the other works", async () => {
+    const { exportedMessages, sideB, until, vote } = await answerWithCommandRunning(
+      // Side A works until the vote cancels it.
+      async () => new Response(new ReadableStream({}), { headers: { "content-type": "text/event-stream" } }),
+    )
+    const waiting = await until((current) => sideB(current)?.selectable === true, "side B to be offered")
+    expect(waiting.turn?.state).toBe("running")
+    expect(sideB(waiting)?.runState).toBe("pending")
+    expect(waiting.runs?.find((run) => run.side === "a")?.selectable).toBe(false)
+
+    // A vote from a screen that has not seen a later change still ends nothing.
+    expect(await vote(waiting.turn?.id, { revision: 1, early: true })).toBe(400)
+    expect(await vote(waiting.turn?.id, { revision: 0, early: false })).toBe(400)
+    expect(await vote(waiting.turn?.id)).toBe(200)
+
+    const done = await until((current) => current.turn?.state === "complete", "the early vote")
+    expect(done.turn?.resolution).toMatchObject({ kind: "early", appliedSide: "b" })
+    expect([sideB(done)?.runState, sideB(done)?.error]).toEqual(["complete", undefined])
+    const messages = await exportedMessages(sideB(done)!.sessionID)
+    expect(messages).toContain("answered, command left running")
+    expect(messages).not.toContain("the command ended")
+  }, 60_000)
+
+  test("a vote for a side that waits for a command counts when the other side has finished", async () => {
+    const { sideB, until, vote } = await answerWithCommandRunning(async () => text("answered"))
+    const waiting = await until(
+      (current) => current.runs?.length === 2 && current.runs.every((run) => run.selectable),
+      "both sides to be offered",
+    )
+    expect(waiting.turn?.state).toBe("running")
+    expect(sideB(waiting)?.runState).toBe("pending")
+    expect(await vote(waiting.turn?.id)).toBe(200)
+    const done = await until((current) => current.turn?.state === "complete", "the vote")
+    expect(done.turn?.resolution).toMatchObject({ kind: "vote", appliedSide: "b" })
+  }, 60_000)
+
+  test("a command that ends before a vote still reaches its side", async () => {
+    const { exportedMessages, sideB, until } = await answerWithCommandRunning(async () => text("answered"), "sleep 6")
+    await until((current) => sideB(current)?.selectable === true, "side B to be offered")
+    const done = await until((current) => current.turn?.state === "awaiting_vote", "the vote")
+    expect(sideB(done)?.runState).toBe("complete")
+    expect(await exportedMessages(sideB(done)!.sessionID)).toContain("the command ended")
   }, 60_000)
 
   test("an early vote cancels the other side's children without waking its parent", async () => {

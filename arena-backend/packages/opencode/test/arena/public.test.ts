@@ -694,6 +694,26 @@ describe("ArenaPublic", () => {
     expect(project(input).runs[0]).not.toHaveProperty("unmergedPaths")
   })
 
+  test("offers an answered side that only waits for a command until the battle moves on", () => {
+    const input = snapshot(false)
+    const turn = input.turn!
+    const run = { ...input.runs[0]!, runState: "pending" as const, waitingForCommand: true }
+    turn.state = "running"
+    delete run.finalizedAt
+    const selectable = (patch: Partial<typeof input.runs[0]> = {}) =>
+      project({ ...input, runs: [{ ...run, ...patch }] }).runs[0]?.selectable
+    expect(selectable()).toBe(true)
+    // The vote ended the wait and the result is being saved.
+    expect(selectable({ runState: "complete" })).toBe(true)
+    expect(selectable({ waitingForCommand: false })).toBe(false)
+    // A restart cut the wait off, the save failed, or the saved result cannot be chosen.
+    expect(selectable({ runState: "interrupted" })).toBe(false)
+    expect(selectable({ runState: "error" })).toBe(false)
+    expect(selectable({ runState: "complete", finalizedAt: now() })).toBe(false)
+    turn.state = "stopping"
+    expect(selectable()).toBe(false)
+  })
+
   test("keeps a finalized empty result selectable", () => {
     const input = snapshot(false)
     input.runs[0]!.selectable = true

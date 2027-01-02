@@ -8,6 +8,7 @@ import {
   canResumeBattle,
   canRetryBattle,
   canTie,
+  canChooseWhileWaiting,
   canVote,
   hasCurrentResult,
   identitiesRevealed,
@@ -607,7 +608,7 @@ export function project(snapshot: BattleSnapshot, decision?: "submitting" | "ret
           : {}),
         ...(run.finalTree ? { finalTree: run.finalTree } : {}),
         ...(run.permanentRef ? { permanentRef: run.permanentRef } : {}),
-        selectable: run.selectable === true,
+        selectable: run.selectable === true || canChooseWhileWaiting(turn, run),
         applicable:
           run.applicability === "applicable" &&
           (turn?.state !== "awaiting_stop_resolution" || !turn.transitionTimestamps.stopping || !!run.finalizedAt),

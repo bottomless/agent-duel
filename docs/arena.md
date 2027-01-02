@@ -839,7 +839,8 @@ transparent, click-through area around it. It stays reachable while reviewing ei
 the diff. A stopped battle uses the same pill for `Choose A`, `Discard`, and `Choose B` (`Accept A`
 for a side that failed, as at the vote); an early
 choice while the battle runs sits there too. While neither result is selectable, show one `Stop`
-button. When one result becomes selectable, the row becomes the same gray pill as the vote, with
+button. When one result becomes selectable, or a side has answered and only waits for a background
+command ([Finalize](#a-turn)), the row becomes the same gray pill as the vote, with
 `Stop` in the middle and each side's place holding what applies to it: `Choose A early` or
 `Choose B early` on the finished side, and the working side's status (`Agent A is still working`,
 with its colour dot) on the other, as the pill's quiet part, where `Tie` sits at the vote. A working
@@ -2009,6 +2010,13 @@ forced stop (seen on a Windows dev-stack quit and a macOS kill), a resumed side 
 running or finished with its result undelivered. Nothing will end it or deliver that result: Core does
 that only in its own restart recovery, which the Arena engine does not run. A job whose shell the
 current engine does not have is not waited for (`pendingShellsOf`).
+
+The voter does not have to sit out that wait. Once a side has answered and waited two seconds for a
+command alone, it can be chosen (`canChooseWhileWaiting`), though its pane still reads Working. The vote
+ends the wait as the hour's limit does: the command runs on, its result is dropped, and the side is
+saved before the choice is recorded (`endCommandWait`). It is an early choice while the other side
+works, and a normal vote when that side has finished. A side whose child agents work is not offered.
+
 Stop ends session-owned shells. Once the side closes, drop
 its background shell notifications; they must not change a reviewed answer or enter the winner's
 history on a later turn. A contestant's foreground shell defaults to two minutes when the timeout is

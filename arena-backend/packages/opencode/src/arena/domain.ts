@@ -599,6 +599,25 @@ export function canVote(
 }
 
 /**
+ * May the voter choose this side early although it has no saved result yet? Yes, once it has answered
+ * and only waits for a background command: the vote ends that wait and saves the side first. The mark
+ * outlives a wait the vote ended, and the run reads `complete` while it is saved, so the choice does not
+ * blink out in between.
+ */
+export function canChooseWhileWaiting(
+  turn: { readonly state: BattleState; readonly resolution?: unknown } | undefined,
+  run: { readonly waitingForCommand?: boolean; readonly runState: string; readonly finalizedAt?: Date },
+): boolean {
+  return (
+    turn?.state === "running" &&
+    turn.resolution === undefined &&
+    run.waitingForCommand === true &&
+    run.finalizedAt === undefined &&
+    (run.runState === "pending" || run.runState === "complete")
+  )
+}
+
+/**
  * Is the recorded result this side's latest work? A reply or Retry leaves the earlier attempt's on
  * the run, marked `unknown`, until its own is saved: that save moves the same refs on, and the app
  * shows it meanwhile. It must not be applied, or taken as proof that the worktree is saved.

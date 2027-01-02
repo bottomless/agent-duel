@@ -668,6 +668,11 @@ export type RunDocument = {
   error?: string
   /** The side's file this run's save waits for, and the program that has it open; null once it is over. */
   waitingForFile?: { readonly file: string; readonly program: string } | null
+  /**
+   * Set while this run has answered and only waits for a background command it started, so the voter
+   * can choose it already. Left set when a vote ends that wait, until the result is saved.
+   */
+  waitingForCommand?: boolean
   /** What `error` said before a save failure replaced it: why the model's run had failed. */
   errorBeforeSave?: string
   /**
