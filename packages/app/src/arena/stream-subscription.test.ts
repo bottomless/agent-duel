@@ -13,9 +13,11 @@ import {
   showRetriedSummary,
   type ArenaStreamClient,
 } from "./stream-subscription";
+import { RefusalShownElsewhereError } from "@/composer/submit";
 import { ArenaChatTooLargeError } from "./chat-too-large";
 import { ArenaLoopbackRequiredError } from "./loopback-required";
 import { arenaRunStatusLabel } from "./run-stats";
+import { prepareSingleAgentChat } from "./chat-repository";
 
 class Client implements ArenaStreamClient {
   isConnected = true;
@@ -87,6 +89,60 @@ const baseline = (): ArenaStreamPacket => ({
 });
 
 describe("Arena UI subscription", () => {
+  it("reopens a non-Git chat's watch after setup and surfaces the previous Frontier rating before sending", async () => {
+    const client = new Client();
+    const publish = vi.fn();
+    const stream = new ArenaSubscription(client, "agent", { kind: "current" }, publish);
+    const off = stream.retain();
+    try {
+      await Promise.resolve();
+      client.emit({
+        generation: "no-repository",
+        sequence: 1,
+        frame: { kind: "reset", reason: "No battle repository", code: "not_battle_repository" },
+      });
+      const initializeProjectGit = vi.fn(async () => ({ error: null }));
+      const watching = Promise.withResolvers<void>();
+      const sendPrompt = vi.fn();
+      const sent = prepareSingleAgentChat({
+        client: {
+          inspectProjectGit: async () => ({ state: "not_git", error: null }),
+          initializeProjectGit,
+          trustProjectGit: async () => ({ error: null }),
+        },
+        cwd: "/project",
+        confirm: async () => true,
+        refresh: () => {
+          const refreshed = stream.refresh();
+          watching.resolve();
+          return refreshed;
+        },
+      }).then(sendPrompt);
+      await watching.promise;
+      expect(initializeProjectGit).toHaveBeenCalledExactlyOnceWith("/project");
+      expect(client.subscriptions).toHaveLength(2);
+      const restored = snapshot();
+      restored.singleAgent = {
+        id: "saved-rating",
+        modelSize: "frontier",
+        ratingRequired: true,
+        completed: true,
+        stopped: false,
+        revealed: false,
+      };
+      client.emit({
+        generation: "restored",
+        sequence: 1,
+        frame: { kind: "snapshot", snapshot: restored },
+      });
+      await expect(sent).rejects.toBeInstanceOf(RefusalShownElsewhereError);
+      expect(publish).toHaveBeenLastCalledWith(restored);
+      expect(sendPrompt).not.toHaveBeenCalled();
+    } finally {
+      off();
+    }
+  });
+
   it("leaves a non-Git chat quiet across retry and reopening, then watches a battle", async () => {
     vi.useFakeTimers();
     const client = new Client();

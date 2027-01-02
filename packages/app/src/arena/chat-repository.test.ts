@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { ProjectGitState } from "@getpaseo/protocol/messages";
 import type { ConfirmDialogInput } from "@/utils/confirm-dialog";
-import { type BattleRepositoryClient, ensureBattleRepository } from "./battle-repository";
+import { type ChatRepositoryClient, ensureChatRepository } from "./chat-repository";
 
 function createClient(input: {
   state: ProjectGitState | null;
@@ -9,7 +9,7 @@ function createClient(input: {
   initializeError?: string;
 }) {
   const calls: string[] = [];
-  const client: BattleRepositoryClient = {
+  const client: ChatRepositoryClient = {
     async inspectProjectGit(cwd) {
       calls.push(`inspect:${cwd}`);
       return { state: input.state, error: input.inspectError ?? null };
@@ -32,7 +32,7 @@ function createUntrustedClient(trustError?: string) {
   let trusted = false;
   const refusal =
     "Git can't open this folder. fatal: detected dubious ownership in repository at 'F:/monorepo'";
-  const client: BattleRepositoryClient = {
+  const client: ChatRepositoryClient = {
     async inspectProjectGit(cwd) {
       calls.push(`inspect:${cwd}`);
       return trusted
@@ -64,12 +64,12 @@ function recordConfirm(answer: boolean) {
   };
 }
 
-describe("ensureBattleRepository", () => {
+describe("ensureChatRepository", () => {
   it("does not ask when the folder already has a commit", async () => {
     const { client, calls } = createClient({ state: "ready" });
     const { dialogs, confirm } = recordConfirm(true);
 
-    await ensureBattleRepository({ client, cwd: "/repo", confirm });
+    await ensureChatRepository({ client, cwd: "/repo", confirm });
 
     expect(calls).toEqual(["inspect:/repo"]);
     expect(dialogs).toEqual([]);
@@ -82,7 +82,7 @@ describe("ensureBattleRepository", () => {
     const { client, calls } = createClient({ state });
     const { dialogs, confirm } = recordConfirm(true);
 
-    await ensureBattleRepository({ client, cwd: "/folder", confirm });
+    await ensureChatRepository({ client, cwd: "/folder", confirm });
 
     expect(dialogs).toHaveLength(1);
     expect(dialogs[0]).toMatchObject({
@@ -90,19 +90,17 @@ describe("ensureBattleRepository", () => {
       confirmLabel: "Create commit",
       cancelLabel: "Cancel",
     });
-    // Says why a battle needs the commit, what happens to the folder, and that files stay as they are.
-    expect(dialogs[0]?.message).toContain("Each agent works in its own copy of this folder");
     expect(dialogs[0]?.message).toContain(action);
     expect(dialogs[0]?.message).toContain("Your files stay as they are and aren't committed.");
     expect(calls).toEqual(["inspect:/folder", "initialize:/folder"]);
   });
 
-  it("refuses the battle without touching the folder when the user cancels", async () => {
+  it("keeps the folder untouched when the user cancels", async () => {
     const { client, calls } = createClient({ state: "not_git" });
     const { confirm } = recordConfirm(false);
 
-    await expect(ensureBattleRepository({ client, cwd: "/folder", confirm })).rejects.toThrow(
-      /^A battle needs a Git commit\.$/,
+    await expect(ensureChatRepository({ client, cwd: "/folder", confirm })).rejects.toThrow(
+      /^Agent Duel needs a Git commit\.$/,
     );
     expect(calls).toEqual(["inspect:/folder"]);
   });
@@ -111,7 +109,7 @@ describe("ensureBattleRepository", () => {
     const { client } = createClient({ state: "no_commit", initializeError: "disk full" });
     const { confirm } = recordConfirm(true);
 
-    await expect(ensureBattleRepository({ client, cwd: "/folder", confirm })).rejects.toThrow(
+    await expect(ensureChatRepository({ client, cwd: "/folder", confirm })).rejects.toThrow(
       "Could not create the first commit: disk full",
     );
   });
@@ -120,7 +118,7 @@ describe("ensureBattleRepository", () => {
     const { client } = createClient({ state: null, inspectError: "no such directory" });
     const { dialogs, confirm } = recordConfirm(true);
 
-    await expect(ensureBattleRepository({ client, cwd: "/gone", confirm })).rejects.toThrow(
+    await expect(ensureChatRepository({ client, cwd: "/gone", confirm })).rejects.toThrow(
       "Could not check the folder's Git state: no such directory",
     );
     expect(dialogs).toEqual([]);
@@ -130,7 +128,7 @@ describe("ensureBattleRepository", () => {
     const { client, calls } = createUntrustedClient();
     const { dialogs, confirm } = recordConfirm(true);
 
-    await ensureBattleRepository({ client, cwd: "F:/monorepo/app", confirm });
+    await ensureChatRepository({ client, cwd: "F:/monorepo/app", confirm });
 
     expect(dialogs).toHaveLength(1);
     expect(dialogs[0]).toMatchObject({
@@ -152,9 +150,9 @@ describe("ensureBattleRepository", () => {
     const { client, calls } = createUntrustedClient();
     const { confirm } = recordConfirm(false);
 
-    await expect(
-      ensureBattleRepository({ client, cwd: "F:/monorepo/app", confirm }),
-    ).rejects.toThrow("Could not check the folder's Git state: Git can't open this folder.");
+    await expect(ensureChatRepository({ client, cwd: "F:/monorepo/app", confirm })).rejects.toThrow(
+      "Could not check the folder's Git state: Git can't open this folder.",
+    );
     expect(calls).toEqual(["inspect:F:/monorepo/app"]);
   });
 
@@ -162,8 +160,8 @@ describe("ensureBattleRepository", () => {
     const { client } = createUntrustedClient("could not lock config file");
     const { confirm } = recordConfirm(true);
 
-    await expect(
-      ensureBattleRepository({ client, cwd: "F:/monorepo/app", confirm }),
-    ).rejects.toThrow("Could not trust the repository: could not lock config file");
+    await expect(ensureChatRepository({ client, cwd: "F:/monorepo/app", confirm })).rejects.toThrow(
+      "Could not trust the repository: could not lock config file",
+    );
   });
 });
