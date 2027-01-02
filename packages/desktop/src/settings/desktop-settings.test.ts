@@ -49,6 +49,7 @@ describe("desktop-settings", () => {
     expect((await store.get()).notifications).toEqual({
       agentFinished: true,
       battleReady: true,
+      needsInput: true,
       playSound: false,
     });
     await store.patch({ notifications: { agentFinished: false } });
@@ -56,12 +57,21 @@ describe("desktop-settings", () => {
     expect((await reloaded.get()).notifications).toEqual({
       agentFinished: false,
       battleReady: true,
+      needsInput: true,
       playSound: false,
     });
     await reloaded.patch({ notifications: { battleReady: false } });
     expect((await reloaded.get()).notifications).toEqual({
       agentFinished: false,
       battleReady: false,
+      needsInput: true,
+      playSound: false,
+    });
+    await reloaded.patch({ notifications: { needsInput: false } });
+    expect((await createDesktopSettingsStore({ userDataPath }).get()).notifications).toEqual({
+      agentFinished: false,
+      battleReady: false,
+      needsInput: false,
       playSound: false,
     });
   });
@@ -71,14 +81,25 @@ describe("desktop-settings", () => {
     directories.add(userDataPath);
     const store = createDesktopSettingsStore({ userDataPath });
     await store.patch({
-      notifications: { agentFinished: false, battleReady: false, playSound: false },
+      notifications: {
+        agentFinished: false,
+        battleReady: false,
+        needsInput: false,
+        playSound: false,
+      },
     });
     await store.patch({
-      notifications: { agentFinished: "true", battleReady: null, playSound: true },
+      notifications: {
+        agentFinished: "true",
+        battleReady: null,
+        needsInput: "true",
+        playSound: true,
+      },
     });
     expect((await store.get()).notifications).toEqual({
       agentFinished: false,
       battleReady: false,
+      needsInput: false,
       playSound: true,
     });
   });
@@ -117,6 +138,7 @@ describe("desktop-settings", () => {
     expect((await createDesktopSettingsStore({ userDataPath }).get()).notifications).toEqual({
       agentFinished: true,
       battleReady: false,
+      needsInput: true,
       playSound: false,
     });
   });
@@ -159,7 +181,7 @@ describe("desktop-settings", () => {
 
     expect(settings).toEqual({
       releaseChannel: "stable",
-      notifications: { agentFinished: true, battleReady: true, playSound: true },
+      notifications: { agentFinished: true, battleReady: true, needsInput: true, playSound: true },
       daemon: {
         manageBuiltInDaemon: true,
         keepRunningAfterQuit: false,
@@ -181,7 +203,7 @@ describe("desktop-settings", () => {
 
     expect(next).toEqual({
       releaseChannel: "beta",
-      notifications: { agentFinished: true, battleReady: true, playSound: true },
+      notifications: { agentFinished: true, battleReady: true, needsInput: true, playSound: true },
       daemon: {
         manageBuiltInDaemon: true,
         keepRunningAfterQuit: false,
@@ -348,7 +370,7 @@ describe("desktop-settings", () => {
 
     expect(migrated).toEqual({
       releaseChannel: "beta",
-      notifications: { agentFinished: true, battleReady: true, playSound: true },
+      notifications: { agentFinished: true, battleReady: true, needsInput: true, playSound: true },
       daemon: {
         manageBuiltInDaemon: false,
         keepRunningAfterQuit: false,
@@ -393,7 +415,7 @@ describe("desktop-settings", () => {
     expect(persisted.settings.releaseChannel).toBe("beta");
     expect(next).toEqual({
       releaseChannel: "beta",
-      notifications: { agentFinished: true, battleReady: true, playSound: false },
+      notifications: { agentFinished: true, battleReady: true, needsInput: true, playSound: false },
       daemon: { manageBuiltInDaemon: true, keepRunningAfterQuit: false },
     });
   });
