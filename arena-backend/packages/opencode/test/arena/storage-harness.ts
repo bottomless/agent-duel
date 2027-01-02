@@ -25,7 +25,10 @@ export async function cleanup() {
   for (const root of roots.splice(0)) await rm(root, { recursive: true, force: true })
 }
 
-export async function setup() {
+const WORK = `printf 'work\\n' > "work-$(basename "$PWD").txt"`
+
+/** A project with one chat; `command` is what each contestant runs for the prompt of `start`. */
+export async function setup(options: { readonly command?: string; readonly store?: Store } = {}) {
   const root = await mkdtemp(path.join(os.tmpdir(), "arena-storage-e2e-"))
   roots.push(root)
   await $`git init -q && git config core.fsmonitor false && git config commit.gpgsign false && git config user.email t@t.test && git config user.name T && git commit -q --allow-empty -m root`
@@ -40,14 +43,14 @@ export async function setup() {
   await writeFile(path.join(root, ".git/info/exclude"), "\ndeps/\n", { flag: "a" })
   await mkdir(path.join(root, "deps/pkg"), { recursive: true })
   await writeFile(path.join(root, "deps/pkg/index.js"), "module.exports = 1\n")
-  const memory = memoryStore()
+  const store = options.store ?? memoryStore().store
   process.env.OPENCODE_ARENA = "1"
   process.env.OPENROUTER_API_KEY = "test-openrouter-key"
   process.env.OPENCODE_ARENA_PROJECT_SPARES = "0"
   process.env.OPENCODE_ARENA_DISK_RETRY_MS = "50"
-  setStoreForTest(memory.store)
+  setStoreForTest(store)
   const router = installOpenRouterStub({
-    promptCommands: (text) => (text.includes("task") ? `printf 'work\\n' > "work-$(basename "$PWD").txt"` : undefined),
+    promptCommands: (text) => (text.includes("task") ? (options.command ?? WORK) : undefined),
   })
   const created = await arenaRequest("/api/session", {
     method: "POST",
@@ -58,7 +61,7 @@ export async function setup() {
   const attached = await json<PublicSnapshot>(
     await arenaRequest(`/arena/sessions/${source.id}`, { headers: headers(root) }),
   )
-  return { root, store: memory.store, router, chatID: attached.chat.id, sessionID: source.id }
+  return { root, store, router, chatID: attached.chat.id, sessionID: source.id }
 }
 
 export async function start(store: Store, root: string, chatID: string) {

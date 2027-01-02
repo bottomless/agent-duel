@@ -174,6 +174,7 @@ export function arenaRunWaitingReason(run: ArenaRun): "question" | "permission" 
 }
 
 export function arenaRunStatusLabel(run: ArenaRun, now: number): string {
+  if (run.waitingForFile) return i18n.t("arena.waitingToSave");
   switch (run.runState) {
     case "pending": {
       const waiting = arenaRunWaitingReason(run);

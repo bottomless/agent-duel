@@ -24,7 +24,7 @@ import {
 } from "fs/promises"
 import { tmpdir } from "os"
 import { pathToFileURL } from "node:url"
-import { basename, dirname, join, resolve, sep } from "path"
+import { basename, dirname, join, relative, resolve, sep } from "path"
 import { Git } from "@/git"
 import { safeDirectory } from "@opencode/core/util/git-safe-directory"
 import { FSUtil } from "@opencode/util/fs-util"
@@ -448,6 +448,16 @@ export class OperationError extends Error {
 
 /** Git failed without naming a reason, as when something ends it. It refused nothing, so another try can work. */
 class UnexplainedGitError extends OperationError {}
+
+/** Windows refused to read `paths`, relative to the worktree, because other programs have them open. */
+export class FilesInUseError extends OperationError {
+  override readonly paths: readonly string[]
+
+  constructor(operation: string, message: string, paths: readonly string[]) {
+    super(operation, message, paths)
+    this.paths = paths
+  }
+}
 
 /**
  * The promotion stopped before it touched the checkout because a developer edit would not have
@@ -3686,6 +3696,24 @@ async function refusedPaths(root: string, paths: readonly string[], unlisted = f
   return paths.filter((_, index) => checked[index])
 }
 
+/** Whether Windows refuses to open `file` because another program has it open. */
+export async function fileInUse(file: string) {
+  if (!(await lstat(file).catch(() => undefined))?.isFile()) return false
+  return openFile(file).then(
+    () => false,
+    (cause: NodeJS.ErrnoException) => cause.code === "EBUSY",
+  )
+}
+
+/** Fails with `error`, or on Windows as `FilesInUseError` when programs have some of `paths` open. */
+const failHeld = (root: string, paths: readonly string[], error: OperationError) =>
+  Effect.gen(function* () {
+    if (!onWindows || !/Permission denied/.test(error.message)) return yield* Effect.fail(error)
+    const inUse = yield* Effect.promise(() => Promise.all(paths.map((path) => fileInUse(join(root, path)))))
+    const held = paths.filter((_, index) => inUse[index])
+    return yield* Effect.fail(held.length > 0 ? new FilesInUseError(error.operation, error.message, held) : error)
+  })
+
 /**
  * Fail when a Git command in `directory`, the project at `root` or a repository embedded in it, went on
  * without ignore rules it could not read. It only warns, and takes what they ignore, such as `.env`, for
@@ -3715,7 +3743,9 @@ const requireIgnoreRules = Effect.fnUntraced(function* (
     } else if (!rules!.endsWith("info/exclude")) continue
     // Another program can hold them for a moment there, and the snapshot is then tried again.
     if (onWindows) yield* Effect.promise(() => refuses(() => openFile(file)))
-    return yield* Effect.fail(
+    return yield* failHeld(
+      root,
+      [relative(root, file).replaceAll(sep, "/")],
       new OperationError(
         "read_ignore_rules",
         `Permission denied: ${file}. Without it, ignored files would be saved as part of the result.`,
@@ -4031,7 +4061,15 @@ const stageEmbeddedRepositories = Effect.fnUntraced(function* (
   if (batched.length > 0) {
     const hashed = (yield* read(git, root, "hash_embedded_files", ["hash-object", "-w", "--stdin-paths"], {
       stdin: Stream.make(new TextEncoder().encode(`${batched.map((file) => file.path).join("\n")}\n`)),
-    })).split("\n")
+    }).pipe(
+      Effect.catch((error) =>
+        failHeld(
+          root,
+          batched.map((file) => file.path),
+          error,
+        ),
+      ),
+    )).split("\n")
     batched.forEach((file, index) => entries.push(`${file.mode} ${hashed[index]}\t${file.path}`))
   }
   for (const file of files.filter((file) => file.path.includes("\n"))) {
@@ -4159,7 +4197,7 @@ const stageWorkingTree = Effect.fnUntraced(function* (
               ),
             ),
           },
-        )
+        ).pipe(Effect.catch((error) => failHeld(root, [...names], error)))
         return { added, files }
       }),
     ),

@@ -249,6 +249,10 @@ export const ko: TranslationResources = {
     continuingTimeout: "모델 시간 초과 이후 계속 진행 중",
     waitingAnswer: "답변 대기 중",
     permissionWait: "권한 대기 중",
+    waitingToSave: "저장 대기 중",
+    closeProgramToSave:
+      "{{program}}에서 이 에이전트의 파일을 열어 두고 있습니다. 프로그램을 닫으면 저장이 완료됩니다.",
+    savesWhenClosed: "{{program}} 프로그램을 닫으면 자동으로 저장됩니다",
     retryingStatus: "다시 시도 중",
     runningCommand: "명령 실행 중",
     runningTool: "도구 실행 중",
@@ -354,6 +358,7 @@ export const ko: TranslationResources = {
     agentWaiting: "에이전트 {{side}} 작업 중",
     agentWaitingAnswer: "에이전트 {{side}}이(가) 답변을 기다리는 중",
     agentWaitingPermission: "에이전트 {{side}}이(가) 권한을 기다리는 중",
+    agentWaitingToSave: "에이전트 {{side}}이(가) 저장을 기다리는 중",
     agentUnavailable: "지금은 에이전트 {{side}}이 메시지를 받을 수 없습니다",
     currentAgent: "현재 에이전트 {{side}}",
     agentWorktree: "에이전트 {{side}} 워크트리",

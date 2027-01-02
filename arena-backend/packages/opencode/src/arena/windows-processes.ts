@@ -580,6 +580,70 @@ export async function terminateWindowsProcesses(
   }
 }
 
+export type FileHolder = { readonly pid: number; readonly created: bigint; readonly name: string }
+
+type RestartManager = Awaited<ReturnType<typeof loadRestartManager>>
+let restartManager: Promise<RestartManager | undefined> | undefined
+
+async function loadRestartManager() {
+  const { dlopen, FFIType, ptr } = await import("bun:ffi")
+  const { symbols } = dlopen("rstrtmgr.dll", {
+    RmStartSession: { args: [FFIType.ptr, FFIType.u32, FFIType.ptr], returns: FFIType.u32 },
+    RmRegisterResources: {
+      args: [FFIType.u32, FFIType.u32, FFIType.ptr, FFIType.u32, FFIType.ptr, FFIType.u32, FFIType.ptr],
+      returns: FFIType.u32,
+    },
+    RmGetList: { args: [FFIType.u32, FFIType.ptr, FFIType.ptr, FFIType.ptr, FFIType.ptr], returns: FFIType.u32 },
+    RmEndSession: { args: [FFIType.u32], returns: FFIType.u32 },
+  })
+  return { ...symbols, ptr }
+}
+
+const ERROR_MORE_DATA = 234
+const SESSION_KEY_LENGTH = 33
+// RM_PROCESS_INFO: the pid at 0, its start time at 4 and the program's display name at 12.
+const HOLDER_SIZE = 668
+const HOLDER_NAME = 12
+const HOLDER_NAME_SIZE = 512
+
+/** The programs that have one of `files` open, or nothing when Windows could not say. */
+export async function fileHolders(files: readonly string[]): Promise<readonly FileHolder[] | undefined> {
+  restartManager ??= loadRestartManager().catch(() => undefined)
+  const manager = await restartManager
+  if (!manager) return undefined
+  const session = new Uint32Array(1)
+  if (manager.RmStartSession(session, 0, new Uint16Array(SESSION_KEY_LENGTH)) !== 0) return undefined
+  try {
+    const names = files.map((file) => Buffer.from(`${file}\0`, "utf16le"))
+    const list = new BigUint64Array(names.map((name) => BigInt(manager.ptr(name))))
+    if (manager.RmRegisterResources(session[0]!, names.length, list, 0, null, 0, null) !== 0) return undefined
+    for (let room = 16, attempt = 0; attempt < 4; attempt++) {
+      const needed = new Uint32Array(1)
+      const count = new Uint32Array([room])
+      const found = new Uint8Array(room * HOLDER_SIZE)
+      const result = manager.RmGetList(session[0]!, needed, count, found, new Uint32Array(1))
+      if (result === ERROR_MORE_DATA) {
+        room = needed[0]! + 16
+        continue
+      }
+      if (result !== 0) return undefined
+      const view = new DataView(found.buffer)
+      return Array.from({ length: count[0]! }, (_, index) => {
+        const at = index * HOLDER_SIZE
+        const name = utf16(found, at + HOLDER_NAME, at + HOLDER_NAME + HOLDER_NAME_SIZE)
+        return {
+          pid: view.getUint32(at, true),
+          created: view.getBigUint64(at + 4, true),
+          name: name.slice(0, name.indexOf("\0")),
+        }
+      })
+    }
+    return undefined
+  } finally {
+    manager.RmEndSession(session[0]!)
+  }
+}
+
 export async function windowsGroupAlive(group: number) {
   return groupMembers(await readWindowsProcesses(), group).length > 0
 }

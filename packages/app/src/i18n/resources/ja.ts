@@ -250,6 +250,10 @@ export const ja: TranslationResources = {
     continuingTimeout: "モデルのタイムアウト後に続行中",
     waitingAnswer: "回答待ち",
     permissionWait: "許可待ち",
+    waitingToSave: "保存待ち",
+    closeProgramToSave:
+      "{{program}} がこのエージェントのファイルを開いています。閉じると保存が完了します。",
+    savesWhenClosed: "{{program}} を閉じると自動的に保存されます",
     retryingStatus: "再試行中",
     runningCommand: "コマンド実行中",
     runningTool: "ツール実行中",
@@ -356,6 +360,7 @@ export const ja: TranslationResources = {
     agentWaiting: "エージェント{{side}}は作業中です",
     agentWaitingAnswer: "エージェント{{side}}はあなたの回答を待っています",
     agentWaitingPermission: "エージェント{{side}}は許可を待っています",
+    agentWaitingToSave: "エージェント{{side}}は保存を待っています",
     agentUnavailable: "エージェント{{side}}は今メッセージを受信できません",
     currentAgent: "現在のエージェント{{side}}",
     agentWorktree: "エージェント{{side}}のワークツリー",

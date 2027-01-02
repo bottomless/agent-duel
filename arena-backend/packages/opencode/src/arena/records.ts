@@ -666,6 +666,8 @@ export type RunDocument = {
    */
   unsentPrompt?: UnsentPrompt | null
   error?: string
+  /** The side's file this run's save waits for, and the program that has it open; null once it is over. */
+  waitingForFile?: { readonly file: string; readonly program: string } | null
   /** What `error` said before a save failure replaced it: why the model's run had failed. */
   errorBeforeSave?: string
   /**

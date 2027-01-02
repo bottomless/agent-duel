@@ -23,11 +23,27 @@ export type SlotHolderSystem = {
   readonly sleep: (ms: number) => Promise<void>
 }
 
-const windows: SlotHolderSystem = {
+export const windowsSystem: SlotHolderSystem = {
   platform: process.platform,
   read: readWindowsProcesses,
   terminate: terminateWindowsProcesses,
   sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+}
+
+/** End `targets` and wait until they are gone. */
+export async function endProcesses(
+  targets: readonly Pick<WindowsProcessRow, "pid" | "created">[],
+  system: SlotHolderSystem = windowsSystem,
+) {
+  await system.terminate(targets.map(({ pid, created }) => ({ pid, created })))
+  // TerminateProcess returns before the process is gone, and it holds what it held until it is.
+  const stopped = new Map(targets.map((target) => [target.pid, target.created]))
+  const deadline = Date.now() + LEFTOVER_EXIT_WAIT_MS
+  while (Date.now() < deadline) {
+    const rows = await system.read()
+    if (!rows.some((row) => stopped.has(row.pid) && stopped.get(row.pid) === row.created)) break
+    await system.sleep(LEFTOVER_EXIT_POLL_MS)
+  }
 }
 
 /**
@@ -37,25 +53,17 @@ const windows: SlotHolderSystem = {
  * was stopped, as `image (pid)`, for the log; nothing on other systems, where a process never
  * keeps a directory from being moved.
  */
-export async function stopSlotLeftovers(directory: string, system: SlotHolderSystem = windows) {
+export async function stopSlotLeftovers(directory: string, system: SlotHolderSystem = windowsSystem) {
   if (system.platform !== "win32") return []
   if (!(await lstat(directory).catch(() => undefined))) return []
   const { leftovers } = directoryHolders(await system.read(), directory)
   if (leftovers.length === 0) return []
-  await system.terminate(leftovers.map((row) => ({ pid: row.pid, created: row.created })))
-  // TerminateProcess returns before the process is gone, and the directory is held until it is.
-  const stopped = new Map(leftovers.map((row) => [row.pid, row.created]))
-  const deadline = Date.now() + LEFTOVER_EXIT_WAIT_MS
-  while (Date.now() < deadline) {
-    const rows = await system.read()
-    if (!rows.some((row) => stopped.has(row.pid) && stopped.get(row.pid) === row.created)) break
-    await system.sleep(LEFTOVER_EXIT_POLL_MS)
-  }
+  await endProcesses(leftovers, system)
   return leftovers.map((row) => `${row.image} (${row.pid})`)
 }
 
 /** The programs other than the Arena's own working in `directory`, by image name. */
-export async function slotHolderNames(directory: string, system: SlotHolderSystem = windows) {
+export async function slotHolderNames(directory: string, system: SlotHolderSystem = windowsSystem) {
   if (system.platform !== "win32") return []
   const rows = await system.read().catch(() => [] as readonly WindowsProcessRow[])
   return Array.from(new Set(directoryHolders(rows, directory).others.map((row) => row.image)))

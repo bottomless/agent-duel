@@ -1147,6 +1147,12 @@ export const ArenaRunThread = memo(function ArenaRunThread({
         </Text>
       ) : null}
       {errorToShow ? <Text style={styles.error}>{errorToShow}</Text> : null}
+      {/* Names the program alone: what it holds is often a file of its own that nobody can close. */}
+      {run.waitingForFile ? (
+        <Text style={styles.warning} testID="arena-run-waiting-for-file">
+          {t("arena.closeProgramToSave", { program: run.waitingForFile.program })}
+        </Text>
+      ) : null}
       {run.unmergedPaths?.length ? (
         <Text style={styles.muted} testID="arena-run-unmerged">
           {t("arena.mergeLeftOpen", { files: fewPaths(run.unmergedPaths) })}
@@ -1195,6 +1201,10 @@ const styles = StyleSheet.create((theme) => ({
   },
   error: {
     color: theme.colors.destructive,
+    fontSize: theme.fontSize.base,
+  },
+  warning: {
+    color: theme.colors.statusWarning,
     fontSize: theme.fontSize.base,
   },
   stoppedNote: {

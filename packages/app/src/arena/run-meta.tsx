@@ -91,7 +91,7 @@ export const ArenaRunMeta = memo(function ArenaRunMeta({
   );
   const fixedMs = fixedElapsedMs(run, clock, now, sleptMs);
   const filesLabel = arenaRunFilesLabel(run.diff);
-  const waiting = arenaRunWaitingReason(run) !== null;
+  const waiting = arenaRunWaitingReason(run) !== null || run.waitingForFile !== undefined;
   return (
     <View style={styles.row} testID={`arena-run-meta-${side}`}>
       <Text style={waiting ? styles.textWaiting : styles.text}>
