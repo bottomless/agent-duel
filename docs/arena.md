@@ -1867,6 +1867,15 @@ part neither reads runs unchecked, and Core's own check no longer refuses a cont
 Core's scanner cannot read. That part is broken shell, which the shell rejects with its own error, or
 syntax both scanners miss. Refusing these as a write to `/` named a path the command never wrote, and
 models rewrote harmless commands over and over (113 refusals in November 2026). Battle off still asks.
+
+On Windows without Git Bash, commands run in PowerShell, and both checks read them by PowerShell's rules
+(`engine-runtime/windows-shell.ts`). Read as Bash, `C:\x` loses its backslash and becomes a file in the
+side, and `Set-Content` is an unknown program, so a contestant wrote into the checkout before the vote.
+The `CMDLETS` table there says which parameter of a cmdlet it writes to; add a cmdlet to it when a write
+goes unnoticed. Code handed to `cmd /c`, `powershell -Command` or `bash -c` is read by that shell's rules.
+The check picks the shell as Core does without a `shell` setting. It cannot see that setting, so
+`"shell": "powershell"` in a project's `opencode.json` beside an installed Git Bash is still read as Bash.
+
 These tool checks provide no operating-system sandbox. See [Gotchas](#gotchas) for unscanned paths
 and code. Programs' internal file operations also escape the scan, and searches from an ancestor
 can enumerate restricted descendants. Do not claim that it confines arbitrary code.

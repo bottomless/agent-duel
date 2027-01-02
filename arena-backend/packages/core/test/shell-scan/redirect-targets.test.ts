@@ -57,3 +57,51 @@ describe("redirect targets", () => {
     expect(result.kind === "scanned" && result.commands.map((command) => "redirects" in command)).toEqual([false])
   })
 })
+
+// Arena reads a contestant's PowerShell command from this scan on a PC without Git Bash.
+describe("PowerShell redirect targets", () => {
+  function commands(input: string) {
+    const result = ShellScan.scanPowerShell(input, { redirects: true })
+    if (result.kind !== "scanned") throw new Error(`${input} is opaque: ${result.reason}`)
+    return result.commands
+  }
+
+  test("lists each command's file redirects as written, without the stream number", () => {
+    expect(commands(`echo hi > "$HOME\\a b.txt" 2>> ~\\err.txt 3>&1`).map((command) => command.redirects)).toEqual([
+      [
+        { operator: ">", target: `"$HOME\\a b.txt"` },
+        { operator: ">>", target: "~\\err.txt" },
+      ],
+    ])
+    expect(commands(`'text' *> out.txt; ls`).map((command) => command.redirects)).toEqual([
+      [{ operator: ">", target: "out.txt" }],
+      undefined,
+    ])
+  })
+
+  test("tells which commands share a pipeline and which are in a block", () => {
+    const list = commands("gci x | ? { Test-It } | ri; if ($a) { cd b }; ls")
+    expect(list.map((command) => [command.words[0], command.nested ?? false])).toEqual([
+      ["gci", false],
+      ["?", false],
+      ["Test-It", true],
+      ["ri", false],
+      ["cd", true],
+      ["ls", false],
+    ])
+    const pipelines = list.map((command) => command.pipeline)
+    expect([pipelines[1], pipelines[3]]).toEqual([pipelines[0], pipelines[0]])
+    expect(new Set([0, 2, 4, 5].map((index) => pipelines[index])).size).toBe(4)
+  })
+
+  test("adds nothing unless asked", () => {
+    const result = ShellScan.scanPowerShell("echo hi > out.txt")
+    expect(result.kind === "scanned" && Object.keys(result.commands[0]!).sort()).toEqual([
+      "rawWords",
+      "resource",
+      "statementHead",
+      "wordEnds",
+      "words",
+    ])
+  })
+})
