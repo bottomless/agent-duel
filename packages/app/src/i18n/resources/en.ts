@@ -2938,6 +2938,12 @@ export const en = {
       dismiss: "Not now",
       send: "Send",
       successTitle: "Thanks — this helps.",
+      starTitle: "Glad you’re enjoying Agent Duel!",
+      starDescription: "A GitHub star helps others discover Agent Duel.",
+      starAction: "Star us on GitHub",
+      starLater: "Maybe later",
+      starred: "Starred on GitHub. Thank you!",
+      starFailed: "Couldn’t confirm the GitHub star.",
     },
     crashReports: {
       title: "Agent Duel stopped unexpectedly",

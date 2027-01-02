@@ -1,12 +1,13 @@
 import { useCallback, useEffect, useState } from "react";
 import { Text, View } from "react-native";
 import { useTranslation } from "react-i18next";
-import { Check, X } from "lucide-react-native";
+import { Check, Star, X } from "lucide-react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { useAccountsEndpoint } from "@/accounts/endpoint";
 import { useAccountSessionStore } from "@/accounts/session-store";
 import { Button } from "@/components/ui/button";
 import { FormTextInput } from "@/components/ui/form-field";
+import { getDesktopHost } from "@/desktop/host";
 import type { Theme } from "@/styles/theme";
 import { useFeedbackAvailable } from "./availability";
 import { buildFeedbackDetails, submitFeedback } from "./client";
@@ -34,10 +35,13 @@ export function ChatFeedbackCard({
   const available = useFeedbackAvailable();
   const endpoint = useAccountsEndpoint();
   const sessionToken = useAccountSessionStore((state) => state.session?.token ?? null);
+  const userId = useAccountSessionStore((state) => state.session?.user.id);
   const [selected, setSelected] = useState<BattleFeedback | null>("great");
   const [comment, setComment] = useState("");
   const [dismissed, setDismissed] = useState(false);
-  const [submitted, setSubmitted] = useState(false);
+  const [submitted, setSubmitted] = useState<{ rating: BattleFeedback; userId: string } | null>(
+    null,
+  );
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const { show: promptActive, finish: finishPrompt } = useChatFeedbackPrompt({
@@ -54,7 +58,7 @@ export function ChatFeedbackCard({
     setDismissed(true);
   }, [finishPrompt]);
   const submit = useCallback(() => {
-    if (!selected || !endpoint || !sessionToken || submitting) return;
+    if (!userId || !selected || !endpoint || !sessionToken || submitting) return;
     setSubmitting(true);
     setError(null);
     const trimmed = comment.trim();
@@ -70,7 +74,7 @@ export function ChatFeedbackCard({
     })
       .then(() => {
         finishPrompt();
-        setSubmitted(true);
+        setSubmitted({ rating: selected, userId });
         return undefined;
       })
       .catch(() => setError(t("feedback.sendError")))
@@ -85,6 +89,7 @@ export function ChatFeedbackCard({
     i18n.resolvedLanguage,
     selected,
     sessionToken,
+    userId,
     submitting,
     t,
     workspaceId,
@@ -107,19 +112,24 @@ export function ChatFeedbackCard({
   return (
     <View style={styles.card} testID="chat-feedback-card">
       {submitted ? (
-        <View style={styles.successRow}>
-          <View style={styles.successMark}>
-            <ThemedCheck size={14} strokeWidth={2.5} uniProps={accentForegroundIcon} />
+        <>
+          <View style={styles.successRow} testID="chat-feedback-success">
+            <View style={styles.successMark}>
+              <ThemedCheck size={14} strokeWidth={2.5} uniProps={accentForegroundIcon} />
+            </View>
+            <Text style={styles.successText}>{t("feedback.chat.successTitle")}</Text>
+            <Button
+              variant="ghost"
+              size="sm"
+              leftIcon={X}
+              onPress={dismiss}
+              accessibilityLabel={t("common.actions.dismiss")}
+            />
           </View>
-          <Text style={styles.successText}>{t("feedback.chat.successTitle")}</Text>
-          <Button
-            variant="ghost"
-            size="sm"
-            leftIcon={X}
-            onPress={dismiss}
-            accessibilityLabel={t("common.actions.dismiss")}
-          />
-        </View>
+          {submitted.rating === "great" && submitted.userId === userId ? (
+            <GitHubStarPrompt userId={userId} onDismiss={dismiss} />
+          ) : null}
+        </>
       ) : (
         <>
           <View style={styles.headerRow}>
@@ -191,9 +201,100 @@ export function ChatFeedbackCard({
               </Button>
             </View>
           ) : null}
-          {error ? <Text style={styles.errorText}>{error}</Text> : null}
+          {error ? (
+            <Text testID="chat-feedback-error" style={styles.errorText}>
+              {error}
+            </Text>
+          ) : null}
         </>
       )}
+    </View>
+  );
+}
+
+const ThemedStar = withUnistyles(Star);
+const starIcon = (theme: Theme) => ({
+  color: theme.colors.palette.yellow[400],
+  fill: theme.colors.palette.yellow[400],
+});
+
+function StarIcon() {
+  return <ThemedStar size={16} uniProps={starIcon} />;
+}
+
+function GitHubStarPrompt({ userId, onDismiss }: { userId: string; onDismiss: () => void }) {
+  const { t } = useTranslation();
+  const [login, setLogin] = useState<string | null>(null);
+  const [status, setStatus] = useState<"ready" | "saving" | "starred" | "failed">("ready");
+  const bridge = getDesktopHost()?.githubStar;
+  useEffect(() => {
+    if (!bridge) return;
+    let active = true;
+    const key = "@agent-duel:github-star:" + userId;
+    async function offer() {
+      if (localStorage.getItem(key)) return;
+      const account = await bridge?.check();
+      if (!active || !account || localStorage.getItem(key)) return;
+      localStorage.setItem(key, "shown");
+      setLogin(account);
+    }
+    // Storage and GitHub are optional. Neither should interrupt feedback.
+    void offer().catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [bridge, userId]);
+  const star = useCallback(async () => {
+    if (!bridge || !login || status !== "ready") return;
+    setStatus("saving");
+    const ok = await bridge.add(login).catch(() => false);
+    setStatus(ok ? "starred" : "failed");
+  }, [bridge, login, status]);
+  if (!login) return null;
+  if (status === "starred")
+    return (
+      <Text
+        accessibilityLiveRegion="polite"
+        testID="chat-feedback-starred"
+        style={styles.description}
+      >
+        {t("feedback.chat.starred")}
+      </Text>
+    );
+  if (status === "failed")
+    return (
+      <Text accessibilityRole="alert" style={styles.errorText}>
+        {t("feedback.chat.starFailed")}
+      </Text>
+    );
+  return (
+    <View style={styles.starPrompt}>
+      <View style={styles.heading}>
+        <Text style={styles.title}>{t("feedback.chat.starTitle")}</Text>
+        <Text style={styles.description}>{t("feedback.chat.starDescription")}</Text>
+      </View>
+      <View style={styles.ratingRow}>
+        <Button
+          variant="default"
+          size="md"
+          testID="chat-feedback-star"
+          leftIcon={StarIcon}
+          onPress={star}
+          loading={status === "saving"}
+        >
+          {t("feedback.chat.starAction")}
+        </Button>
+        <Button
+          variant="ghost"
+          size="md"
+          testID="chat-feedback-later"
+          onPress={onDismiss}
+          disabled={status === "saving"}
+        >
+          {t("feedback.chat.starLater")}
+        </Button>
+      </View>
+      <Text style={styles.description}>GitHub · @{login}</Text>
     </View>
   );
 }
@@ -209,6 +310,12 @@ const styles = StyleSheet.create((theme) => ({
     borderColor: theme.colors.border,
     borderRadius: theme.borderRadius.xl,
     backgroundColor: theme.colors.surface1,
+  },
+  starPrompt: {
+    borderTopWidth: 1,
+    borderTopColor: theme.colors.border,
+    paddingTop: theme.spacing[3],
+    gap: theme.spacing[3],
   },
   headerRow: {
     flexDirection: "row",

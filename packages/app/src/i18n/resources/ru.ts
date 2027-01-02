@@ -2954,6 +2954,12 @@ export const ru: TranslationResources = {
       dismiss: "Не сейчас",
       send: "Отправить",
       successTitle: "Спасибо — это поможет.",
+      starTitle: "Рады, что вам нравится Agent Duel!",
+      starDescription: "Звезда на GitHub поможет другим узнать об Agent Duel.",
+      starAction: "Поставить звезду на GitHub",
+      starLater: "Может быть, позже",
+      starred: "Спасибо за звезду на GitHub!",
+      starFailed: "Не удалось подтвердить, что звезда на GitHub поставлена.",
     },
     crashReports: {
       title: "Agent Duel неожиданно остановился",

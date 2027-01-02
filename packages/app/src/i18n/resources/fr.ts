@@ -3000,6 +3000,12 @@ export const fr: TranslationResources = {
       dismiss: "Pas maintenant",
       send: "Envoyer",
       successTitle: "Merci, cela nous aide.",
+      starTitle: "Merci d’apprécier Agent Duel !",
+      starDescription: "Une étoile sur GitHub aide les autres à découvrir Agent Duel.",
+      starAction: "Donner une étoile sur GitHub",
+      starLater: "Peut-être plus tard",
+      starred: "Merci pour votre étoile sur GitHub !",
+      starFailed: "Impossible de confirmer l’ajout de l’étoile sur GitHub.",
     },
     crashReports: {
       title: "Agent Duel s'est arrêté de façon inattendue",

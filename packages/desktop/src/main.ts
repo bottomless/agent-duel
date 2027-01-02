@@ -129,6 +129,7 @@ import {
 import { AgentNavigationInbox, parseAgentDeepLinkFromArgv } from "./agent-navigation.js";
 import { createAccountsReturnServer } from "./features/accounts-return.js";
 import { registerEncryptedStorageHandlers } from "./features/encrypted-storage.js";
+import { createGitHubStar } from "./features/github-star.js";
 import { registerExtensionHandlers } from "./features/extension.js";
 import { isDebuggingAllowed, refuseDebuggersInRelease } from "./features/debugging.js";
 
@@ -432,6 +433,22 @@ ipcMain.handle("paseo:agent-navigation:ready", (event) => {
 // The app's anonymous sign-in counts read it so an upgraded install never reports a first launch.
 let installOpenedBefore = false;
 ipcMain.handle("paseo:accounts:installOpenedBefore", () => installOpenedBefore);
+
+const githubStar = createGitHubStar();
+ipcMain.handle("paseo:github-star:check", (event) => {
+  if (event.senderFrame !== event.sender.mainFrame || !BrowserWindow.fromWebContents(event.sender))
+    return null;
+  return githubStar.check();
+});
+ipcMain.handle("paseo:github-star:add", (event, login: unknown) => {
+  if (
+    event.senderFrame !== event.sender.mainFrame ||
+    !BrowserWindow.fromWebContents(event.sender) ||
+    typeof login !== "string"
+  )
+    return false;
+  return githubStar.add(login);
+});
 
 ipcMain.handle("paseo:accounts:createReturnUrl", async (event) => {
   const window = BrowserWindow.fromWebContents(event.sender);

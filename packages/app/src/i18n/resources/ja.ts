@@ -2945,6 +2945,12 @@ export const ja: TranslationResources = {
       dismiss: "後で",
       send: "送信",
       successTitle: "ありがとうございます。参考になります。",
+      starTitle: "Agent Duel を気に入っていただけてうれしいです！",
+      starDescription: "GitHub でスターを付けると、他の人が Agent Duel を見つけやすくなります。",
+      starAction: "GitHub でスターを付ける",
+      starLater: "あとで",
+      starred: "GitHub でのスター、ありがとうございます！",
+      starFailed: "GitHub でスターが付いたことを確認できませんでした。",
     },
     crashReports: {
       title: "Agent Duel が予期せず停止しました",
