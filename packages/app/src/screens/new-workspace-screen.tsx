@@ -510,6 +510,7 @@ interface SubmitDraftInput {
   workspaceDirectory: string;
   text: string;
   attachments: ComposerAttachment[];
+  pastedChars: number | undefined;
   supportsForgeSearch: boolean;
   arenaPreferenceKey: string;
   providerOptions?: Record<string, unknown>;
@@ -677,7 +678,7 @@ function runCreateChatAgent(input: CreateChatAgentInput): Promise<void> {
 // tab it opens on sends the message, as a battle when Battle mode is on.
 async function createWorkspaceChatAgent(input: CreateChatAgentInput): Promise<void> {
   const { payload, composerState, ensureWorkspace, serverId } = input;
-  const { text, attachments, cwd } = payload;
+  const { text, attachments, cwd, pastedChars } = payload;
   if (!composerState) {
     throw new Error(input.labels.composerStateRequired);
   }
@@ -716,6 +717,7 @@ async function createWorkspaceChatAgent(input: CreateChatAgentInput): Promise<vo
     workspaceDirectory: ensuredWorkspace.workspaceDirectory,
     text,
     attachments,
+    pastedChars,
     supportsForgeSearch: input.supportsForgeSearch,
     arenaPreferenceKey: input.arenaPreferenceKey,
     providerOptions: composerState.providerOptions,
@@ -789,6 +791,7 @@ function submitWorkspaceDraft(input: SubmitDraftInput): void {
     workspaceDirectory,
     text,
     attachments,
+    pastedChars,
     initialSetup,
   } = input;
   const draftId = draftIdInput?.trim() || generateDraftId();
@@ -816,6 +819,7 @@ function submitWorkspaceDraft(input: SubmitDraftInput): void {
     timestamp,
     ...(wirePayload.images.length > 0 ? { images: wirePayload.images } : {}),
     ...(wirePayload.attachments.length > 0 ? { attachments: wirePayload.attachments } : {}),
+    ...(pastedChars ? { pastedChars } : {}),
   });
   if (!started) return;
   useWorkspaceDraftSubmissionStore.getState().setPending({
@@ -825,6 +829,7 @@ function submitWorkspaceDraft(input: SubmitDraftInput): void {
     draftId,
     text: text.trim(),
     attachments,
+    ...(pastedChars ? { pastedChars } : {}),
     cwd: submission.cwd,
     provider: submission.provider,
     clientMessageId,

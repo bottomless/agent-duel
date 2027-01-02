@@ -1612,6 +1612,7 @@ export interface Interface {
     participantID?: string,
     autoAccept?: boolean,
     attachments?: readonly ArenaAttachments.Input[],
+    pastedChars?: number,
   ) => Effect.Effect<ReturnType<typeof project>, Error>
   readonly setAutoAccept: (sessionID: string, enabled: boolean) => Effect.Effect<void, Error>
   readonly reply: (
@@ -5826,13 +5827,15 @@ export const layer: Layer.Layer<
     // The proxy routes a contestant's requests, and the recorder keeps its events, only for a run
     // bound in this process. A battle binds each run as it starts it. After an engine restart a
     // settled run is bound to nothing, so resuming it for a reply or a retry binds it again.
-    const bindRun = Effect.fnUntraced(function* (run: RunDocument, chatID: string) {
+    const bindRun = Effect.fnUntraced(function* (run: RunDocument, turn: TurnDocument) {
+      const { chatID, promptCommand } = turn
       const assignment = {
         runID: run._id,
         rootSessionID: run.rootSessionID,
         scopeID: run.turnID,
         assignmentID: run.proxyAssignmentID,
         telemetry: true,
+        promptCommand,
         chatID,
       }
       registry.assign(run.rootSessionID, assignment)
@@ -6249,13 +6252,15 @@ export const layer: Layer.Layer<
         prompts.prompt({
           sessionID: run.sessionID,
           messageID: promptMessageID,
-          ...(followUp || prompt.metadata
+          ...(followUp || prompt.metadata || prompt.pastedChars
             ? {
                 metadata: {
                   ...prompt.metadata,
                   ...(followUp && { arenaFollowUp: run.turnID }),
                   ...(prompt.replyID && { arenaReplyID: prompt.replyID }),
                   ...(prompt.followUpTarget && { arenaFollowUpTarget: prompt.followUpTarget }),
+                  // Names its turn: the next battle's forks hold this prompt too.
+                  ...(prompt.pastedChars && { arenaPaste: { turnID: run.turnID, chars: prompt.pastedChars } }),
                 },
               }
             : {}),
@@ -7570,7 +7575,7 @@ export const layer: Layer.Layer<
             createdAt: now,
           }),
         )
-        yield* bindRun(run, turn.chatID)
+        yield* bindRun(run, turn)
         const runtime = {
           side,
           turnID: turn._id,
@@ -8411,6 +8416,7 @@ export const layer: Layer.Layer<
       receivedAt?: number,
       autoAccept = false,
       attachments: readonly ArenaAttachments.Input[] = [],
+      pastedChars = 0,
     ) {
       const prompt = userPrompt.trim()
       if (!prompt && attachments.length === 0) return yield* Effect.fail(new Error("Arena prompt cannot be empty"))
@@ -8488,12 +8494,13 @@ export const layer: Layer.Layer<
       }
       // The pair is drawn while the base freezes and the copy work below runs, so the send waits
       // once for all of them. The draw is account- and turn-scoped and idempotent on the control
-      // plane, so a send refused after this point leaves an unused set and nothing else. A restored
-      // store whose old refs are gone can still reuse an index the control plane already decided;
+      // plane. A refused send may leave an unused set and a prompt check in progress.
+      // A restored store can reuse an index the control plane already decided;
       // the draw's answer says so. Only a control plane that predates that answer costs the replay
       // probe's round trip.
       const owner = signedInAccount()
-      const pairDraw = createBattleAssignments(turnID).then(async (pair) => ({
+      const wholePaste = !command && pastedChars === prompt.length ? pastedChars : 0
+      const pairDraw = createBattleAssignments(turnID, command ? undefined : prompt, wholePaste).then(async (pair) => ({
         pair,
         decided: pair.decided ?? (await battleAssignmentsDecided(turnID, pair.a.assignmentID)),
       }))
@@ -8680,6 +8687,7 @@ export const layer: Layer.Layer<
         ...(owner ? { userId: owner } : {}),
         turnIndex: chat.turnCount,
         userPrompt: prompt,
+        ...(command ? { promptCommand: true } : {}),
         ...(contestantPrompt.summary.length > 0 ? { userAttachments: contestantPrompt.summary } : {}),
         ...(admitted?.message ? { commandInstructions: admitted.message.text } : {}),
         frozenBaseSHA: base.baseCommit,
@@ -8772,6 +8780,7 @@ export const layer: Layer.Layer<
         activeTurn,
         {
           ...contestantPrompt.prompt,
+          ...(wholePaste ? { pastedChars: wholePaste } : {}),
           ...(command ? { command } : {}),
           // A goal is each side's own; any other portable text serves both.
           ...(admitted && !admitted.goalID ? { expansions: { a: admitted, b: admitted } } : {}),
@@ -8855,6 +8864,7 @@ export const layer: Layer.Layer<
       rawParticipantID?: string,
       autoAccept = false,
       attachments: readonly ArenaAttachments.Input[] = [],
+      pastedChars = 0,
     ) {
       // Recovery may finish a promotion and warm its next pair. Run it before taking
       // the same chat lock that warming uses, so startup cannot wait on itself.
@@ -8870,6 +8880,7 @@ export const layer: Layer.Layer<
         receivedAt,
         autoAccept,
         attachments,
+        pastedChars,
       ).pipe(
         Effect.retry({ times: MAX_DECIDED_TURN_SKIPS, while: (cause) => cause instanceof DecidedTurnIndexError }),
         // The chat's lock is held, so no other admission in this chat has taken a ticket.
@@ -9092,7 +9103,7 @@ export const layer: Layer.Layer<
         return yield* Effect.forEach(sides, ({ run, reset }) =>
           (run.filesReleasedAt ? markRestored(run) : Effect.void).pipe(
             Effect.andThen(reset),
-            Effect.tap((reset) => bindRun(reset, turn.chatID)),
+            Effect.tap((reset) => bindRun(reset, turn)),
           ),
         )
       }).pipe(

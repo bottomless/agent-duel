@@ -7,6 +7,10 @@ export interface MessagePayload {
   attachments: ComposerAttachment[];
   cwd: string;
   forceSend?: boolean;
+  /**
+   * The trimmed text length when the entire draft came from paste events.
+   */
+  pastedChars?: number;
 }
 
 export interface ComposerSubmitAction {

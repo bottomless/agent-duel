@@ -1,4 +1,5 @@
 import { Schema } from "effect"
+import { NonNegativeInt } from "@opencode/schema/schema"
 import { PermissionV1 } from "@opencode/schema/permission-v1"
 import { ArenaActivity } from "@/arena/activity"
 import { ArenaAttachments } from "@/arena/attachments"
@@ -36,6 +37,8 @@ export const PromptPayload = Schema.Struct({
   participantID: Schema.optional(Schema.String),
   autoAccept: Schema.optional(Schema.Boolean),
   attachments: Schema.optional(Schema.Array(ArenaAttachments.Input)),
+  /** Trimmed prompt length, only when all submitted text came from paste events. */
+  pastedChars: Schema.optional(NonNegativeInt),
 })
 export const ReplyPayload = Schema.Struct({
   replyID: Schema.optional(Schema.String),

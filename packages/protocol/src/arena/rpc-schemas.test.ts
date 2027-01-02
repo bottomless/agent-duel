@@ -285,6 +285,23 @@ describe("Arena RPC schemas", () => {
     expect("participantID" in singleAgentVote).toBe(false);
   });
 
+  it("takes a battle prompt's paste size only as a non-negative integer", () => {
+    const start = {
+      type: "arena.turn.start.request",
+      requestId: "request-1",
+      agentId: "agent-1",
+      chatId: "chat-1",
+      prompt: "Build it",
+    };
+    expect(ArenaTurnStartRequestSchema.parse({ ...start, pastedChars: 1200 }).pastedChars).toBe(
+      1200,
+    );
+    expect(ArenaTurnStartRequestSchema.parse(start).pastedChars).toBeUndefined();
+    for (const pastedChars of [-1, 1.5, "1200"]) {
+      expect(ArenaTurnStartRequestSchema.safeParse({ ...start, pastedChars }).success).toBe(false);
+    }
+  });
+
   it("keeps the single-agent identity hidden until a thumbs vote is present", () => {
     const hidden = ArenaSnapshotSchema.parse({
       ...snapshot(),

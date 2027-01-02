@@ -3,6 +3,7 @@ import {
   useComposerFullscreen,
   type ComposerEditingSession,
 } from "./editing-session";
+import { PasteCoverage } from "./paste-coverage";
 import type { ComposerTextSource } from "./text-source";
 import { ComposerSendError, type ComposerSendErrorStore } from "./send-error";
 import { createStore, type StoreApi } from "zustand/vanilla";
@@ -1459,6 +1460,13 @@ function ComposerContentImpl({
     },
     [onChangeText, textSource],
   );
+  const [pasteCoverage] = useState(() => new PasteCoverage());
+  useEffect(() => {
+    pasteCoverage.reset();
+    return textSource.subscribe(() => {
+      if (textSource.getSnapshot() === "") pasteCoverage.reset();
+    });
+  }, [textSource, pasteCoverage]);
   const isInputLive = useIsInputLive(messageInputRef);
   const isPanelActive = useRetainedPanelActive();
   const { isActiveComposer } = useComposerKeyboardScope();
@@ -1670,22 +1678,24 @@ function ComposerContentImpl({
   }, [focusInput, onFocusInput]);
 
   const submitMessage = useCallback(
-    async (text: string, submitAttachments: ComposerAttachment[], actionId?: string) => {
+    async (
+      text: string,
+      submitAttachments: ComposerAttachment[],
+      options: { actionId?: string; pastedChars?: number } = {},
+    ) => {
       onMessageSent?.();
-      if (actionId && onSubmitActionRef.current) {
-        await onSubmitActionRef.current(actionId, {
-          text,
-          attachments: submitAttachments,
-          cwd,
-        });
+      const payload: MessagePayload = {
+        text,
+        attachments: submitAttachments,
+        cwd,
+        ...(options.pastedChars ? { pastedChars: options.pastedChars } : {}),
+      };
+      if (options.actionId && onSubmitActionRef.current) {
+        await onSubmitActionRef.current(options.actionId, payload);
         return;
       }
       if (onSubmitMessageRef.current) {
-        await onSubmitMessageRef.current({
-          text,
-          attachments: submitAttachments,
-          cwd,
-        });
+        await onSubmitMessageRef.current(payload);
         return;
       }
       if (!sendAgentMessageRef.current) {
@@ -1775,11 +1785,12 @@ function ComposerContentImpl({
   );
 
   const queueMessage = useCallback(
-    (queuedMessage: string, queuedAttachments: ComposerAttachment[]) => {
+    (queuedMessage: string, queuedAttachments: ComposerAttachment[], pastedChars: number) => {
       const result = queueComposerMessage({
         agentId,
         text: queuedMessage,
         attachments: queuedAttachments,
+        pastedChars,
         arenaFollowUp,
         queue: queueWriter,
       });
@@ -1808,6 +1819,8 @@ function ComposerContentImpl({
       forceSend?: boolean,
       actionId?: string,
     ) => {
+      // Read before the draft empties, which forgets it.
+      const pastedChars = pasteCoverage.count(outgoingMessage);
       const finish = useDraftStore
         .getState()
         .beginDraftSubmit(buildDraftStoreKey({ serverId, agentId }));
@@ -1826,13 +1839,13 @@ function ComposerContentImpl({
             sendAgentMessageRef.current || onSubmitMessageRef.current || onSubmitActionRef.current,
           ),
           queueMessage: ({ message: queuedText, attachments: queuedAttachments }) => {
-            queueMessage(queuedText, queuedAttachments);
+            queueMessage(queuedText, queuedAttachments, pastedChars);
           },
           submitMessage: async ({ message: submitText, attachments: submitAttachments }) => {
             if (submitBehavior !== "preserve-and-lock") {
               beginSubmit(submitAttachments);
             }
-            await submitMessage(submitText, submitAttachments, actionId);
+            await submitMessage(submitText, submitAttachments, { actionId, pastedChars });
           },
           clearDraft,
           setUserInput: replaceUserInput,
@@ -1850,6 +1863,14 @@ function ComposerContentImpl({
         });
         if (result === "queued" || result === "submitted") {
           recordFeedbackMessageSent();
+        }
+        // A failed send puts the message back in the draft, and its paste size with it.
+        if (
+          result === "failed" &&
+          pastedChars &&
+          textSource.getSnapshot().trim() === outgoingMessage.trim()
+        ) {
+          pasteCoverage.reset(outgoingMessage);
         }
         completeSubmit({
           result,
@@ -1869,6 +1890,8 @@ function ComposerContentImpl({
       hasExternalContent,
       isAgentRunning,
       queueMessage,
+      pasteCoverage,
+      textSource,
       setSendError,
       setSelectedAttachments,
       replaceUserInput,
@@ -2169,8 +2192,8 @@ function ComposerContentImpl({
         agentId,
         messageId: id,
         queue: queueWriter,
-        submitMessage: ({ text, attachments: queuedAttachments }) =>
-          submitMessage(text, queuedAttachments),
+        submitMessage: ({ text, attachments: queuedAttachments, pastedChars }) =>
+          submitMessage(text, queuedAttachments, { pastedChars }),
         failedToSendMessage: t("composer.errors.failedToSend"),
       });
       if (result.status === "failed") {
@@ -2196,12 +2219,13 @@ function ComposerContentImpl({
         commands: pluginClientSlashCommands,
       });
       if (pluginSlashCommand && runPluginClientSlashCommand(pluginSlashCommand)) return;
-      queueMessage(payload.text, outgoingAttachments);
+      queueMessage(payload.text, outgoingAttachments, pasteCoverage.count(payload.text));
     },
     [
       attachments,
       buildOutgoingAttachments,
       pluginClientSlashCommands,
+      pasteCoverage,
       queueMessage,
       runClientSlashCommand,
       runPluginClientSlashCommand,
@@ -2682,6 +2706,7 @@ function ComposerContentImpl({
                   onAttachButtonRef={handleAttachButtonRef}
                   onPasteFiles={handlePasteFiles}
                   onPasteImages={handleNativePasteImages}
+                  pasteCoverage={pasteCoverage}
                   client={client}
                   isReadyForDictation={isDictationReady}
                   placeholder={messagePlaceholder}

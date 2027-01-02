@@ -23,6 +23,8 @@ export interface QueuedComposerMessage {
   id: string;
   text: string;
   attachments: ComposerAttachment[];
+  /** `MessagePayload.pastedChars`, kept for a battle prompt that waits in the queue. */
+  pastedChars?: number;
   arenaFollowUp?: "battle" | "single_agent";
   arenaFollowUpQueuedAt?: number;
 }
@@ -192,6 +194,7 @@ export interface QueueComposerMessageInput {
   agentId: string;
   text: string;
   attachments: ComposerAttachment[];
+  pastedChars: number;
   arenaFollowUp?: QueuedComposerMessage["arenaFollowUp"];
   queue: QueueWriter;
 }
@@ -209,6 +212,7 @@ export function queueComposerMessage(input: QueueComposerMessageInput): QueueCom
     id: generateMessageId(),
     text: trimmed,
     attachments: input.attachments,
+    ...(input.pastedChars > 0 ? { pastedChars: input.pastedChars } : {}),
     ...(input.arenaFollowUp
       ? { arenaFollowUp: input.arenaFollowUp, arenaFollowUpQueuedAt: Date.now() }
       : {}),
@@ -255,7 +259,9 @@ export interface SendQueuedComposerMessageNowInput {
   agentId: string;
   messageId: string;
   queue: QueueWriter;
-  submitMessage: (input: { text: string; attachments: ComposerAttachment[] }) => Promise<void>;
+  submitMessage: (
+    input: Pick<QueuedComposerMessage, "text" | "attachments" | "pastedChars">,
+  ) => Promise<void>;
   failedToSendMessage?: string;
   retainWhileSubmitting?: boolean;
 }
@@ -281,7 +287,11 @@ export async function sendQueuedComposerMessageNow(
     });
   }
   try {
-    await input.submitMessage({ text: item.text, attachments: item.attachments });
+    await input.submitMessage({
+      text: item.text,
+      attachments: item.attachments,
+      pastedChars: item.pastedChars,
+    });
     if (input.retainWhileSubmitting) {
       input.queue.write((prev) => {
         const next = new Map(prev);

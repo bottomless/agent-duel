@@ -83,6 +83,7 @@ async function request(input: AssignmentRequest) {
   if (!Array.isArray(payload.assignments)) throw new Error("Arena assignment response is invalid")
   return {
     assignments: payload.assignments,
+    preview: response.headers.get("x-arena-prompt-preview") === "1",
     decision: payload.decision,
     decided: payload.decided,
     decisionEpoch: payload.decisionEpoch,
@@ -170,8 +171,19 @@ function generationMetrics(value: unknown): GenerationMetrics {
  * Draws the pair for `scopeID`. `decided` is the control plane's answer to whether an earlier
  * battle already decided this scope; it is absent from a control plane that predates it.
  */
-export async function createBattleAssignments(scopeID: string) {
-  return battlePair(await request({ action: "create", kind: "battle", scopeID }))
+export async function createBattleAssignments(scopeID: string, prompt?: string, pastedChars = 0) {
+  const answer = await request({ action: "create", kind: "battle", scopeID })
+  const pair = battlePair(answer)
+  // Only a supporting server receives text. Setup never waits for this optional request.
+  if (prompt && answer.preview && !pair.decided && arenaCredentials()?.mode === "hosted") {
+    void request({
+      action: "prepare_prompt",
+      scopeID,
+      promptPreview: prompt.slice(0, 16_384),
+      ...(pastedChars === prompt.length ? { fullyPastedChars: pastedChars } : {}),
+    }).catch(() => {})
+  }
+  return pair
 }
 
 export async function invalidateBattleDecision(

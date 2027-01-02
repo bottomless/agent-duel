@@ -177,6 +177,8 @@ const forwardedRequestHeaders = [
   "x-arena-keep-alive",
   "x-arena-follow-up",
   "x-arena-follow-up-target",
+  "x-arena-fully-pasted-chars",
+  "x-arena-prompt-command",
   "x-arena-compaction",
   "x-arena-media-type",
 ];
@@ -581,6 +583,7 @@ export function createArenaRuntimeRouter(options: {
         "cache-control",
         "x-request-id",
         "retry-after",
+        "x-arena-prompt-preview",
         "x-arena-heartbeat-ms",
         "x-arena-keep-alive",
       ]) {

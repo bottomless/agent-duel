@@ -603,7 +603,7 @@ describe("Arena runtime proxy", () => {
     upstream.mockResolvedValue(
       new Response('data: {"ok":true}\n\n', {
         status: 200,
-        headers: { "Content-Type": "text/event-stream" },
+        headers: { "Content-Type": "text/event-stream", "x-arena-prompt-preview": "1" },
       }),
     );
 
@@ -620,12 +620,15 @@ describe("Arena runtime proxy", () => {
           "X-Arena-Compaction": "auto",
           "X-Arena-Follow-Up": "1",
           "X-Arena-Follow-Up-Target": "both",
+          "X-Arena-Fully-Pasted-Chars": "1200",
+          "X-Arena-Prompt-Command": "1",
         },
         body: JSON.stringify({ model: "contestant", stream: true }),
       },
     );
 
     expect(response.status).toBe(200);
+    expect(response.headers.get("x-arena-prompt-preview")).toBe("1");
     expect(await response.text()).toBe('data: {"ok":true}\n\n');
     expect(runtime.token).not.toBe("account-session-token");
     expect(runtime.controlPlaneUrl).toBe(`${baseUrl}/api/arena-runtime`);
@@ -645,6 +648,8 @@ describe("Arena runtime proxy", () => {
     // The control plane charges a follow-up to the allowance for its target: one agent or both.
     expect(new Headers(init?.headers).get("x-arena-follow-up")).toBe("1");
     expect(new Headers(init?.headers).get("x-arena-follow-up-target")).toBe("both");
+    expect(new Headers(init?.headers).get("x-arena-prompt-command")).toBe("1");
+    expect(new Headers(init?.headers).get("x-arena-fully-pasted-chars")).toBe("1200");
   });
 
   it("stops the control-plane request when the Arena runtime disconnects mid-stream", async () => {

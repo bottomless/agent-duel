@@ -859,6 +859,8 @@ export const ArenaTurnStartRequestSchema = z.object({
   chatId: z.string(),
   prompt: z.string(),
   ...ArenaPromptAttachmentFields,
+  /** Trimmed prompt length, only when all submitted text came from paste events. */
+  pastedChars: z.number().int().nonnegative().optional(),
 });
 export const ArenaTurnStartResponseSchema = z.object({
   type: z.literal("arena.turn.start.response"),

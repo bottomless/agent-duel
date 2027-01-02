@@ -195,9 +195,12 @@ export function useArenaStartMutation(serverId: string, agentId: string) {
     mutationFn: async ({
       prompt,
       attachments,
+      pastedChars,
     }: {
       prompt: string;
       attachments?: readonly ComposerAttachment[];
+      /** `MessagePayload.pastedChars` of the composer message that is the prompt. */
+      pastedChars?: number;
     }) => {
       if (!client) throw new Error(t("arena.connectionUnavailable"));
       await arenaByokKey.ensure(client);
@@ -207,7 +210,10 @@ export function useArenaStartMutation(serverId: string, agentId: string) {
         client,
         agentId,
         prompt,
-        attachments: await encodeArenaPromptAttachments(attachments),
+        options: {
+          ...(await encodeArenaPromptAttachments(attachments)),
+          ...(pastedChars ? { pastedChars } : {}),
+        },
         onResolved: (current) => {
           showArenaSnapshot(queryClient, arenaSessionQueryKey(serverId, agentId), current);
         },

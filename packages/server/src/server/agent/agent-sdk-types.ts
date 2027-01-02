@@ -861,6 +861,8 @@ export interface AgentSession {
       participantId: string,
       autoAccept: boolean,
       attachments?: readonly ArenaPromptAttachment[],
+      /** Trimmed prompt length, only when all submitted text came from paste events. */
+      pastedChars?: number,
     ): Promise<ArenaSnapshot>;
     reply(
       turnId: string,
