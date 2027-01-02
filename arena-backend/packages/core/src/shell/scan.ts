@@ -26,12 +26,17 @@ type Command = {
   redirectPrefixEnd?: number
   // Agent Duel vendor patch: the command's file redirects, only when `scan` is asked for them (see `Redirect`).
   redirects?: Redirect[]
+  // Agent Duel vendor patch: the pipeline the command is in, and whether a block, group or substitution holds it.
+  // Only `scanPowerShell` sets them, and only when it is asked for redirects.
+  pipeline?: number
+  nested?: true
 }
 
 /**
  * Agent Duel vendor patch: a file redirect and its target as the shell reads it, quotes removed and expansions as
  * written. Arena's battle shell check reads them when its bash grammar cannot parse a command. Heredoc delimiters,
- * here-strings and descriptor copies (`2>&1`, `>&-`) name no file and are left out.
+ * here-strings and descriptor copies (`2>&1`, `>&-`) name no file and are left out. A PowerShell target keeps its
+ * quotes: what it names depends on them.
  */
 export type Redirect = { operator: string; target: string }
 
@@ -1869,14 +1874,24 @@ function bashHeredoc(
   }
 }
 
-export function scanPowerShell(input: string): Result {
+export function scanPowerShell(
+  input: string,
+  // Agent Duel vendor patch: `redirects` fills each command's `redirects`, `pipeline` and `nested`.
+  options: { readonly redirects?: boolean } = {},
+): Result {
   if (input.length > MAX_INPUT_LENGTH) return { kind: "opaque", reason: "invalid-structure" }
   // PowerShell's Unicode quotes, dashes, and whitespace differ from JavaScript's token rules.
   if (/[\0\u0085\u2013-\u2015\u2018-\u201e\ufeff]/.test(input)) return { kind: "opaque", reason: "invalid-structure" }
-  const result = scanPowerShellList(input, 0, 0, { remaining: MAX_INPUT_LENGTH * MAX_SUBSTITUTION_DEPTH })
+  const result = scanPowerShellList(input, 0, 0, {
+    remaining: MAX_INPUT_LENGTH * MAX_SUBSTITUTION_DEPTH,
+    ...(options.redirects ? { pipelines: 0 } : {}),
+  })
   if (result.kind === "opaque") return result
   return { kind: "scanned", commands: result.commands }
 }
+
+// Agent Duel vendor patch: `pipelines` numbers the pipelines, and is set only when redirects are asked for.
+type PowerShellBudget = { remaining: number; pipelines?: number }
 
 type PowerShellClause = "member" | "block" | "if" | "try" | "clause" | "switch" | "paren" | "do" | undefined
 
@@ -1884,7 +1899,7 @@ function scanPowerShellList(
   input: string,
   start: number,
   depth: number,
-  budget: { remaining: number },
+  budget: PowerShellBudget,
   close?: ")" | "}" | "]",
   hash: boolean | "clause" | "switch" = false,
   skipped?: ReadonlySet<number>,
@@ -1917,6 +1932,11 @@ function scanPowerShellList(
   let redirectTarget = false
   let dangling = false
   let invocation = false
+  // Agent Duel vendor patch: the operator awaiting its target, the current command's file redirects and its pipeline.
+  let operator = ""
+  const redirects: Redirect[] = []
+  const nextPipeline = () => (budget.pipelines === undefined ? undefined : budget.pipelines++)
+  let pipeline = nextPipeline()
 
   const previousWord = () => (started ? word : (words.at(-1) ?? ""))
   const afterMemberOperator = () => indexable === "member" && /[.:]$/.test(previousWord())
@@ -1946,6 +1966,8 @@ function scanPowerShellList(
       wordEnds.push(end)
       dangling = false
     }
+    // Agent Duel vendor patch.
+    else if (pipeline !== undefined) redirects.push({ operator, target: input.slice(wordStart, end) })
     commandEnd = end
     redirectTarget = false
     word = ""
@@ -1960,6 +1982,14 @@ function scanPowerShellList(
         rawWords: [...rawWords],
         wordEnds: wordEnds.map((value) => value - segment),
         ...(statementHead && !invocation && !expression && !clause ? { statementHead: true as const } : {}),
+        // Agent Duel vendor patch.
+        ...(pipeline !== undefined
+          ? {
+              pipeline,
+              ...(depth > 0 ? { nested: true as const } : {}),
+              ...(redirects.length ? { redirects: [...redirects] } : {}),
+            }
+          : {}),
       })
     else if (
       (!expression && !clause && invocation) ||
@@ -1972,6 +2002,7 @@ function scanPowerShellList(
     words.length = 0
     rawWords.length = 0
     wordEnds.length = 0
+    redirects.length = 0
     redirectTarget = false
     hasFileRedirect = false
     invocation = false
@@ -2120,6 +2151,7 @@ function scanPowerShellList(
       if (redirectTarget || words.length === 0 || (clause && clause !== "member"))
         return { kind: "opaque", reason: "invalid-redirect" }
       redirectTarget = !redirect.includes("&")
+      operator = redirect.replace(/^[\d*]+/, "")
       if (redirectTarget) hasFileRedirect = true
       resetMember()
       index += redirect.length - 1
@@ -2369,6 +2401,8 @@ function scanPowerShellList(
       }
       finishCommand(index, dangling || ![";", "\n", "\r", "\r\n"].includes(separator))
       dangling = ![";", "&", "\n", "\r", "\r\n"].includes(separator)
+      // Agent Duel vendor patch.
+      if (separator !== "|") pipeline = nextPipeline()
       statementHead = !dangling
       index += separator.length - 1
       continue
@@ -2551,7 +2585,7 @@ function powerShellHereString(
   input: string,
   start: number,
   depth: number,
-  budget: { remaining: number },
+  budget: PowerShellBudget,
   skipped?: ReadonlySet<number>,
 ): (Result & { source: string; end: number }) | { kind: "opaque"; reason: OpaqueReason } {
   const header = matchAt(POWERSHELL_HERE_HEADER_RE, input, start)
