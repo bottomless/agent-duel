@@ -1154,10 +1154,12 @@ patch. Ignored paths the checkout does not have go to trash. Where the volume ca
 dependency roots (`node_modules`, `.venv`, `venv`, `__pypackages__`, `.pixi`, `Pods`) are staged
 from a two-lane store in `.agent-duel/dependency-store/` (`arena/dependency-store.ts`) rather than
 linked to the checkout itself: the two sides of a battle take separate lanes (`lane-0` and
-`lane-1`), each lane refreshes from the checkout and heals any file a previous contestant rewrote
-in place before reuse, workspace symlinks and Windows junctions are retargeted into the slot,
-mutable lock manifests and native `.node` addons are plain-copied, and transient bundler caches
-(`.cache`, `.tmp`, `.vite`, `.turbo`, `.parcel-cache`) stay out (`linkDependencyTree` in
+`lane-1`), and a side that adopts a worktree keeps the lane it came with unless its opponent took
+that one, because moving it links every package again while the user waits. Each lane refreshes from
+the checkout and heals any file a previous contestant rewrote in place before reuse, workspace
+symlinks and Windows junctions are retargeted into the slot, mutable lock manifests and native
+`.node` addons are plain-copied, and transient bundler caches (`.cache`, `.tmp`, `.vite`, `.turbo`,
+`.parcel-cache`) stay out (`linkDependencyTree` in
 `util/copy-tree.ts`). Core's file write and append tools replace a file whose link count exceeds
 one (`core/src/environment/local.ts`), so a contestant tool write never mutates a shared file in
 place. User-owned Paseo worktrees (`seedWorktreeIgnoredContent`) use plain copies on those volumes

@@ -37,7 +37,7 @@ import {
   type RootObservation,
   type SlotRootRecord,
 } from "@/arena/copy-snapshot"
-import { dependencyStorePath, evictDependencyStore } from "@/arena/dependency-store"
+import { dependencyStorePath, evictDependencyStore, resolveDependencyLane } from "@/arena/dependency-store"
 import { canCloneDirectory, copyDirectory } from "@/util/copy-tree"
 
 const canClone = await canCloneDirectory(tmpdir())
@@ -630,6 +630,113 @@ describe("Arena ignored-content snapshot", () => {
     expect(await exists(dependencyStorePath(root))).toBe(true)
     await evictDependencyStore(root)
     expect(await exists(dependencyStorePath(root))).toBe(false)
+  })
+
+  test("keeps the store lane each adopted side holds, and never gives both sides of a pair one lane", async () => {
+    const root = await repository("node_modules/\n.agent-duel/\n")
+    await mkdir(join(root, "node_modules", "lodash"), { recursive: true })
+    await writeFile(join(root, "node_modules", "lodash", "lodash.js"), "export const v = 1\n")
+    const noCowClone = async () => undefined
+    const manifest = await createIgnoredContentSnapshot({ canonical: root, clone: noCowClone })
+    const entry = manifest.entries.find((item) => item.relativePath === "node_modules")
+    expect(entry?.state === "copied" && entry.method).toBe("hardlink")
+
+    const unseen: RootObservation = { complete: false, changed: new Set(), reason: "scan" }
+    const worktrees = join(root, ".agent-duel", "worktrees")
+    const inode = async (directory: string) =>
+      (await lstat(join(directory, "node_modules", "lodash", "lodash.js"), { bigint: true })).ino
+    const seed = async (directory: string) => {
+      await $`git clone -q ${root} ${directory}`
+      await copyIgnoredSeed({ targetRoot: directory, manifest, clone: noCowClone })
+      return await recordIgnoredSeed({ targetRoot: directory, manifest })
+    }
+    const adopt = async (directory: string, records: Awaited<ReturnType<typeof seed>>) => {
+      const plan = await planIgnoredResync({
+        targetRoot: directory,
+        manifest,
+        slotRoots: await listIgnoredRoots(directory),
+        records,
+        canonical: unseen,
+        slot: unseen,
+      })
+      await applyIgnoredResync({ targetRoot: directory, manifest, plan, clone: noCowClone })
+    }
+
+    // The names `x-0` and `x-1` pick the lane, so each round hands the pair the spares it means to.
+    const spares = join(worktrees, "_spares")
+    await mkdir(spares, { recursive: true })
+    const laneInode: bigint[] = []
+    for (const [round, lanes] of [
+      [0, 1],
+      [1, 0],
+      [0, 0],
+      [1, 1],
+    ].entries()) {
+      const chat = join(worktrees, `chat-${round}x`)
+      await mkdir(chat, { recursive: true })
+      const sides = [join(chat, "generation-1-a"), join(chat, "generation-1-b")]
+      const held: bigint[] = []
+      const recordsBySide = new Map<string, Awaited<ReturnType<typeof seed>>>()
+      for (const [index, lane] of lanes.entries()) {
+        const spare = join(spares, `round${round}s${index}-${lane}`)
+        const records = await seed(spare)
+        held.push((laneInode[lane!] ??= await inode(spare)))
+        expect(await inode(spare)).toBe(laneInode[lane!]!)
+        await rename(spare, sides[index]!)
+        recordsBySide.set(sides[index]!, records)
+      }
+      await Promise.all(sides.map((side) => adopt(side, recordsBySide.get(side)!)))
+      const after = await Promise.all(sides.map(inode))
+      expect(after[0]).not.toBe(after[1]!)
+      // Spares from different lanes stay as they came, crossed or not; of two from one lane, one moves.
+      const moved = after.filter((ino, index) => ino !== held[index]).length
+      expect(moved).toBe(lanes[0] === lanes[1] ? 1 : 0)
+    }
+
+    // One side adopts a spare while the other is copied from nothing.
+    for (const lane of [0, 1]) {
+      const chat = join(worktrees, `chat-mixed-${lane}x`)
+      await mkdir(chat, { recursive: true })
+      const spare = join(spares, `mixed${lane}-${lane}`)
+      const records = await seed(spare)
+      const adopted = join(chat, "generation-1-a")
+      const created = join(chat, "generation-1-b")
+      await rename(spare, adopted)
+      await Promise.all([adopt(adopted, records), seed(created)])
+      expect(await inode(adopted)).not.toBe(await inode(created))
+    }
+  })
+
+  test("gives a side one store lane for all its dependency roots", async () => {
+    const root = await repository("node_modules/\n.agent-duel/\n")
+    const roots = ["node_modules", "packages/app/node_modules"]
+    await mkdir(join(root, "packages", "app"), { recursive: true })
+    await writeFile(join(root, "packages", "app", "package.json"), "{}\n")
+    await $`git add packages && git commit -q -m app`.cwd(root)
+    for (const relativePath of roots) {
+      await mkdir(join(root, relativePath, "lodash"), { recursive: true })
+      await writeFile(join(root, relativePath, "lodash", "lodash.js"), "export const v = 1\n")
+    }
+    const noCowClone = async () => undefined
+    const manifest = await createIgnoredContentSnapshot({ canonical: root, clone: noCowClone })
+    const chat = join(root, ".agent-duel", "worktrees", "chat-rootsx")
+    await mkdir(chat, { recursive: true })
+
+    // The adopted side holds `lane-1` in one root and lost the other, whose lane its name suggests.
+    const spare = join(chat, "spare-1")
+    await $`git clone -q ${root} ${spare}`
+    await copyIgnoredSeed({ targetRoot: spare, manifest, clone: noCowClone })
+    await rm(join(spare, "node_modules"), { recursive: true })
+    const [left, right] = [join(chat, "generation-1-a"), join(chat, "generation-1-b")]
+    await rename(spare, left)
+    const lanes = async (side: string) => {
+      const taken: number[] = []
+      for (const relativePath of roots) taken.push(await resolveDependencyLane(root, relativePath, side))
+      return taken
+    }
+    const held = await lanes(left)
+    expect(held[0]).toBe(held[1]!)
+    expect(await lanes(right)).toEqual(held.map((lane) => 1 - lane))
   })
 
   test("retargets workspace junctions inside a kept hardlinked node_modules when a spare or slot is renamed", async () => {

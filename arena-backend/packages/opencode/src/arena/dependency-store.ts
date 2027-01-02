@@ -29,6 +29,7 @@ import {
   patchedPackageNames,
 } from "@/util/copy-tree"
 import { discardTree, removeTree } from "@/util/discard-tree"
+import { renameRetrying } from "@/util/rename-retry"
 import { localStatePath } from "@/worktree/layout"
 import { criticalFreeMiB, freeBytes } from "./disk-space"
 
@@ -214,6 +215,7 @@ const MAX_GENERATION_HISTORY = 64
 const laneStates = new Map<string, LaneState>()
 const laneLocks = new Map<string, Promise<void>>()
 const parentLaneLocks = new Map<string, Promise<void>>()
+const pairLaneLocks = new Map<string, Promise<void>>()
 const sharedSourceScans = new Map<string, Promise<ScannedTree>>()
 const targetDirectoryStates = new Map<string, TargetDirectoryState>()
 const assignedSlotLanes = new Map<string, DependencyLane>()
@@ -569,6 +571,15 @@ function explicitLaneFromSlotName(targetRoot: string): DependencyLane | undefine
   return undefined
 }
 
+const OPPONENT_NAMES: Record<string, string> = { a: "b", b: "a", "0": "1", "1": "0", left: "right", right: "left" }
+
+/** Where the other side of `targetRoot`'s pair stands: `generation-2-a` for `generation-2-b`. */
+function opponentSlotPath(targetRoot: string): string | undefined {
+  const match = /^(.*[-_])?(a|b|0|1|left|right)$/i.exec(path.basename(targetRoot))
+  const opponent = match && OPPONENT_NAMES[match[2]!.toLowerCase()]
+  return opponent ? path.join(path.dirname(targetRoot), `${match[1] ?? ""}${opponent}`) : undefined
+}
+
 async function firstProbeFileInLane(
   laneTree: string,
   state: LaneState | undefined,
@@ -635,9 +646,12 @@ export async function detectExistingTargetLane(
 /**
  * Determine which store lane (`0` or `1`) `targetRoot` must hold.
  *
- * Explicit side names (`*-a` -> `0`, `*-b` -> `1`) always win over whatever an earlier seed put in
- * the directory before a slot rename (`spare-*` -> `generation-2-b`), so two sides of a turn can
- * never end up sharing a lane after warm preparation renames a spare or a losing side.
+ * A named side (`*-a`, `*-b`) keeps the lane an earlier seed put in the directory before a slot
+ * rename (`spare-*` -> `generation-2-b`): spares are handed out without regard to their lane, and
+ * moving a side to the lane its name suggests links every package again after the prompt is sent.
+ * Only a side whose opponent already took that lane moves. The two sides of a pair decide one after
+ * the other, and the second reads what the first decided, so they never end up sharing a lane. With
+ * nothing to keep, `*-a` takes `0` and `*-b` takes `1`.
  */
 export async function resolveDependencyLane(
   canonicalRoot: string,
@@ -650,8 +664,24 @@ export async function resolveDependencyLane(
 
   const explicit = explicitLaneFromSlotName(resolvedTarget)
   if (explicit !== undefined) {
-    assignedSlotLanes.set(resolvedTarget, explicit)
-    return explicit
+    const opponent = opponentSlotPath(resolvedTarget)
+    const pairKey = [resolvedTarget, opponent ?? resolvedTarget].sort()[0]!
+    return await withSerializedKey(pairLaneLocks, pairKey, async () => {
+      const heldBy = (slotRoot: string) =>
+        detectExistingTargetLane(resolvedCanonical, normalizedRel, path.join(slotRoot, relativePath))
+      const otherThan = (lane: DependencyLane | undefined): DependencyLane | undefined =>
+        lane === undefined ? undefined : lane === 0 ? 1 : 0
+      // Decisions come before what is on disk: an opponent about to move still holds the lane it is
+      // leaving, and a side with several dependency roots takes one lane for all of them.
+      const lane =
+        otherThan(opponent ? assignedSlotLanes.get(opponent) : undefined) ??
+        assignedSlotLanes.get(resolvedTarget) ??
+        otherThan(opponent ? await heldBy(opponent) : undefined) ??
+        (await heldBy(resolvedTarget)) ??
+        explicit
+      assignedSlotLanes.set(resolvedTarget, lane)
+      return lane
+    })
   }
 
   const targetDir = path.join(resolvedTarget, relativePath)
@@ -696,9 +726,9 @@ export async function resolveDependencyLane(
       if (siblingRoot === resolvedTarget) continue
       seen.add(siblingRoot)
       const assigned =
-        explicitLaneFromSlotName(siblingRoot) ??
         assignedSlotLanes.get(siblingRoot) ??
-        (await detectExistingTargetLane(resolvedCanonical, normalizedRel, path.join(siblingRoot, relativePath)))
+        (await detectExistingTargetLane(resolvedCanonical, normalizedRel, path.join(siblingRoot, relativePath))) ??
+        explicitLaneFromSlotName(siblingRoot)
       if (assigned === 0) count0++
       else if (assigned === 1) count1++
     }
@@ -1595,7 +1625,7 @@ async function buildInitialLane(
 
     await mkdir(laneRoot, { recursive: true })
     await unlinkOrParkLanePath(laneTree, storeTrashDir)
-    await rename(staged, laneTree)
+    await renameRetrying(staged, laneTree)
 
     const initial: LaneState = {
       generation: 1,
@@ -2021,7 +2051,7 @@ async function replaceTargetWithLane(
   if (grave) void rm(grave, { recursive: true, force: true }).catch(() => undefined)
   else await rm(input.target, { recursive: true, force: true }).catch(() => undefined)
 
-  await rename(stagedTarget, input.target)
+  await renameRetrying(stagedTarget, input.target)
   const resolvedCanonical = path.resolve(input.canonicalRoot)
   const normalizedRel = normalizeRelative(input.relativePath)
   const lane =
