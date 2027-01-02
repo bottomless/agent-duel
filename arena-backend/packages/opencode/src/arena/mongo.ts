@@ -1071,6 +1071,7 @@ export class Store {
           error: "",
           errorBeforeSave: "",
           waitingForFile: "",
+          waitingForCommand: "",
           failure: "",
           errorRetryable: "",
           completedAt: "",

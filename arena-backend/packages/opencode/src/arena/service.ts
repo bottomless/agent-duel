@@ -961,6 +961,11 @@ const CHILD_POLL_INTERVAL = Duration.millis(100)
 const outsideModelWaits = new Set([ARENA_OFFLINE_MESSAGE, SESSION_REJECTED_RETRY_MESSAGE, TERMS_WAIT_MESSAGE])
 /** How often a contestant that waits only for its background commands checks on them. */
 const SHELL_POLL_INTERVAL = Duration.millis(500)
+/**
+ * How long a side that answered waits for a command before the voter can choose it. A server needs a
+ * moment to listen, and a short command ends by itself: offering a choice for either would only flash.
+ */
+const COMMAND_WAIT_CHOICE_DELAY_MS = 2_000
 /** How long a side that ended waits for its cancelled child agents before it finalizes anyway. */
 const CHILD_SETTLE_TIMEOUT_MS = 15_000
 /** How long a settled battle waits for the event recorder before it goes on while the queue drains. */
@@ -1892,6 +1897,8 @@ export const layer: Layer.Layer<
     // Core's inbox after the run's last delivery. The mark lasts until the run is finalized.
     const steerGates = KeyedMutex.makeUnsafe<string>()
     const closingRuns = new Set<string>()
+    // Runs that answered and only wait for a background command. A vote for one ends its wait.
+    const commandWaits = new Map<string, { ended: boolean }>()
     // Runs being cancelled while their turn still reads as running, as when the other side's
     // environment setup failed. A cancelled child's result must not count as new work for them.
     const haltingRuns = new Set<string>()
@@ -5915,6 +5922,14 @@ export const layer: Layer.Layer<
       if (Exit.isSuccess(result) && !promptFailed(result)) closingRuns.delete(run.runID)
     }
 
+    /** The side works again or ended, so it can no longer be chosen for what it only waits on. */
+    const leaveCommandWait = (store: Store, run: SideRuntime) =>
+      Effect.suspend(() =>
+        commandWaits.delete(run.runID)
+          ? promise(() => store.updateRun(run.runID, { waitingForCommand: false })).pipe(Effect.asVoid)
+          : Effect.void,
+      )
+
     const awaitChildren = Effect.fn("Arena.awaitChildren")(function* (
       store: Store,
       run: SideRuntime,
@@ -5937,12 +5952,15 @@ export const layer: Layer.Layer<
       const since = Date.now()
       let latest = result
       let waited = false
+      let commandsSince: number | undefined
       while (true) {
         if (Exit.isFailure(latest) || promptFailed(latest) || interruptingSteers.has(run.runID)) return latest
         const turn = yield* promise(() => store.turn(run.turnID))
         if (turn?.state !== "running" || haltingRuns.has(run.runID)) return latest
         const parent = yield* inDirectory(run.worktree.directory, statuses.get(run.sessionID))
         if (parent.type !== "idle") {
+          commandsSince = undefined
+          yield* leaveCommandWait(store, run)
           waited = true
           latest = yield* Effect.exit(inDirectory(run.worktree.directory, prompts.join({ sessionID: run.sessionID })))
           reopenRecovered(run, latest)
@@ -5954,7 +5972,7 @@ export const layer: Layer.Layer<
           inDirectory(run.worktree.directory, prompts.pendingShells(id)),
         )
         const commands = yield* awaitedShells(shells.flat(), Date.now(), isServer)
-        if (!working.includes(true) && commands === 0) {
+        if (!working.includes(true) && (commands === 0 || commandWaits.get(run.runID)?.ended)) {
           // A command that sent nothing has no answer to follow.
           if (!waited && !latest.value) return latest
           // A run can start and fail between two looks, so ask how the last one ended.
@@ -5963,7 +5981,53 @@ export const layer: Layer.Layer<
           )
         }
         waited = true
+        if (working.includes(true)) {
+          commandsSince = undefined
+          yield* leaveCommandWait(store, run)
+        } else if (latest.value && !commandWaits.has(run.runID)) {
+          commandsSince ??= Date.now()
+          if (Date.now() - commandsSince >= COMMAND_WAIT_CHOICE_DELAY_MS) {
+            commandWaits.set(run.runID, { ended: false })
+            yield* promise(() => store.updateRun(run.runID, { waitingForCommand: true }))
+          }
+        }
         yield* Effect.sleep(working.includes(true) ? CHILD_POLL_INTERVAL : SHELL_POLL_INTERVAL)
+      }
+    }, (effect, store, run) =>
+      effect.pipe(
+        Effect.ensuring(
+          Effect.suspend(() => {
+            // A wait the vote ended keeps its mark, so the choice stays on screen while the result is saved.
+            if (!commandWaits.get(run.runID)?.ended) return leaveCommandWait(store, run).pipe(Effect.ignore)
+            commandWaits.delete(run.runID)
+            return Effect.void
+          }),
+        ),
+      ))
+
+    /**
+     * A vote for a side that answered and only waits for a background command ends that wait, as the
+     * wait limit does: the command runs on and its result is dropped. The side is then saved like any
+     * other, and the vote goes on once it is. Changes nothing for any other vote, which `admitVote` judges.
+     */
+    const endCommandWait = Effect.fn("Arena.endCommandWait")(function* (
+      store: Store,
+      id: string,
+      selected: Vote,
+      context: VoteContext | undefined,
+    ) {
+      if (selected === "tie" || !context?.early) return
+      const turn = yield* promise(() => store.turn(id))
+      if (!turn || turn.state !== "running" || turn.resolution || turn.pendingChoice) return
+      if (startedByOtherAccount(turn) || context.revision !== (turn.decisionRevision ?? 0)) return
+      const wait = commandWaits.get(turn.runIDs[selected])
+      if (!wait) return
+      wait.ended = true
+      const deadline = Date.now() + REPLY_SETTLE_TIMEOUT_MS
+      while (Date.now() < deadline) {
+        const current = yield* promise(() => store.turn(id))
+        if (current?.state !== "running" || current.finalizedSides?.includes(selected)) return
+        yield* Effect.sleep(Duration.millis(50))
       }
     })
 
@@ -14759,7 +14823,14 @@ export const layer: Layer.Layer<
       dismissPush?: boolean,
     ) {
       const store = yield* available()
-      return yield* runDecision(id, admitVote(store, id, selected, rawParticipantID, acceptFailed, token, context, pushChoiceId, dismissPush))
+      return yield* runDecision(
+        id,
+        (acceptFailed ? Effect.void : endCommandWait(store, id, selected, context)).pipe(
+          Effect.andThen(
+            admitVote(store, id, selected, rawParticipantID, acceptFailed, token, context, pushChoiceId, dismissPush),
+          ),
+        ),
+      )
     })
 
     const admitVote = Effect.fnUntraced(function* (
